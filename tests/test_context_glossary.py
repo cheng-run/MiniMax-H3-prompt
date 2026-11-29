@@ -26,6 +26,12 @@
 **已知边界**：``_Avoid_:`` 是可选的（53 个词条里 6 个没有），所以「把某个无 ``_Avoid_:``
 词条的标题吃掉、且它前后都是散文」这种形态四条都咬不住——但那种形态要求该节整段都是
 散文，而散文块按第 4 条只允许出现在节首。
+
+**另有第 5 条不变式（Q20，2026-11-29）：`##` 节标题本身要钉住**。上面四条守的是
+词条**内部**的结构，而节标题是 agent 检索 163KB 全文时唯一的入口——实测 88 个会话里
+整读只占 1/23，其余全是 grep 按节名定位。节名一改，按旧措辞搜的那一节就整节消失，
+表现是「agent 说没有这条约束」，极难归因。判据是集合相等：改名、删除、新增都红
+（新增也红是有意的——不钉住新增的那条，清单会退化成只覆盖老节的过期缓存）。
 """
 from __future__ import annotations
 
@@ -235,3 +241,97 @@ def test_a_section_does_not_go_back_to_prose_after_its_terms() -> None:
     assert not bad, (
         "这些节在词条之后又出现了散文块（正文可能被从标题上切下来）：\n  "
         + "\n  ".join(bad))
+
+
+# --------------------------------------------------------------------------- Q20
+# `##` 节标题是 agent 检索 163KB 全文时的**唯一入口**（Q20，2026-11-29 实测：88 个会话
+# 里整读 13 次、grep 定位 296 次，约 1:23）。节名一改，按旧措辞搜的那一节就整节消失，
+# 而四条词条判据全是节内结构、一个字都不会响——表现是「agent 说没有这条约束」。
+#
+# 判据是**集合相等**，不是「包含」：
+# - 改名 / 删除 → 旧名消失，报红（这是 Q20 要挡住的主形态；本仓历史上已发生过一次，
+#   「防波纹约束」节在 `fec30b3` 被删、无人报错）；
+# - 新增 → 也报红，逼作者把新节名补进清单。只钉「包含」的话，清单会变成只覆盖老节的
+#   过期缓存，新节永远落不进检索面——那正是列表类静态守卫的典型失效形态。
+# 有意改名/新增时改这份清单即可（改清单是显式动作，比「静默改名」好归因）。
+_LEVEL_TWO_HEADINGS: tuple[str, ...] = (
+    "## 项目流程总览（先读这一节）",
+    "## 进度口径（汇报用）",
+    "## 视频结构与拆段",
+    "## 桥接机制",
+    "## 空间关系（画面里的「谁在哪一侧」）",
+    "## 设计产物与素材库",
+    "## 多参生成路线（ref2va）",
+    "## 起步澄清",
+    "## 阶段 1 的意见与质检",
+    "## 提示词字段",
+    "## 摘要与核对",
+    "## 断点恢复",
+    "## 调用等待与卡住",
+    "## 观测与取证",
+    "## 工程化守卫",
+    "## 提示词格式纪律（2026-09-22 官方格式迁移）",
+    "## 电影语言选词",
+    "## 画幅与视频输出",
+    "## 生成质量与采样配置",
+    "## 主题地点守卫",
+    "## 导演台生成路线（director）",
+    "## 不迁清单（刻意不搬的导演台纪律）",
+    "## 明确不做（本批记下、暂不实现）",
+    "## 前端工作台",
+)
+
+
+def heading_problems(live: list[str], pinned: list[str]) -> list[str]:
+    """节标题清单与现状的差异说明（空表＝没问题）。抽成纯函数是为了能拿造的输入自检。"""
+    renamed_or_removed = [heading for heading in pinned if heading not in live]
+    added = [heading for heading in live if heading not in pinned]
+    duplicated = sorted({heading for heading in live if live.count(heading) > 1})
+
+    problems: list[str] = []
+    if renamed_or_removed:
+        problems.append(
+            "清单里的节标题在 CONTEXT.md 已找不到（改名或删除都要同步本清单，"
+            "否则按旧措辞 grep 的那一节整节检索不到）：\n  "
+            + "\n  ".join(renamed_or_removed))
+    if added:
+        problems.append(
+            "CONTEXT.md 新增了未登记的 `##` 节（补进 `_LEVEL_TWO_HEADINGS`，"
+            "让下一轮检索面也是完整的）：\n  " + "\n  ".join(added))
+    if duplicated:
+        problems.append(
+            "同一个 `##` 节标题出现了不止一次（检索会落到先出现的那一节，"
+            "另一节静默不可达）：\n  " + "\n  ".join(duplicated))
+    return problems
+
+
+def test_level_two_headings_are_pinned() -> None:
+    """`##` 节标题集合必须与清单逐一相等（Q20）。
+
+    只管 ``##`` 这一级：``###`` 子小节是节内导航，不是 agent 的检索入口（实测 grep
+    命中的是 ``##`` 那一级），子小节改名不报，免得把守卫变成「动一个字就红」的噪音源。
+    """
+    problems = heading_problems(
+        [text for text in _lines() if text.startswith("## ")],
+        list(_LEVEL_TWO_HEADINGS),
+    )
+    assert not problems, "\n".join(problems)
+
+
+def test_heading_guard_reports_a_rename_and_an_addition() -> None:
+    """反例自检：改名、删除、新增三种形态都必须报出来（永不为红＝没有）。"""
+    pinned = ["## 甲", "## 乙"]
+
+    # 改名（等价于删除旧名 + 新增新名，两条都要出现在说明里）
+    problems = heading_problems(["## 甲", "## 丙"], pinned)
+    assert len(problems) == 2
+    assert "## 乙" in problems[0] and "## 丙" in problems[1]
+
+    # 纯新增
+    assert "## 丙" in "\n".join(heading_problems(["## 甲", "## 乙", "## 丙"], pinned))
+
+    # 重名：检索会落到先出现的那一节
+    assert "不止一次" in "\n".join(heading_problems(["## 甲", "## 甲", "## 乙"], pinned))
+
+    # 完全对齐时不报
+    assert heading_problems(["## 甲", "## 乙"], pinned) == []

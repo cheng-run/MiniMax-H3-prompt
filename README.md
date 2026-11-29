@@ -319,7 +319,7 @@ output/
 - `scripts/check.sh fast|full|clean`：结构守卫 + lint + 测试；`full` 另跑 mypy、全量测试、前端守卫（eslint/prettier/vue-tsc/vitest）、契约漂移与守卫变异，`clean` 摘掉本机 `.env` 模拟 CI 干净检出。
 - `scripts/check.sh mutate`：守卫变异检验（关键实现改坏后用例必须变红）。
 - `scripts/check.sh frontend`：只跑前端那一段（`frontend/` 有改动时 `fast`/`full` 会自动带上）。
-- `tests/test_context_glossary.py`：`CONTEXT.md` 词条结构守卫。
+- `tests/test_context_glossary.py`：`CONTEXT.md` 词条结构守卫 ＋ `##` 节标题清单守卫（改节名会红——节名是 agent 检索 163KB 全文的唯一入口）。
 - `tests/test_adr_guard.py`：`ADR NNNN` 引用必须指向真实文件，状态行格式守卫。
 - `scripts/ac_trace.py`：按 `#NNN` 汇总 issue → 代码 → 测试（不是门禁）。
 

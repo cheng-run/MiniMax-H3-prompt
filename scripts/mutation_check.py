@@ -1257,6 +1257,20 @@ MUTATIONS: tuple[Mutation, ...] = (
         "（#363 复审：`routes/canvas.py` 就是这样漏的）",
     ),
     Mutation(
+        "context_heading_guard_ignores_renames",
+        # Q20：节标题是 agent grep 163KB 全文的唯一入口（实测整读:局部≈1:23）。
+        # 变异把「清单里找不到」那半边判据短路掉——改名/删除都变成静默通过，
+        # 而四条词条判据是节内结构、一个字都不会响。
+        "tests/test_context_glossary.py",
+        '    renamed_or_removed = [heading for heading in pinned if heading not in live]',
+        '    renamed_or_removed = [heading for heading in () if heading not in live]',
+        ("tests/test_context_glossary.py::test_level_two_headings_are_pinned",
+         "tests/test_context_glossary.py::"
+         "test_heading_guard_reports_a_rename_and_an_addition"),
+        "节标题改名/删除不再报＝按旧措辞 grep 的那一节整节检索不到，"
+        "表现是「agent 说没有这条约束」（Q20，2026-11-29）",
+    ),
+    Mutation(
         "adr_malformed_status_unchecked",
         "tests/test_adr_guard.py",
         "                 if _STATUS_LIKE.match(line) and not _STATUS_VALID.match(line)]",
