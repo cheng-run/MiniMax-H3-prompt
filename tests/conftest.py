@@ -256,6 +256,39 @@ def no_interaction_log_leak():
     interactions.stop()
 
 
+# 子进程里要摘掉的 git 环境变量（#373）：测试里 ``git init`` 一个临时仓库时，若子进程
+# 继承了 ``GIT_DIR`` / ``GIT_INDEX_FILE`` 这类变量（例如用户在 shell 里 export 过、或包
+# 了一层 wrapper），``git -C <临时仓库> init/commit`` 会去**改写那个 GIT_DIR 指向的库**
+# 而不是临时仓库——实测临时仓库一个 .git 都没建出来，受害库却被灌进测试文件并多出一条
+# 提交。只靠 ``git -C`` 定位仓库，环境必须干净。原先这份清单只躺在
+# ``test_fast_tier_coverage.py`` 里（2026-11-27 实测），其它同样 ``git init`` 的用例各
+# 裸继承，故提到这里做单一真源；新写 git 用例直接 ``from conftest import git_env``。
+_GIT_ENV_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
+    "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES", "GIT_NAMESPACE",
+)
+
+# 临时仓库的提交需要身份：CI 与干净检出没有全局 user.name/user.email。带上它，调用方
+# 就不必再在每条 ``commit`` 上重复 ``-c user.email=... -c user.name=...``。
+_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def git_env(*, identity: bool = False) -> dict[str, str]:
+    """给 ``subprocess`` 一份剥掉 git 定位变量的环境；``identity=True`` 再补上作者身份。
+
+    只在测试里 ``git init`` 临时仓库时用。传 ``env=git_env()`` 后，``git -C <repo>`` 是
+    唯一的仓库定位手段，不再受外部 ``GIT_DIR`` 影响（见上方 ``_GIT_ENV_VARS`` 的实测）。
+    """
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_ENV_VARS}
+    if identity:
+        env.update(_GIT_IDENTITY)
+    return env
+
+
 @pytest.fixture(autouse=True)
 def isolated_asset_library(tmp_path_factory, monkeypatch):
     """所有用例默认把素材库根指到临时目录（issue #85）。

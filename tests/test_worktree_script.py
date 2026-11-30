@@ -18,20 +18,27 @@ from pathlib import Path
 
 import pytest
 
+from conftest import git_env
+
 REPO = Path(__file__).parents[1]
 BASH = shutil.which("bash")
 
 
 def _run(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     assert BASH, "worktree.sh 的冒烟需要 bash（Git Bash / CI 的既有依赖）"
+    # 脚本内部全是 ``git -C "$MAIN_ROOT"``，同样怕外部 GIT_DIR 串进来（#373）：剥掉再跑，
+    # 否则「泄漏环境」下脚本会去动 GIT_DIR 指向的库、临时仓库的 add/remove 全乱。
     return subprocess.run(
         [BASH, str(repo / "scripts" / "worktree.sh"), *args],
-        cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=git_env())
 
 
 def _git(repo: Path, *args: str) -> str:
+    # 剥掉 GIT_DIR/GIT_INDEX_FILE 等（#373）：裸继承时 ``git -C <临时仓库> init/commit``
+    # 会写进外部 GIT_DIR 指向的库、临时仓库一个 .git 都建不出来（见 conftest.git_env 实测）。
     result = subprocess.run(
-        ["git", "-C", str(repo), *args],
+        ["git", "-C", str(repo), *args], env=git_env(identity=True),
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     return result.stdout
 

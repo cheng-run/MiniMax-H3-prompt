@@ -16,6 +16,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from conftest import git_env
+
 REPO = Path(__file__).resolve().parents[1]
 
 # 盘符 + 本机目录：D:/项目、D:\项目、C:/Users、C:\Users
@@ -26,6 +28,7 @@ def _tracked_python_files() -> list[Path]:
     out = subprocess.run(
         ["git", "-C", str(REPO), "ls-files", "src", "scripts"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+        env=git_env(),
     ).stdout
     return [REPO / line for line in out.splitlines() if line.endswith(".py")]
 

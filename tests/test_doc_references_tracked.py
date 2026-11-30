@@ -15,6 +15,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from conftest import git_env
+
 REPO = Path(__file__).parents[1]
 TEXT_SUFFIXES = {".md", ".py", ".sh", ".toml", ".yaml", ".yml", ".txt", ".json"}
 _CITATION = re.compile(r"docs/(?:research|design|handoffs)/[^\s`'\"<>|]+?\.md")
@@ -28,7 +30,7 @@ _EXCLUDED = {"scripts/mutation_check.py"}
 def _git_files(repo: Path) -> list[str]:
     raw = subprocess.run(
         ["git", "-C", str(repo), "ls-files", "-z"],
-        capture_output=True, check=True).stdout
+        capture_output=True, check=True, env=git_env()).stdout
     return [item.decode("utf-8") for item in raw.split(b"\0") if item]
 
 

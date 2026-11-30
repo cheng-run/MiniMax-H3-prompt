@@ -20,13 +20,14 @@
 from __future__ import annotations
 
 import io
-import os
 import re
 import subprocess
 import tokenize
 from pathlib import Path
 
 import pytest
+
+from conftest import git_env
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -64,27 +65,15 @@ def comment_lines(text: str) -> list[str]:
     return lines
 
 
-# 子进程里要摘掉的 git 环境变量：pre-commit 钩子跑本守卫时会导出 ``GIT_INDEX_FILE``
-# （指向主库的 index.lock）与 ``GIT_DIR``，子进程若继承它们，``git -C <临时仓库>``
-# 会去动**主库的 index**、甚至``commit`` 直接失败（2026-11-27 实测：临时仓库 commit
-# 退出 1、存量文件判成新增）。只靠 ``-C`` 定位仓库，环境必须干净。
-_GIT_ENV_VARS = (
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
-    "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CEILING_DIRECTORIES", "GIT_NAMESPACE",
-)
-
-
-def _git_env() -> dict[str, str]:
-    return {key: value for key, value in os.environ.items() if key not in _GIT_ENV_VARS}
-
-
+# 子进程里要摘掉的 git 环境变量与取环境的方式，统一在 ``tests/conftest.py``（#373：
+# 原先只在这里一份，其它 git init 用例各裸继承）。本文件只经 ``git_env`` 单一入口取，
+# 不再各抄一份清单——抄第二份就回到「守卫形态要从常量派生」那条坑。
 def _git(repo: Path, *args: str) -> str:
     """只读地调一次 git，返回 stdout；失败直接抛（读不到变更集时不许静默放行）。"""
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-        env=_git_env(),
+        env=git_env(),
     ).stdout
 
 
@@ -176,14 +165,9 @@ def test_this_guard_itself_is_in_the_fast_tier() -> None:
 
 def _git_do(repo: Path, *args: str) -> None:
     """写操作要带作者身份：CI/临时仓库没有全局 user.name/user.email。"""
-    env = _git_env()
-    env.update({
-        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
-    })
     subprocess.run(
         ["git", "-C", str(repo), *args],
-        capture_output=True, check=True, env=env,
+        capture_output=True, check=True, env=git_env(identity=True),
     )
 
 

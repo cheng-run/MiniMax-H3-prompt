@@ -1587,6 +1587,15 @@ MUTATIONS: tuple[Mutation, ...] = (
         "测试默认不隔离本机 .env＝同一条用例在开发机绿、干净检出红（2026-11-12 实测）",
     ),
     Mutation(
+        "git_env_guard_detector_blind",
+        "tests/test_git_subprocess_env.py",
+        "            offenders.append(node.lineno)\n",
+        "            pass  # mutation: 检测器看不见裸继承\n",
+        ("tests/test_git_subprocess_env.py::test_detector_flags_bare_inheritance",),
+        "检测器对裸继承不报＝git 用例裸继承 GIT_DIR 也过门，临时仓库写进外部库、建不出来"
+        "（#373 实测：受害库被灌测试文件）",
+    ),
+    Mutation(
         "machine_path_sneaks_into_scripts",
         "scripts/ab_b_arm.py",
         '    PYTHONPATH="$(pwd -W)/src" <主树>/.venv/Scripts/python.exe \\\n',
