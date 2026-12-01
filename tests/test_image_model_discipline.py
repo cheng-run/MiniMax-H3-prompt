@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from minimax_h3_prompt.agents import load_role_prompt
+from minimax_h3_prompt.image_config import IMAGE_MODEL_KEYS
 from minimax_h3_prompt.tools import image_prompt_discipline as discipline
 from minimax_h3_prompt.tools.image_prompt_discipline import (
     DEFAULT_IMAGE_MODEL,
@@ -34,6 +35,35 @@ ROLE_MD = PROMPTS_DIR / "image_prompt_engineer.md"
 
 def _rule_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if re.match(r"^\d+\.\s", line)]
+
+
+# 强项/弱项两节的标题（issue #376 AC）。标题是守卫的锚：三份纪律都用同一对标题，
+# 改名＝改这里与三份 .md，否则下列用例会红——这正是想要的，节的形态是一份契约。
+STRENGTH_SECTION_HEADING = "本档强项"
+WEAKNESS_SECTION_HEADING = "本档弱项"
+
+
+def _section_between_headers(text: str, heading: str) -> str:
+    """取 ``heading`` 出现位置到下一个 Markdown 标题之间的正文。
+
+    纪律文件用的是三级标题（``### 本档强项 / 本档弱项``）；首个标题节之前还有引言段落，
+    所以按「标题行含 heading」起切、到下一个 ``##``/``###`` 止，保证只看这一节本身，
+    不把相邻的弱项节算进来。
+    """
+    lines = text.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if heading in line and line.strip().startswith("#"):
+            start = index + 1
+            break
+    if start is None:
+        return ""
+    body: list[str] = []
+    for line in lines[start:]:
+        if line.strip().startswith("##"):
+            break
+        body.append(line)
+    return "\n".join(body)
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +159,70 @@ def test_krea2_has_no_edit_discipline_and_says_why():
         discipline.edit_discipline_text("krea2")
     with pytest.raises(RuntimeError, match="无参考图编辑通路"):
         discipline.edit_discipline_path("krea2")
+
+
+def test_every_literal_text_discipline_has_strengths_and_weaknesses_with_sources():
+    """每份文生图纪律都含「本档强项」「本档弱项」两节，条目带来源等级（#376 AC）。
+
+    文件清单从 ``IMAGE_MODEL_KEYS`` 派生——写死四档时，加第五档纪律文件不写强弱项
+    节不会红（本仓「守卫形态要从常量派生」的复发形态）。第四档 ``krea2`` 由 #375
+    已写入这两节，本用例同时把它的形态钉住。
+
+    「每条带来源等级」按**逐条目**判：每条列表项都得写「来源：**<等级>**」，等级取自
+    「官方 / 第三方 / 本仓经验值 / 社区一手 / 学术」之一。只断言整份文件里出现过三个词
+    会被一条带三种来源的句子喂饱，其余条目漏标也不红。
+
+    变异检验：删掉某份纪律的一个节，本用例必须红（见 ``scripts/mutation_check.py``
+    的 ``discipline_strength_section_dropped``）。
+    """
+    for model in IMAGE_MODEL_KEYS:
+        text = discipline_text(model)
+
+        for heading in (STRENGTH_SECTION_HEADING, WEAKNESS_SECTION_HEADING):
+            assert heading in text, f"{model} 档缺「{heading}」一节"
+            section = _section_between_headers(text, heading)
+            assert section.strip(), f"{model} 档的「{heading}」是空节"
+            bullets = [line for line in section.splitlines()
+                       if re.match(r"^\s*-\s", line)]
+            assert bullets, f"{model} 档的「{heading}」里没有条目"
+            for bullet in bullets:
+                assert "来源：" in bullet, \
+                    f"{model} 档「{heading}」有条目没标来源：{bullet.strip()}"
+                tail = bullet.split("来源：", 1)[1]
+                assert re.search(r"官方|第三方|本仓经验值|社区一手|学术", tail), \
+                    f"{model} 档「{heading}」的来源等级不在认可列表：{bullet.strip()}"
+
+
+def test_every_discipline_header_sits_before_the_numbered_rules():
+    """强项/弱项节必须排在正文纪律之前（#376 AC）：先知道这一档偏什么，再读怎么写。
+
+    只按``.md`` 文本判顺序：节标题的字符位置必须在第一条编号纪律之前。文件清单从
+    ``IMAGE_MODEL_KEYS`` 派生——写死四档时加第五档不会红（#376 AC「不写字面量」）。
+    """
+    for model in IMAGE_MODEL_KEYS:
+        text = discipline_text(model)
+        first_rule = re.search(r"^\d+\.\s", text, flags=re.MULTILINE)
+        assert first_rule is not None, f"{model} 档没有编号纪律"
+        assert text.index(STRENGTH_SECTION_HEADING) < first_rule.start(), \
+            f"{model} 档的「{STRENGTH_SECTION_HEADING}」没有排到正文纪律之前"
+        assert text.index(WEAKNESS_SECTION_HEADING) < first_rule.start(), \
+            f"{model} 档的「{WEAKNESS_SECTION_HEADING}」没有排到正文纪律之前"
+
+
+def test_strength_and_weakness_sections_do_not_reprint_a_capability_table():
+    """纪律文件里不许重抄一份完整强弱表（#376 AC）：能力表是 ``image_routing.py`` 的真源。
+
+    判据取「节内的表行数」——Markdown 表格（``|`` 起首的行）是「抄表」的形态；
+    强项/弱项只该写成倾向提示（「本档对皮肤质感偏平，光影请单独写足」）。
+    变异检验：往某份纪律的强项节里塞一张表，本用例必须红。
+    """
+    for model in IMAGE_MODEL_KEYS:
+        text = discipline_text(model)
+        section = _section_between_headers(text, STRENGTH_SECTION_HEADING)
+        assert section.strip(), f"{model} 档的「{STRENGTH_SECTION_HEADING}」是空的"
+        table_rows = [line for line in section.splitlines() if line.strip().startswith("|")]
+        assert not table_rows, \
+            f"{model} 档的强项节里重抄了能力表（{len(table_rows)} 行表格）——强弱表只在 image_routing.py"
 
 
 def test_unknown_model_and_broken_files_are_loud(tmp_path, monkeypatch):
@@ -375,17 +469,21 @@ def test_frame_role_prompt_takes_body_language_from_the_model_tier():
         "关键帧角色提示词还写着无条件的「正文中文」"
 
 
-def test_qwen_gait_order_is_scoped_to_asset_images():
-    """Qwen 的「约 20 句」走帧顺序只管资产图；关键帧按角色八步骨架（issue #148 AC3）。
+def test_qwen_gait_order_matches_the_frame_eight_step_order():
+    """Qwen 的走帧顺序与角色提示词的「Qwen 官方八步骨架」是**同一套**（#376 核心 AC）。
 
-    两者顺序不同（资产：主体→外观→姿态→构图…／关键帧：背景→主体→头脸→衣物…），
-    同一条纪律块同时喂着资产图与关键帧，不带范围就是在两处里压掉一处。
+    2026-11 #148 时两条顺序不同、靠「只管资产图」的范围句共存；#376 按官方原文把纪律块
+    也改成八步顺序（开场句→背景与承载面→区域/主体→文字→光线→整帧收尾），两处口径合一。
+    本条钉的是：纪律块那一行必须点名这六个步名之一以上的措辞，且仍交代「八步」来源，
+    防止有人改回旧的「主体→外观→姿态→构图」七段式——那会让同一份系统提示词里出现
+    第二套骨架（纪律块优先级更高，关键帧的八步会被压过）。
     """
     line = next(line for line in discipline_text("qwen").splitlines() if "约 20 句" in line)
 
-    assert "资产图" in line, "Qwen 的走帧顺序没标适用范围"
-    assert "关键帧" in line and "八步" in line, \
-        "Qwen 的走帧顺序没给关键帧让路（角色八步骨架）"
+    assert "八步" in line, "Qwen 的走帧顺序没再指回官方八步"
+    for step in ("开场句", "背景与承载面", "整帧收尾"):
+        assert step in line, f"Qwen 的走帧顺序丢了官方步名「{step}」"
+    assert "主体与身份" not in line, "Qwen 纪律又写回了旧的自创七段式顺序"
 
 
 def test_moss_text_and_length_rules_are_scoped_to_asset_images():

@@ -1,6 +1,12 @@
 # Z-Image Turbo 没有负向通路：生图提示词按正向纪律写
 
 > **状态（2026-11-02 复核）**：仍生效。证据：`prompts/image_prompt_disciplines/z_image.md`、`tools/image_prompt_discipline.py:303`（`check_image_prompt` 只报 warning）。
+>
+> **增补（2026-12-01，issue #376；下方原文保留不改写）**：「单句短（约 40 字内）」这一条已被
+> `z_image.md` 第 7 条取代——官方 FAQ 明写「Z-Image-Turbo works best with long and detailed prompts」，
+> 无单句长度上限；现行写法是「短句为主，关键细节允许长句」。本文其余条目不变。依据：
+> `docs/research/2026-11-30-生图模型官方提示词规则.md` §2.1、§6.1。原文保留是为了留住「为什么
+> 当初这么定」的留痕（同 ADR 状态行的更正规则）。
 
 2026-10-22 的实测里，一条生图提示词的四处细节没被画出来（靠墙的数级低台阶、屏幕朝下的手机、咬了一口的三角形三明治、正在收拢的灯架），读图校对判出 4 处偏差。把现象归到模型侧后，查证到三条事实：
 

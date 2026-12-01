@@ -456,6 +456,22 @@ MUTATIONS: tuple[Mutation, ...] = (
         "家族标签表漏 krea2＝画布行/帧请求渲染 krea2 时 KeyError（#375）",
     ),
     Mutation(
+        "discipline_strength_section_dropped",
+        # #376：纪律文件里的「本档强项／本档弱项」两节是写词时先看倾向、再读条目的入口。
+        # 把某一档的节标题改名（模拟有人在重构里把节删掉或挪走），守卫必须当场红——
+        # 只按「文件存在且以标题起头」判的读取口对新加的节一无所知，静默就少一段提示。
+        "src/minimax_h3_prompt/prompts/image_prompt_disciplines/moss.md",
+        "### 本档强项 / 本档弱项",
+        "### 档位说明",
+        ("tests/test_image_model_discipline.py::"
+         "test_every_literal_text_discipline_has_strengths_and_weaknesses_with_sources",
+         "tests/test_image_model_discipline.py::"
+         "test_every_discipline_header_sits_before_the_numbered_rules",
+         "tests/test_image_model_discipline.py::"
+         "test_strength_and_weakness_sections_do_not_reprint_a_capability_table"),
+        "某档纪律少了强项/弱项节＝写词时看不到该档的倾向与来源等级（#376）",
+    ),
+    Mutation(
         "doc_pointer_line_number",
         "docs/film-language-playbook.md",
         "| 不写 video 镜头运动 / 剪辑 / 时间码 / H3 三段式 | `image_prompt_engineer.md` 的「内容要求」、`frame_prompt_engineer.md` 的「内容规则」 |",
