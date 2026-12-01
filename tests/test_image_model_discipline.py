@@ -40,12 +40,18 @@ def _rule_lines(text: str) -> list[str]:
 # 1. 一档一份纪律，各带该模型的写法特征
 # ---------------------------------------------------------------------------
 
-def test_three_models_have_three_distinct_disciplines():
-    """三份文本互不相同——同一份内容换个文件名就等于没有分支。"""
+def test_every_model_has_a_distinct_discipline():
+    """每档一份文本、互不相同——同一份内容换个文件名就等于没有分支。
+
+    issue #375 起档位数从常量派生（第四档 ``krea2`` 加入），不再写死 3：
+    写死「三份」的断言会在加档时红灯**但理由错**（它说「有档没纪律」，实际是数量
+    变了），改成按 ``DISCIPLINE_MODELS`` 比，加档时缺文件才会真的红。
+    """
     texts = {model: discipline_text(model) for model in DISCIPLINE_MODELS}
 
-    assert len(texts) == 3
-    assert len(set(texts.values())) == 3, "有两档纪律文本完全相同（分支没生效）"
+    assert len(texts) == len(DISCIPLINE_MODELS)
+    assert len(set(texts.values())) == len(DISCIPLINE_MODELS), \
+        "有两档纪律文本完全相同（分支没生效）"
     for model, text in texts.items():
         assert text.startswith(discipline.DISCIPLINE_HEADING_PREFIX), \
             f"{model} 档的纪律不是以标题起头的完整小节"
@@ -84,6 +90,45 @@ def test_moss_discipline_keeps_the_negative_tags():
     for tag in ("nsfw", "worst quality", "bad anatomy", "watermark", "jpeg artifact"):
         assert tag in text, f"MOSS 档没写默认负面标签 {tag!r}"
     assert "negative_prompt" in text
+
+
+def test_krea2_discipline_is_english_paragraph_with_sourced_strengths_and_weaknesses():
+    """krea2 档（issue #375 AC）：英文整段、负向留空、两处官方口径都写且标未实测、
+    强弱项两节都带来源等级。
+    """
+    text = discipline_text("krea2")
+
+    assert "Krea 2 Turbo" in text
+    # 正文写成英文整段（官方 expansion.txt：one cohesive paragraph，无 bullet/JSON/markdown）
+    assert "英文" in text and "one cohesive paragraph" in text
+    # negative_prompt 留空串（官方 Turbo 是 CFG 0）
+    assert "negative_prompt" in text and "空串" in text
+    # 两处官方口径矛盾两条都写，且标「未实测」
+    assert "Long detailed prompts yield best results" in text, "没写官方 prompting.md 的长文口径"
+    assert "concise prompts" in text, "没写官方 Turbo 页的简洁口径"
+    assert "未实测" in text, "两处矛盾没标「未实测」"
+    # 强弱项两节，且每条带来源等级
+    for heading in ("本档强项", "本档弱项"):
+        assert heading in text, f"krea2.md 缺「{heading}」一节"
+    for source in ("官方", "第三方", "本仓经验值"):
+        assert source in text, f"krea2.md 的强弱项没标来源等级 {source!r}"
+    # 弱项必须点名三条：画面内文字、无参考图编辑通路、Turbo 是草稿档
+    assert "画面内文字" in text
+    assert "无参考图编辑通路" in text
+    assert "草稿档" in text
+
+
+def test_krea2_has_no_edit_discipline_and_says_why():
+    """krea2 没有编辑通路：读取口显式报「无参考图编辑通路」，不是「缺文件」（issue #375 AC）。
+
+    给尾帧选 krea2 时，泛化的「缺少图生图编辑提示词纪律文件：...md」会让人以为
+    补一个文件就行——真实原因是这一档根本做不到图生图编辑，换一档才是解法。
+    """
+    assert "krea2" not in discipline.EDIT_CAPABLE_MODELS, "krea2 被误当成有编辑通路"
+    with pytest.raises(RuntimeError, match="无参考图编辑通路"):
+        discipline.edit_discipline_text("krea2")
+    with pytest.raises(RuntimeError, match="无参考图编辑通路"):
+        discipline.edit_discipline_path("krea2")
 
 
 def test_unknown_model_and_broken_files_are_loud(tmp_path, monkeypatch):
@@ -215,10 +260,22 @@ def test_zimage_length_limit_is_a_local_experience_value():
 # 只写变化」。混用不报错，只会让模型把参考图当草稿重画一遍——所以两份必须各住一处，
 # 且装配时取对的那一份。
 
-def test_every_model_has_a_distinct_edit_discipline():
-    texts = {model: discipline.edit_discipline_text(model) for model in DISCIPLINE_MODELS}
+def test_every_model_with_an_edit_route_has_a_distinct_edit_discipline():
+    """有参考图编辑通路的档位各有一份、互不相同。
 
-    assert len(set(texts.values())) == 3, "有两档编辑纪律完全相同（分支没生效）"
+    issue #375：档位表多了 ``krea2``，它**没有**编辑通路（本机只登记了文生图工作流），
+    所以这里按 ``EDIT_CAPABLE_MODELS`` 遍历而不是 ``DISCIPLINE_MODELS``——原用例按
+    ``DISCIPLINE_MODELS`` 遍历三档、断言「三份互不相同」，加档后会对 krea2 走
+    ``edit_discipline_text``，撞上「无参考图编辑通路」的显式拒绝。
+    改动断言三处：①遍历集合改成 ``EDIT_CAPABLE_MODELS``；②``len(...) == 3`` 改成与集合
+    大小比（不再写死 3）；③其余「以标题起头 / 与文生图那份不同」两条不变。
+    """
+    texts = {model: discipline.edit_discipline_text(model)
+             for model in discipline.EDIT_CAPABLE_MODELS}
+
+    assert len(texts) == len(discipline.EDIT_CAPABLE_MODELS)
+    assert len(set(texts.values())) == len(discipline.EDIT_CAPABLE_MODELS), \
+        "有两档编辑纪律完全相同（分支没生效）"
     for model, text in texts.items():
         assert text.startswith(discipline.EDIT_DISCIPLINE_HEADING_PREFIX), \
             f"{model} 档的编辑纪律不是以标题起头的完整小节"
@@ -227,8 +284,11 @@ def test_every_model_has_a_distinct_edit_discipline():
 
 
 def test_edit_disciplines_carry_the_three_edit_anchors():
-    """三档都必须点名：绑定输入图、写终点机位、保留写成不变句。"""
-    for model in DISCIPLINE_MODELS:
+    """有编辑通路的每档都必须点名：绑定输入图、写终点机位、保留写成不变句。
+
+    issue #375：遍历集合是 ``EDIT_CAPABLE_MODELS``（krea2 无编辑通路，不参与）。
+    """
+    for model in discipline.EDIT_CAPABLE_MODELS:
         text = discipline.edit_discipline_text(model)
         assert "输入图" in text or "input image" in text.lower(), \
             f"{model} 档没要求绑定输入图"
@@ -287,8 +347,9 @@ def test_edit_disciplines_scope_background_continuity_by_camera_move():
 
     机位在动时要求「背景相对位置不变」等于给模型两个互斥目标（2026-10-31 实跑：
     段词是 tracks backward，保留项却写 unchanged in their established spatial relationships）。
+    issue #375：遍历集合是 ``EDIT_CAPABLE_MODELS``（krea2 无编辑通路，不参与）。
     """
-    for model in DISCIPLINE_MODELS:
+    for model in discipline.EDIT_CAPABLE_MODELS:
         text = discipline.edit_discipline_text(model)
         assert ("机位不动" in text) or ("camera does not move" in text.lower()), \
             f"{model} 编辑档的背景连续仍是无条件句"

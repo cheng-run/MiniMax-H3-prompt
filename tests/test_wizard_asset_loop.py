@@ -1479,6 +1479,32 @@ def test_qwen_asset_banner_carries_the_noncommercial_license(tmp_path, monkeypat
     assert image_config.QWEN_LICENSE_NOTE not in capsys.readouterr().out
 
 
+def test_review_menu_offers_the_krea2_tier_and_shows_its_label(tmp_path, monkeypatch, capsys):
+    """审查菜单枚举到第四档 krea2，选中后终端显示「Krea 2 Turbo」（issue #375 AC）。
+
+    菜单按 ``IMAGE_MODEL_KEYS`` 现枚举（``ui/wizard`` 的「改这张的生图模型」一轮），
+    所以加档后不另写菜单项它也应自动跟上——这条就是「自动跟上」的物证：第四个选项
+    按显示名出现，选 4 后回显「已改为 Krea 2 Turbo」。
+    """
+    _pin_all_models_to(monkeypatch, tmp_path, "z_image")
+    girl = _write_source(tmp_path, "girl.png", b"girl")
+    _stub_model_regeneration(monkeypatch, new_prompt="人物·红裙女孩专属生图提示词：Krea 2 档新词")
+
+    # 队首出词 → 审查菜单改模型 → 选第 4 项（菜单按 IMAGE_MODEL_KEYS 顺序，第 4 档即 krea2）
+    tail = ["", "6", str(len(image_config.IMAGE_MODEL_KEYS)), "1", str(girl), "q"]
+    asked, code, _ = _run_loop(tmp_path, monkeypatch, tail)
+
+    assert code == 0, "选到第 4 档后流程没走通（菜单没枚举到 krea2？）"
+    out = capsys.readouterr().out
+    # 菜单四档都按显示名列出来了（这里验第 4 档的标签到位）
+    assert any("Krea 2 Turbo" in text for text in asked), "菜单没列出「Krea 2 Turbo」选项"
+    assert "已改为 Krea 2 Turbo（手动指定）" in out, "选中 krea2 后终端没显示「Krea 2 Turbo」"
+    session = load_session(next((tmp_path / "sessions").rglob("session-state.json")).parent)
+    entry = next(e for e in session.stage_state["character_image_prompts"]
+                 if e["name"] == "红裙女孩")
+    assert entry["image_model"]["model"] == "krea2", "krea2 选择没记进会话"
+
+
 def test_confirming_the_current_model_locks_it_as_a_manual_choice(tmp_path, monkeypatch, capsys):
     """选「同一档」也记成人选（不重出、不多花调用）：把自动判定的结果锁住（issue #88 AC4）。
 

@@ -8,7 +8,8 @@
 下面这段是原三档分配的说明。
 
 
-三档 = 人物／道具／场景，各选一个生图模型（``z_image`` / ``qwen`` / ``moss``）。选中值同时
+三档 = 人物／道具／场景，各选一个生图模型（可选值见 ``IMAGE_MODEL_KEYS``：``z_image`` /
+``qwen`` / ``moss`` / ``krea2``）。选中值同时
 决定该档出词请求要追加哪一份纪律块（``prompts/image_prompt_disciplines/<模型>.md``）。
 默认分配来自 spec #84 D8 的外部调研结论：人物参考与转身板 Qwen 最强、道具与场景 Z-Image
 够用且许可最宽松。
@@ -53,7 +54,11 @@ DEFAULT_FRAME_IMAGE_MODEL = "qwen"
 
 # 可选模型。值同时是纪律文件名（``prompts/image_prompt_disciplines/<值>.md``）——
 # 清单只有这一处定义，纪律读取口与本模块共用，避免「配置认它、纪律文件没有」。
-IMAGE_MODEL_KEYS = ("z_image", "qwen", "moss")
+# ``krea2`` 是第四个加入的档（issue #375 / spec #374 D）：本机已部署 Krea 2 Turbo
+# （``krea2_turbo_int8_convrot`` ＋ ``qwen3vl_4b`` ＋ 借 ``qwen_image_vae``），工作流
+# ``Krea2-Afterlight`` 也已在 ComfyUI 里登记。放在**末尾**而不是插在中间：档位序号
+# 出现在素材循环菜单里（``ui/wizard`` 按本元组枚举），插中间会让既有菜单编号整体挪位。
+IMAGE_MODEL_KEYS = ("z_image", "qwen", "moss", "krea2")
 
 # 旧键位 → 现行键位（issue #146）。``zimage`` 只在**读入**时归一：配置、brief 画布键、
 # 旧 bundle 里都可能写着它；新写一律 ``z_image``。放在词表旁边而不是各读取口各写一份，
@@ -72,6 +77,9 @@ IMAGE_MODEL_LABELS: Mapping[str, str] = {
     "z_image": "Z-Image Turbo",
     "qwen": "Qwen-Image 2.1",
     "moss": "MOSS-Image",
+    # 本机部署的是蒸馏版，名字里写 Turbo 是有意的：官方把 Turbo 定位成草稿档
+    # （Medium/Large 才是终稿，issue #375 票面），横幅上必须让人看见这一点。
+    "krea2": "Krea 2 Turbo",
 }
 
 # spec #84 D8 的默认分配：人物 Qwen、道具与场景 Z-Image。

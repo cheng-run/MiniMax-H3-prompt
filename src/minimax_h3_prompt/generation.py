@@ -88,6 +88,11 @@ IMAGE_PROFILE_DEFAULTS: dict[str, ImageProfile] = {
     "z_image": ImageProfile("zimage_t2i_v1", "10", 640, 1280, "candidate"),
     "qwen": ImageProfile("Qwen-image2.1+空间折叠流之万法编辑", "605", 1920, 1088, "candidate"),
     "moss": ImageProfile("【WorkFisher】全能生图王 _ 适配所有类型", "29", 1920, 1088, "candidate"),
+    # Krea 2（issue #375）：值取自本机 ComfyUI 工作流 ``Krea2-Afterlight.json``
+    # （EmptyLatentImage 1024×1536；KSampler 节点 id=4——该工作流里另有一个 id=26 的
+    # KSampler 只做 1 步 refine，不是主采样器）。竖幅 2:3 与它默认潜空间尺寸一致，
+    # 写错画布会让构图词按错的画幅落笔且不报错（同上面三行注释的理由）。
+    "krea2": ImageProfile("Krea2-Afterlight", "4", 1024, 1536, "candidate"),
 }
 # 已退役的生图模型家族（issue #48）：**只用于读旧数据时的弃读**——旧产物/载荷里
 # 的 flux2 键/行照常载入但不产出、不渲染（修订基线同款，见 `user_revisions`）；
@@ -141,6 +146,11 @@ IMAGE_FAMILY_LABELS = {
     "zimage": "Z-Image",
     "qwen": "Qwen-Image 2.1",
     "moss": "MOSS-Image",
+    # 新增一档必须在这里同步（issue #375）：graph/nodes.py、director/tailframe.py、
+    # workbench_store.py、api/routes/canvas.py 都按家族名直接取这张表，缺条目即 KeyError
+    # ——不是静默回落，而是画布行、帧请求、概览行当场炸。票面要求两张表都叫
+    # 「Krea 2 Turbo」：本机只有蒸馏版，名字里保住「Turbo」才能提醒它是草稿档。
+    "krea2": "Krea 2 Turbo",
 }
 # 表外家族的兜底档。**它产不出对象**——真正拦下这种输入的是 ``FL2VAFramePrompt.__post_init__``
 # 的「生图模型类型无效」（实测 `from_dict({"model_family": "sdxl"})` 直接 ValueError）。

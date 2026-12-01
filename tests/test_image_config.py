@@ -98,6 +98,20 @@ def test_unknown_tier_key_is_loud(tmp_path, monkeypatch):
         image_config.load_image_settings()
 
 
+def test_krea2_is_a_readable_model_value(tmp_path, monkeypatch):
+    """``krea2`` 是合法档：配置文件与 ``frame:`` 都能写它（issue #375 AC1）。
+
+    期望值是**字面量**：从 ``IMAGE_MODEL_KEYS`` 现算就等于「自己和自己比」，
+    krea2 从词表里被误删时这条会绿着。
+    """
+    path = _write(tmp_path, "character: krea2\nframe: krea2\n")
+    monkeypatch.setattr(image_config, "IMAGE_CONFIG_PATH", path)
+
+    assert image_config.image_model_for("character") == "krea2"
+    assert image_config.load_frame_image_model(path) == "krea2"
+    assert image_config.image_model_label("krea2") == "Krea 2 Turbo"
+
+
 def test_kind_keys_match_the_asset_kind_labels():
     """档名与 ``generation.KIND_LABELS`` 的键是同一组：节点靠那张表把中文类别逆映射成档名。
 
@@ -143,6 +157,21 @@ def test_legacy_zimage_label_still_reads_as_z_image():
 
     assert IMAGE_FAMILY_LABELS["zimage"] == "Z-Image"
     assert IMAGE_FAMILY_LABELS["z_image"] == "Z-Image"
+
+
+def test_every_image_model_key_has_a_family_label():
+    """每个档位键都能在 ``IMAGE_FAMILY_LABELS`` 里取到标签（issue #375）。
+
+    缺条目的后果不是静默回落而是 KeyError——画布行（``api/routes/canvas.py``）、
+    帧请求（``graph/nodes.py``）、尾帧模型行（``director/tailframe.py``）、概览行
+    （``workbench_store.py``）都直接索引这张表。这里按 ``IMAGE_PROFILE_DEFAULTS``
+    遍历（它才是「有 profile 的家族」真源），是加档漏补标签时的物证。
+    """
+    from minimax_h3_prompt.generation import IMAGE_FAMILY_LABELS, IMAGE_PROFILE_DEFAULTS
+
+    for family in IMAGE_PROFILE_DEFAULTS:
+        assert family in IMAGE_FAMILY_LABELS, f"{family} 在家族标签表里没有条目（会 KeyError）"
+        assert IMAGE_FAMILY_LABELS[family], f"{family} 的家族标签是空串"
 
 
 # --- 关键帧生图模型（2026-10-30 用户裁定：默认 Qwen-Image 2.1）----------------

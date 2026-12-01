@@ -434,6 +434,28 @@ MUTATIONS: tuple[Mutation, ...] = (
         "别名归一失效＝旧画布键 zimage 读不出，旧会话的画布静默回落默认表（#144 D）",
     ),
     Mutation(
+        "krea2_edit_route_claimed",
+        # #375：把 krea2 冒充成「有参考图编辑通路」，尾帧就会给它发一份它做不到的编辑
+        # 纪律（或读到不存在的 krea2_edit.md 才报「缺少文件」）——拒绝必须来自
+        # EDIT_CAPABLE_MODELS 这一处显式声明，而不是等到下一跳缺文件。
+        "src/minimax_h3_prompt/tools/image_prompt_discipline.py",
+        'EDIT_CAPABLE_MODELS = frozenset({"z_image", "qwen", "moss"})',
+        'EDIT_CAPABLE_MODELS = frozenset({"z_image", "qwen", "moss", "krea2"})',
+        ("tests/test_image_model_discipline.py::test_krea2_has_no_edit_discipline_and_says_why",),
+        "krea2 被当成有编辑通路＝给一个没有图生图链路的模型发编辑纪律，"
+        "拒绝退化成「缺少文件」（#375）",
+    ),
+    Mutation(
+        "krea2_family_label_dropped",
+        # #375：家族标签表少一条不是静默回落而是 KeyError——画布行/帧请求/概览行
+        # 都直接索引这张表。删掉 krea2 行，画布端点那条用例必须红。
+        "src/minimax_h3_prompt/generation.py",
+        '    "krea2": "Krea 2 Turbo",\n}',
+        "}",
+        ("tests/test_api_canvas.py::test_canvas_presets_include_every_family_including_krea2",),
+        "家族标签表漏 krea2＝画布行/帧请求渲染 krea2 时 KeyError（#375）",
+    ),
+    Mutation(
         "doc_pointer_line_number",
         "docs/film-language-playbook.md",
         "| 不写 video 镜头运动 / 剪辑 / 时间码 / H3 三段式 | `image_prompt_engineer.md` 的「内容要求」、`frame_prompt_engineer.md` 的「内容规则」 |",

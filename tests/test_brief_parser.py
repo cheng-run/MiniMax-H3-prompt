@@ -158,10 +158,11 @@ def test_canvas_key_flux2_is_loud_after_retirement():
 
 
 def test_canvas_key_bare_applies_to_every_family():
-    """裸 `画布: WxH` 是快捷式：一份选定套用到全部现存家族（issue #146 起是三档）。"""
+    """裸 `画布: WxH` 是快捷式：一份选定套用到全部现存家族（issue #146；#375 起四档）。"""
     b = parse_brief_text("画布: 700x1300\n## 剧情\nx")
     assert b.canvases == {
         "z_image": (700, 1300), "qwen": (700, 1300), "moss": (700, 1300),
+        "krea2": (700, 1300),
     }
 
 
@@ -170,6 +171,7 @@ def test_canvas_per_family_overrides_bare():
     b = parse_brief_text("画布: 700x1300\n画布 z_image: 640x1280\n## 剧情\nx")
     assert b.canvases == {
         "z_image": (640, 1280), "qwen": (700, 1300), "moss": (700, 1300),
+        "krea2": (700, 1300),
     }
 
 

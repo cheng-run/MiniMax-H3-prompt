@@ -150,17 +150,22 @@ def test_image_canvas_size_rejects_unknown_family():
 # 2b. 三档 profile 与统一键位（issue #146）
 # ---------------------------------------------------------------------------
 
-def test_three_image_profiles_carry_the_real_workflows():
-    """三档各带自己的 ComfyUI 工作流名、主提示词节点与画布（issue #146 AC2）。
+def test_every_image_profile_carries_the_real_workflow():
+    """各档各带自己的 ComfyUI 工作流名、主提示词节点与画布（issue #146 AC2，#375 加 krea2）。
 
     期望值是**字面量**（票面给的现货）：从实现现算等于自己和自己比，节点号或工作流名
     被改错时这条会绿着。画布是用户在 ComfyUI 里实际出图的尺寸——写错会让构图词按
-    错的画幅落笔（qwen/moss 是横幅 1920×1088，z_image 是他们要的竖幅）。
+    错的画幅落笔（qwen/moss 是横幅 1920×1088，z_image 是他们要的竖幅，krea2 是竖幅
+    1024×1536）。
+    issue #375 改动：把「三档」改名为「各档」，期望表补 krea2 一行；遍历仍是
+    ``set(IMAGE_PROFILE_DEFAULTS) == set(expected)``——加档没补这行会红，这是想要的。
     """
     expected = {
         "z_image": ("zimage_t2i_v1", "10", 640, 1280),
         "qwen": ("Qwen-image2.1+空间折叠流之万法编辑", "605", 1920, 1088),
         "moss": ("【WorkFisher】全能生图王 _ 适配所有类型", "29", 1920, 1088),
+        # 本机工作流 Krea2-Afterlight.json：EmptyLatentImage 1024×1536、主 KSampler id=4
+        "krea2": ("Krea2-Afterlight", "4", 1024, 1536),
     }
     assert set(IMAGE_PROFILE_DEFAULTS) == set(expected)
     for family, (profile_id, node_id, width, height) in expected.items():

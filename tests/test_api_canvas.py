@@ -209,6 +209,20 @@ def test_canvas_presets_carry_each_models_fallback_canvas(tmp_path):
     assert body["fallback_canvases"] == expected
 
 
+def test_canvas_presets_include_every_family_including_krea2(tmp_path):
+    """兜底画布覆盖所有家族，且渲染 krea2 行不 KeyError（issue #375 AC「画布行渲染不 KeyError」）。
+
+    上一版按常量现取（``IMAGE_PROFILE_DEFAULTS.items()``）比，等于自己和自己比——真正的
+    风险是「加了 profile 但漏补 ``IMAGE_FAMILY_LABELS``」时，端点构造那一行会抛 KeyError。
+    这里断言响应里确实出现 krea2 行，且它的 label 是「Krea 2 Turbo」。
+    """
+    body = _client(tmp_path).get("/api/v1/canvas-presets").json()
+
+    labels = {row["model"]: row["label"] for row in body["fallback_canvases"]}
+    assert "krea2" in labels, "兜底画布漏了 krea2（家族标签缺失会让端点 KeyError）"
+    assert labels["krea2"] == "Krea 2 Turbo", "krea2 的画布行显示名不是「Krea 2 Turbo」"
+
+
 def test_canvas_presets_is_read_only(tmp_path):
     """只读：不建会话、不落盘——连会话根目录都不该被创建。"""
     client = _client(tmp_path)

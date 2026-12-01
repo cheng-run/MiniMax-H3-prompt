@@ -1,7 +1,8 @@
 """生图提示词纪律的读取口与警告级确定性检查（issue #68 / ADR 0018 / issue #87）。
 
 **规则文本只有一份可写来源**：``prompts/image_prompt_disciplines/<模型>.md``，一档一份
-（``z_image`` / ``qwen`` / ``moss``，issue #87 / spec #84 D7）。本模块只读取它们
+（可选值见 ``image_config.IMAGE_MODEL_KEYS``——当前是 ``z_image`` / ``qwen`` / ``moss`` /
+``krea2``，issue #87 / spec #84 D7；#375 加第四档）。本模块只读取它们
 （``discipline_text``），不复制正文——AI 改词（#72）也从同一个口取。两份文本就会各自
 漂移，本仓吃过「同一句原文 3 份硬拷贝」的亏（issue #35）。
 
@@ -60,6 +61,15 @@ MAX_PROMPT_CHARS = 600
 EDIT_DISCIPLINE_SUFFIX = "_edit"
 EDIT_DISCIPLINE_HEADING_PREFIX = "## 图生图编辑提示词纪律"
 
+# 有参考图编辑通路的档位。**唯一声明**：尾帧变换（``director/tailframe.py``）走图生图
+# 编辑纪律时，读取口按这张表判断「这一档有没有 _edit.md」——不在三处各写一句
+# ``if model == "krea2"``（那样加第五档时总有一处漏改，结果是给一个做不到编辑的模型
+# 发一份编辑纪律，产物照出、只是每张都漂）。
+# Krea 2 Turbo **不在**这里（issue #375 / spec #374 D）：本机只部署了文生图工作流
+# ``Krea2-Afterlight``，没有参考图编辑链路。给它尾帧就是给了它做不到的任务——显式
+# 拒绝比一份空头纪律好。将来接入编辑链路时，往这组加一项、再补 ``krea2_edit.md``。
+EDIT_CAPABLE_MODELS = frozenset({"z_image", "qwen", "moss"})
+
 
 @dataclass(frozen=True)
 class DisciplineWarning:
@@ -105,10 +115,19 @@ def edit_discipline_path(model: str = DEFAULT_IMAGE_MODEL) -> Path:
     为什么与文生图那份分开：同一个模型在「从零画」和「改参考图」两个任务上要的写法
     相反——前者要求写完整画面，后者要求只写变化并绑定输入图。混用不会报错，只会让
     编辑模型把参考图重画一遍（2026-10-31 尾帧实跑：人物、服装、远近关系全漂）。
+
+    **没有参考图编辑通路的档位当场拒绝**（issue #375）：返回一个不存在的路径，会让
+    调用方在下一跳报「缺少文件」——那是把它当配置缺口，而真实原因是这一档根本做不到
+    图生图编辑。拒绝要来自这里，指名道姓。
     """
+    model = canonical_image_model(model)
     if model not in DISCIPLINE_MODELS:
         raise ValueError(
             f"生图模型无效：{model!r}（只认 {', '.join(DISCIPLINE_MODELS)}）")
+    if model not in EDIT_CAPABLE_MODELS:
+        raise RuntimeError(
+            f"{image_model_label(model)} 档无参考图编辑通路：本仓只登记了它的文生图工作流，"
+            "没有图生图编辑链路；尾帧变换请换一档（z_image / qwen / moss）")
     return DISCIPLINES_DIR / f"{model}{EDIT_DISCIPLINE_SUFFIX}.md"
 
 

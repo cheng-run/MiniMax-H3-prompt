@@ -22,7 +22,7 @@
 | Web 工作台 | 列表页（导轨 + 波长轴）与详情页（步骤带 + 「等待你操作」+ 分区）跑通三条路线全流程：建会话（含建前澄清）、审查与修订、素材循环与读图校对、帧/段视频提交、SSE 实时进度、诊断包下载；另有桌面 EXE 形态 |
 | 首尾帧链 | 阶段 1/2、长片拆段（4–10s）、逐段陪跑（两道闸）、段产出账、系统拼接 `final.mp4` |
 | 多参 | 素材循环、素材库/台账、注入卡、ref 六段式、按需写段、逐段陪跑、拼接与 `ref-concat` |
-| 导演台 | 帧网格段规划、初始导演包、逐段数帧验收、级联重跑、最终包归档；`fl2v` 按给图分支（首＋尾／仅首／仅尾／无图）写段并写明本段起点，切镜段有按需首帧词、首帧路径必填，尾帧参考图按段型分流；`ending` 有全片尾帧时优先；`r2v` 每段只给参考素材、`camera_cut` 不产首帧词；关键帧语言与工作流按出图档（Qwen／MOSS 英文、Z-Image 中文；三档工作流名／节点／画布已登记）；人物参考图默认一张综合板（四种模式：`t2v`/`i2v`/`fl2v`/`r2v`） |
+| 导演台 | 帧网格段规划、初始导演包、逐段数帧验收、级联重跑、最终包归档；`fl2v` 按给图分支（首＋尾／仅首／仅尾／无图）写段并写明本段起点，切镜段有按需首帧词、首帧路径必填，尾帧参考图按段型分流；`ending` 有全片尾帧时优先；`r2v` 每段只给参考素材、`camera_cut` 不产首帧词；关键帧语言与工作流按出图档（Qwen／MOSS／Krea 2 英文、Z-Image 中文；四档工作流名／节点／画布已登记）；人物参考图默认一张综合板（四种模式：`t2v`/`i2v`/`fl2v`/`r2v`） |
 | 工程守卫 | `scripts/check.sh fast` / `full` / `clean`、`CONTEXT.md` 结构守卫、ADR 引用守卫、提交信息守卫；`full` 另跑前端 eslint/prettier/vue-tsc/vitest、契约漂移与守卫变异检验（前端单独档：`scripts/check.sh frontend`） |
 
 ## 快速开始
@@ -123,7 +123,7 @@ Vue 3 + TypeScript + Vite 前端，由 FastAPI 同源托管构建产物（`front
 - 菜单有四种模式：`t2v` / `i2v` / `fl2v` / `r2v`。`i2v` 是单段模式（一张首帧 → 一段 ≤15 秒）；要长片、运镜与切镜请用 `fl2v`。`v2v` / `rv2v` / `mixed` 已取消（#170），手写旧值会得到只列四种可用值的「模式无效」。
 - `fl2v` 写段按**给图分支**落笔：首＋尾／仅首／仅尾／无图；请求另带【本段起点】（引导段接上一段 `end_hook`、切镜段硬切不承接）。`r2v` 每段只挂参考素材（≤9 张），没有首/尾帧槽。
 - 切镜段按需产 `director/firstframe-NN.md`（段首帧词）；轮到它写终点画面词时，首帧路径**必填**（`q` 干净停下）。终点画面词的参考图按段型分流：引导段＝上一段终点图/视频末帧，切镜段＝本段首帧。`ending` 若交了全片尾帧，直接用它、不再产尾帧词。
-- 关键帧与尾帧词的语言跟**出图档**（`config/image.yaml` 的 `frame:`）：Qwen／MOSS 英文、Z-Image 中文；三档的工作流名、节点号与画布见 `generation.IMAGE_PROFILE_DEFAULTS`。按需词带 sidecar（`.meta.json`）记模型档，换 `frame:` 后续跑会告警并问是否重写（默认否）。
+- 关键帧与尾帧词的语言跟**出图档**（`config/image.yaml` 的 `frame:`）：Qwen／MOSS／Krea 2 英文、Z-Image 中文；四档的工作流名、节点号与画布见 `generation.IMAGE_PROFILE_DEFAULTS`。`krea2` 只有文生图通路，尾帧变换会拒绝它（显式报错）。按需词带 sidecar（`.meta.json`）记模型档，换 `frame:` 后续跑会告警并问是否重写（默认否）。
 - 有引导段的导出帧 = 声明帧 + 12，所以总长落位会报告「目标 / 实际 / 差几帧」。
 - 逐段验收证据是**用户贴回的成片视频**（数帧）；语义验收留在导演台 UI。
 
@@ -217,7 +217,7 @@ director：帧网格段规划 → 导演包 → 逐段数帧验收 → 最终包
 | `config/agent.yaml` | 模型（`models.primary` / `models.vision`）、成本单价、`max_qa_iterations`、`roundtable_max_rounds`、`max_clarification_rounds`、`sessions_root`、导演台打包参数（画布/参考图尺寸/ComfyUI 输出目录/帧容差） |
 | `config/workflow.yaml` | 多参登记工作流名与槽位数（V2：图 9 / 视频 3 / 音频 3）；`refs_per_segment`（默认 9，且不会超过官方 9 图上限） |
 | `config/library.yaml` | 多参素材库根目录（默认 `D:\素材库`，必须是绝对路径） |
-| `config/image.yaml` | 资产图三档生图模型（人物 `qwen`、道具/场景 `z_image`）＋关键帧档 `frame`（默认 `qwen`） |
+| `config/image.yaml` | 资产图四档生图模型（人物 `qwen`、道具/场景 `z_image`，另有 `moss` / `krea2` 可选）＋关键帧档 `frame`（默认 `qwen`） |
 
 API key 只放项目根 `.env`，不写 YAML、不入库。`provider` 不限于内置值：任何 OpenAI 兼容网关写网关名 + `base_url` + `api_key_env` 即可。⚠ Qwen-Image 2.1 是 Qwen Research License，**仅限非商用**；商用前把相关档切到 `z_image` 或 `moss`。
 
@@ -259,7 +259,7 @@ src/minimax_h3_prompt/
 ├── final_film.py            # 两条路线共用的成片拼接核心
 ├── director/                # 导演台路线：planning / prompts / pack / cache /
 │                            #   ledger / companion / cascade / delivery / frames
-├── image_config.py          # 三档资产图模型 + 关键帧档
+├── image_config.py          # 四档资产图模型 + 关键帧档
 ├── image_routing.py         # 按张路由（文字类关键词 → MOSS、手动覆盖）
 ├── workflow_config.py       # 工作流登记与槽位
 ├── library_config.py        # 素材库根目录
