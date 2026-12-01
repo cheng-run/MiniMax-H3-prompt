@@ -466,6 +466,23 @@ def test_style_hit_reroutes_that_asset_to_krea2(tmp_path, monkeypatch, capsys):
     assert "命中『胶片』" in capsys.readouterr().out
 
 
+def test_krea2_banner_in_the_terminal_carries_the_draft_warning(tmp_path, monkeypatch, capsys):
+    """节点出词时终端那一行要带草稿档警示（#378 AC1 的真实接线路径）。
+
+    ``tests/test_image_model_routing.py`` 只钉纯函数；这里钉「节点真的把 described 打出来」
+    这一跳——警示加在 ``described()`` 里而节点换了另一个拼装口，纯函数那条照样绿。
+    """
+    _configure(tmp_path, monkeypatch, scene="z_image")
+    model = RoutingChatModel()
+    node = _scene_node(model, [("秋日庭院", "秋日庭院：老宅前的空地，光线偏暖")])
+
+    node({"brief": _ref_brief(),
+          "background_design": "背景设计：整体要旧相纸的胶片颗粒质感"})
+
+    out = capsys.readouterr().out
+    assert "→ Krea 2 Turbo（来源：背景设计：整体要旧相纸的胶片颗粒质感）（草稿档，终稿建议人工复核）" in out
+
+
 def test_a_text_hit_beats_a_style_hit_on_the_same_asset(tmp_path, monkeypatch):
     """同一类里文字与风格都命中：文字优先切 MOSS（功能性 > 审美性，#377 判定顺序）。
 

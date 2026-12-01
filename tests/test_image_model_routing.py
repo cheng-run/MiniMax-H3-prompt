@@ -353,6 +353,93 @@ def test_described_says_nothing_about_sources_when_there_is_no_evidence():
     assert text == "命中『包装』→ MOSS-Image"
 
 
+def test_described_warns_that_krea2_is_a_draft_tier():
+    """路由到 Krea 2 时行末要带草稿档警示（#378 AC1）。
+
+    依据：Krea 官方把 Turbo 定位成探索档（「Use Turbo when you are exploring a visual
+    direction … before moving to Krea 2 Medium or Krea 2 Large for a more polished
+    pass」），本机只部署了开源 Turbo、没有 Medium / Large。终端那一行是用户唯一会读的
+    地方，不写在这里等于没提醒。
+    """
+    text = image_routing.described({"model": "krea2", "source": "auto", "keyword": "胶片"})
+
+    assert text == "命中『胶片』→ Krea 2 Turbo（草稿档，终稿建议人工复核）"
+
+
+def test_the_krea2_warning_follows_the_source_sentence():
+    """警示在**行末**（#378 票面原话），来源句在它前面：先给理由、再给风险。"""
+    text = image_routing.described({
+        "model": "krea2", "source": "auto", "keyword": "胶片",
+        "evidence": "背景设计：整体要旧相纸的胶片颗粒质感",
+    })
+
+    assert text == (
+        "命中『胶片』→ Krea 2 Turbo（来源：背景设计：整体要旧相纸的胶片颗粒质感）"
+        "（草稿档，终稿建议人工复核）")
+
+
+@pytest.mark.parametrize("value, expected", [
+    # 草稿档警示只属于 Krea 2（#378 AC2）：别的档位或配置默认出现它，就是每张图都
+    # 被贴一句假风险，真正路由到 Krea 2 的那一次反而淹没在噪音里。
+    ({"model": "moss", "source": "auto", "keyword": "包装",
+      "evidence": "瓶身包装印着品牌色块"}, "命中『包装』→ MOSS-Image（来源：瓶身包装印着品牌色块）"),
+    ({"model": "qwen", "source": "auto", "keyword": "参考图",
+      "evidence": "人物设计：需要参考图与多视图"}, "命中『参考图』→ Qwen-Image 2.1（来源：人物设计：需要参考图与多视图）"),
+    ({"model": "z_image", "source": "config", "keyword": "", "evidence": ""},
+     "按配置默认 → Z-Image Turbo"),
+    ({"model": "z_image", "source": "manual", "keyword": "", "evidence": ""},
+     "手动指定 → Z-Image Turbo"),
+])
+def test_the_krea2_warning_is_not_pasted_on_other_tiers(value, expected):
+    """不路由到 Krea 2 的每一档都不带草稿档警示（#378 AC2）。"""
+    text = image_routing.described(value)
+
+    assert text == expected
+    assert "草稿档" not in text
+
+
+def test_manual_krea2_also_carries_the_draft_warning():
+    """手动选 Krea 2 同样要警示：警示说的是**这一档本身是草稿档**，与谁判定的无关。
+
+    「手动指定 → …」不带命中词（#378 AC4），但风险提示不能因为来源是 manual 就消失。
+    """
+    text = image_routing.described({"model": "krea2", "source": "manual", "keyword": ""})
+
+    assert text == "手动指定 → Krea 2 Turbo（草稿档，终稿建议人工复核）"
+
+
+def test_old_krea2_records_without_evidence_still_warn():
+    """旧记录没有 evidence 字段也要照常渲染并带警示（#378 AC5 ＋ AC1 的交集）。"""
+    text = image_routing.described({"model": "krea2", "source": "auto", "keyword": "胶片"})
+
+    assert text == "命中『胶片』→ Krea 2 Turbo（草稿档，终稿建议人工复核）"
+
+
+@pytest.mark.parametrize("kind, texts, expected_model, expected_keyword", [
+    # 判定理由可见（#378 AC3）：新的能力表判定下，三条强项各自由 assignment 判出，
+    # described 必须念出命中的词、落到的档位与来源句——判定换了（#377）而呈现还在
+    # 念对地方，靠的就是走真实判定 + 真实呈现这一条组合路径。
+    ("prop", ["道具设计：瓶身包装印着品牌色块"], "moss", "包装"),
+    ("prop", ["道具设计：这块布景要旧相纸的胶片颗粒质感"], "krea2", "胶片"),
+    ("character", ["人物设计：需要参考图与多视图把身份锁住"], "qwen", "参考图"),
+])
+def test_described_renders_the_new_capability_decisions(
+        kind, texts, expected_model, expected_keyword):
+    """能力表判定 → ``described()`` 的端到端呈现（#378 AC3）。
+
+    判据落在「真实判定 + 真实呈现」的组合上：只测 ``described`` 的话，判定改了而
+    呈现没跟上（或反过来）都照样绿。
+    """
+    result = image_routing.assignment(kind, texts=texts)
+    text = image_routing.described(result)
+
+    warning = "（草稿档，终稿建议人工复核）" if expected_model == "krea2" else ""
+    assert result["model"] == expected_model
+    assert text == (
+        f"命中『{expected_keyword}』→ {image_config.image_model_label(expected_model)}"
+        f"（来源：{texts[0]}）{warning}")
+
+
 def test_old_records_without_evidence_still_load():
     """issue #167 之前写进 state 的记录没有 evidence：读回空串，不报错（旧会话照常续跑）。"""
     entry = _entry(image_model={"model": "moss", "source": "auto", "keyword": "包装"})

@@ -441,6 +441,15 @@ def manual_model_of(entry: Mapping[str, Any]) -> str | None:
     return None
 
 
+# Krea 2 的草稿档警示（#378）。文案逐字取票面：Krea 官方把 Turbo 定位成探索档
+# （「Use Turbo when you are exploring a visual direction … before moving to Krea 2
+# Medium or Krea 2 Large for a more polished pass」），明列 Avoid「You need the most
+# detailed or polished Krea 2 output」「final photorealistic production work」；本机只
+# 部署了开源 Turbo，没有 Medium / Large，用户不看到这一句就会拿草稿档当终稿用。
+# **只挂 krea2**：每张图都印一句风险提示，真正路由到 Krea 2 的那一次反而被淹在噪音里。
+KREA2_DRAFT_WARNING = "（草稿档，终稿建议人工复核）"
+
+
 def described(value: Mapping[str, str]) -> str:
     """终端那一行的人话：「命中『包装』→ MOSS-Image（来源：…）」／「手动指定 → …」／
     「按配置默认 → …」。
@@ -451,6 +460,10 @@ def described(value: Mapping[str, str]) -> str:
 
     来源句只在**有证据**时追加：旧记录（issue #167 之前）没有这个字段，印一个空的
     「（来源：）」比不印更像 bug。
+
+    路由到 Krea 2 时行末追加草稿档警示（#378）：与来源是 auto / manual 无关——警示说的
+    是**这一档本身**是草稿档。放在行末、来源句之后：先给切档理由、再给风险，顺序与
+    用户阅读「为什么是它 → 它有什么限制」一致。
     """
     checked = _validated(value)
     label = image_model_label(checked["model"])
@@ -462,13 +475,16 @@ def described(value: Mapping[str, str]) -> str:
         text = f"按配置默认 → {label}"
     if checked["evidence"]:
         text += f"（来源：{checked['evidence']}）"
+    if checked["model"] == "krea2":
+        text += KREA2_DRAFT_WARNING
     return text
 
 
 __all__ = [
     "AUTO_ROUTING_EXEMPT_KINDS", "CAPABILITY_TABLE",
     "CHARACTER_CAPABILITY_KEYWORDS", "CapabilityDimension",
-    "ENTRY_KEY", "SOURCES", "SOURCE_AUTO", "SOURCE_CONFIG", "SOURCE_MANUAL",
+    "ENTRY_KEY", "KREA2_DRAFT_WARNING", "SOURCES",
+    "SOURCE_AUTO", "SOURCE_CONFIG", "SOURCE_MANUAL",
     "STYLE_CAPABILITY_KEYWORDS",
     "TEXT_CAPABILITY_KEYWORDS", "TEXT_CAPABILITY_MODEL", "TextCapabilityHit",
     "assignment", "assignment_of", "character_capability_hit", "described",
