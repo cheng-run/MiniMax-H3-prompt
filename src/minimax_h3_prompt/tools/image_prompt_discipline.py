@@ -8,7 +8,7 @@
 
 **为什么按模型分文件**：同一个模型写错纪律不会报错，只会少出东西——Z-Image Turbo 要
 中文短句、全正向；Qwen-Image 2.1 要英文长文、不写负面；MOSS-Image 要英文并填负面标签。
-以前只有 Z-Image 一档，纪律就写在角色 .md 末尾；三档并存后必须各占一份文件，否则
+以前只有 Z-Image 一档，纪律就写在角色 .md 末尾；各档并存后必须各占一份文件，否则
 「换模型」与「换写法」只能一起改，改漏一处就是静默掉一档质量。
 
 **只警告、不阻断**：Z-Image Turbo 的失败模式是「细节没画出来」，不是「输出不合规」。
@@ -125,9 +125,13 @@ def edit_discipline_path(model: str = DEFAULT_IMAGE_MODEL) -> Path:
         raise ValueError(
             f"生图模型无效：{model!r}（只认 {', '.join(DISCIPLINE_MODELS)}）")
     if model not in EDIT_CAPABLE_MODELS:
+        # 「换哪一档」由 ``EDIT_CAPABLE_MODELS`` 派生，不字面重抄清单：增删有编辑通路
+        # 的档位时，写死的旧清单会继续推荐一份过期名单，而报错行看上去完全正常
+        # （#374 复审 2026-12-01）。sorted 让文案在集合迭代顺序变化时保持稳定。
+        choices = " / ".join(sorted(EDIT_CAPABLE_MODELS))
         raise RuntimeError(
             f"{image_model_label(model)} 档无参考图编辑通路：本仓只登记了它的文生图工作流，"
-            "没有图生图编辑链路；尾帧变换请换一档（z_image / qwen / moss）")
+            f"没有图生图编辑链路；尾帧变换请换一档（{choices}）")
     return DISCIPLINES_DIR / f"{model}{EDIT_DISCIPLINE_SUFFIX}.md"
 
 

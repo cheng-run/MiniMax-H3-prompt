@@ -26,7 +26,7 @@
 
 **为什么要把判定记下来、而不是每次现算**：现算的输入里包含提示词正文，而正文会被改写
 （改写提示词、AI 改词）。改写后关键词可能不再出现，现算就会把一张本来由 MOSS 写的词
-认成默认档——接着 AI 改词会按别家的纪律改它（三档的写法相反），产物照样生成、不报错。
+认成默认档——接着 AI 改词会按别家的纪律改它（各档的写法相反），产物照样生成、不报错。
 记下来的那一份是「这条词当年是按哪一档的纪律写的」，与正文后来改成什么样无关。
 
 **双语词表是硬要求**：设计正文是中文、而提示词是英文（MOSS/Qwen 档），只写中文针在
@@ -146,12 +146,11 @@ class CapabilityDimension(NamedTuple):
     ``model`` 为 ``None`` 是「普通场景/道具」那一行：没有同条件对照数据，不填最强档，
     直接回落配置默认。``evidence`` **每行都必须有**：空字段分不清「没查到」与「忘了写」。
 
-    形状做成数据而不是散落的 if：守卫要遍历它（每行有依据、档位有纪律文件），
-    终端将来要念它（#378 的判定理由），两处读同一份表就不会各自漂。
+    形状做成数据而不是散落的 if：守卫要遍历它（每行有依据、档位有纪律文件）。
+    不加展示名一类的字段——没有人读的字段让人以为呈现改了（#374 复审删过 ``label``）。
     """
 
     key: str
-    label: str
     model: str | None
     keywords: tuple[str, ...]
     evidence: str
@@ -162,20 +161,19 @@ class CapabilityDimension(NamedTuple):
 # ``assignment``）：人物板永远不被文字与风格规则抢走。
 CAPABILITY_TABLE: tuple[CapabilityDimension, ...] = (
     CapabilityDimension(
-        "text", "画面内文字 / 排版 / 精确布局", TEXT_CAPABILITY_MODEL,
-        TEXT_CAPABILITY_KEYWORDS,
+        "text", TEXT_CAPABILITY_MODEL, TEXT_CAPABILITY_KEYWORDS,
         "官方：MOSS 技术报告 LLTB 96.3、布局 mIoU 0.88 / AUC 0.70",
     ),
     CapabilityDimension(
-        "character", "人物身份 / 多参考图", "qwen", CHARACTER_CAPABILITY_KEYWORDS,
+        "character", "qwen", CHARACTER_CAPABILITY_KEYWORDS,
         "官方：Qwen-Image 2.1 最多 10 张参考图 + 身份保持（README / 官方博客）",
     ),
     CapabilityDimension(
-        "style", "审美风格 / 胶片颗粒 / 风格板", "krea2", STYLE_CAPABILITY_KEYWORDS,
+        "style", "krea2", STYLE_CAPABILITY_KEYWORDS,
         "官方：Krea 2 开发者文档 aesthetic diversity / style transfer / moodboards",
     ),
     CapabilityDimension(
-        "ordinary", "普通场景 / 道具", None, (),
+        "ordinary", None, (),
         "无同条件对照数据：2026-11-30 补证确认四档在本机 turbo 组合下没有场景强弱的"
         "可比数据，回落配置默认",
     ),
@@ -449,6 +447,14 @@ def manual_model_of(entry: Mapping[str, Any]) -> str | None:
 # **只挂 krea2**：每张图都印一句风险提示，真正路由到 Krea 2 的那一次反而被淹在噪音里。
 KREA2_DRAFT_WARNING = "（草稿档，终稿建议人工复核）"
 
+# 「哪些档是草稿档、该印哪一句」的**唯一声明**（#374 复审 2026-12-01）：``described``
+# 按模型查这张表，不在呈现口写 ``if model == "krea2"``——``image_config.LICENSE_NOTES``
+# 的注释已经写明这种写法的失败形态：加第二档草稿档（或给 krea2 改名）时，警示会
+# **静默**消失，而终端照样打印一行看着完全正常的判定理由，谁也不会去查为什么少了半句。
+# 键必须落在 ``IMAGE_MODEL_KEYS`` 里（守卫见 ``tests/test_image_model_routing.py``）：
+# 写错键名时查表永远查不到，表看起来还在、警示已经没了。
+DRAFT_TIER_NOTES: Mapping[str, str] = {"krea2": KREA2_DRAFT_WARNING}
+
 
 def described(value: Mapping[str, str]) -> str:
     """终端那一行的人话：「命中『包装』→ MOSS-Image（来源：…）」／「手动指定 → …」／
@@ -475,14 +481,17 @@ def described(value: Mapping[str, str]) -> str:
         text = f"按配置默认 → {label}"
     if checked["evidence"]:
         text += f"（来源：{checked['evidence']}）"
-    if checked["model"] == "krea2":
-        text += KREA2_DRAFT_WARNING
+    # 草稿档警示按表查（见 ``DRAFT_TIER_NOTES``）：写 ``== "krea2"`` 的话，加第二档
+    # 草稿档时这里会静默不再提示，而终端行看上去完全正常。
+    note = DRAFT_TIER_NOTES.get(checked["model"])
+    if note:
+        text += note
     return text
 
 
 __all__ = [
     "AUTO_ROUTING_EXEMPT_KINDS", "CAPABILITY_TABLE",
-    "CHARACTER_CAPABILITY_KEYWORDS", "CapabilityDimension",
+    "CHARACTER_CAPABILITY_KEYWORDS", "CapabilityDimension", "DRAFT_TIER_NOTES",
     "ENTRY_KEY", "KREA2_DRAFT_WARNING", "SOURCES",
     "SOURCE_AUTO", "SOURCE_CONFIG", "SOURCE_MANUAL",
     "STYLE_CAPABILITY_KEYWORDS",

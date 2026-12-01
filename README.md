@@ -260,7 +260,7 @@ src/minimax_h3_prompt/
 ├── director/                # 导演台路线：planning / prompts / pack / cache /
 │                            #   ledger / companion / cascade / delivery / frames
 ├── image_config.py          # 四档资产图模型 + 关键帧档
-├── image_routing.py         # 按张路由（文字类关键词 → MOSS、手动覆盖）
+├── image_routing.py         # 按张路由（能力表四维度：文字→MOSS、人物→Qwen、风格→Krea 2、兜底配置默认；手动覆盖优先）
 ├── workflow_config.py       # 工作流登记与槽位
 ├── library_config.py        # 素材库根目录
 └── task_package.py          # 受控导入

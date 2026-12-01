@@ -74,16 +74,16 @@ class ImageProfile(NamedTuple):
     status: str
 
 
-# 生图 profile 默认表：模型 → 该模型在本仓的默认工作流参数（issue #146 三档并表）。
+# 生图 profile 默认表：模型 → 该模型在本仓的默认工作流参数（issue #146 三档并表；#375 加第四档 krea2）。
 # 它以前只在渲染层被读（给人看「推荐尺寸」）；帧节点的请求现在也从这里取画布
 # （``image_canvas_size``，issue #33）——两处各写一份数就会漂，所以是**公开的单一来源**。
 # Flux.2 行已删（issue #48，ADR 0013 全链退役）：选择器、【画布】块、帧产物都随这张表
 # 自动收缩，家族清单不另抄第二份。旧产物/载荷里的 flux2 键走**弃读**（见
 # ``RETIRED_IMAGE_FAMILIES``），不做静默兼容。
 #
-# 三档的 profile/节点/画布是**用户在 ComfyUI 里实际打开的工作流**（issue #146 票面给的
-# 现货）：Qwen 与 MOSS 是横幅 1920×1088，Z-Image 是竖幅 640×1280。写错节点号会让用户
-# 粘错输入框；写错画布会让构图词按错的画幅落笔——两者都不报错，只是出的图不对。
+# 各档的 profile/节点/画布是**用户在 ComfyUI 里实际打开的工作流**（issue #146 票面给的
+# 现货；#375 补 krea2）：Qwen 与 MOSS 是横幅 1920×1088，Z-Image 与 Krea 2 是竖幅。写错
+# 节点号会让用户粘错输入框；写错画布会让构图词按错的画幅落笔——两者都不报错，只是出的图不对。
 IMAGE_PROFILE_DEFAULTS: dict[str, ImageProfile] = {
     "z_image": ImageProfile("zimage_t2i_v1", "10", 640, 1280, "candidate"),
     "qwen": ImageProfile("Qwen-image2.1+空间折叠流之万法编辑", "605", 1920, 1088, "candidate"),
@@ -109,8 +109,8 @@ def is_retired_image_family(name: object) -> bool:
     """
     return str(name or "z_image") in RETIRED_IMAGE_FAMILIES
 # 关键帧（首帧/尾帧）用的就是同一张表（issue #146）：关键帧可以按 ``config/image.yaml``
-# 的 ``frame:`` 选三档任一份，它的工作流名/节点/画布与资产图**同一档就是同一条**。
-# 曾经分两张表是因为资产表只有 Z-Image、往里面加 Qwen 会让向导多问画布；现在三档都是
+# 的 ``frame:`` 选任一档，它的工作流名/节点/画布与资产图**同一档就是同一条**。
+# 曾经分两张表是因为资产表只有 Z-Image、往里面加 Qwen 会让向导多问画布；现在各档都是
 # 真实登记的工作流，再分两张就是同一行数据的两个可写来源（改名时一处改一处漏）。
 FRAME_PROFILE_DEFAULTS: dict[str, ImageProfile] = IMAGE_PROFILE_DEFAULTS
 
@@ -196,7 +196,7 @@ def frame_canvas_size(
 ) -> tuple[int, int]:
     """关键帧该出多大（宽, 高）：与 ``image_canvas_size`` 同一口径、同一张表。
 
-    issue #146 起关键帧与资产图共用 profile 表：三档都是真实登记的 ComfyUI 工作流，
+    issue #146 起关键帧与资产图共用 profile 表：各档都是真实登记的 ComfyUI 工作流，
     画布/节点/工作流名是同一行数据，分成两个读取口就会各写一份。
     报错口径保留「关键帧」字样——用户是在 ``frame:`` 那一行写错的，提示要对得上。
     """

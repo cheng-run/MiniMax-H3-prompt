@@ -446,6 +446,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "拒绝退化成「缺少文件」（#375）",
     ),
     Mutation(
+        "edit_capable_hint_hardcodes_the_list",
+        # #374 复审（2026-12-01）：拒绝文案一度字面写「（z_image / qwen / moss）」。
+        # 退回字面清单时，守卫必须红——增删有编辑通路的档位后，报错行会继续推荐一份
+        # 过期名单，而它看上去完全正常。
+        "src/minimax_h3_prompt/tools/image_prompt_discipline.py",
+        '        choices = " / ".join(sorted(EDIT_CAPABLE_MODELS))',
+        '        choices = "z_image / qwen / moss"',
+        ("tests/test_image_model_discipline.py::"
+         "test_the_edit_capable_hint_is_derived_from_the_constant",),
+        "编辑档拒绝文案重抄档位清单＝增删档位后推荐一份过期名单（#374 复审）",
+    ),
+    Mutation(
         "krea2_family_label_dropped",
         # #375：家族标签表少一条不是静默回落而是 KeyError——画布行/帧请求/概览行
         # 都直接索引这张表。删掉 krea2 行，画布端点那条用例必须红。
@@ -456,20 +468,70 @@ MUTATIONS: tuple[Mutation, ...] = (
         "家族标签表漏 krea2＝画布行/帧请求渲染 krea2 时 KeyError（#375）",
     ),
     Mutation(
+        "draft_tier_note_key_typo",
+        # #374 复审（2026-12-01）：草稿档警示表按模型查，键写错（krea2 → krea_2）时
+        # ``described`` 永远查不到警示，终端行看上去完全正常——与 LICENSE_NOTES 的
+        # 「加第二档受限模型时静默不再提示」是同一形态。键必须落在 IMAGE_MODEL_KEYS 里。
+        "src/minimax_h3_prompt/image_routing.py",
+        'DRAFT_TIER_NOTES: Mapping[str, str] = {"krea2": KREA2_DRAFT_WARNING}',
+        'DRAFT_TIER_NOTES: Mapping[str, str] = {"krea_2": KREA2_DRAFT_WARNING}',
+        ("tests/test_image_model_routing.py::"
+         "test_every_draft_tier_note_points_at_a_real_model",),
+        "草稿档警示表的键写错＝警示静默消失、表看起来还在（#374 复审）",
+    ),
+    Mutation(
+        "capability_dimension_evidence_blanked",
+        # #374 复审（2026-12-01）：能力表每行的 evidence 是「这一档为什么最强」的唯一
+        # 记录，空字段分不清「没查到」与「忘了写」。清空文字行那一格，守卫必须红——
+        # 该字段只在文档与守卫里被读，删掉它产线行为完全不变，守卫是它唯一的看门人。
+        "src/minimax_h3_prompt/image_routing.py",
+        '        "官方：MOSS 技术报告 LLTB 96.3、布局 mIoU 0.88 / AUC 0.70",',
+        '        "",',
+        ("tests/test_image_model_routing.py::"
+         "test_every_capability_dimension_declares_official_evidence",),
+        "能力表某一维度丢了官方依据＝分不清「没查到」与「忘了写」（#377 AC）",
+    ),
+    Mutation(
+        "capability_dimension_dead_label_returns",
+        # #374 复审（2026-12-01）：``label`` 是零读取点的死字段，删掉后守卫钉「不许
+        # 加回来」——加回一个没人读的字段会让后来者以为改它能改呈现。
+        "src/minimax_h3_prompt/image_routing.py",
+        "    key: str\n    model: str | None\n",
+        "    key: str\n    label: str\n    model: str | None\n",
+        ("tests/test_image_model_routing.py::"
+         "test_capability_dimension_has_no_dead_label_field",),
+        "能力表行加回没人读的 label＝改了它呈现不变，误导读代码的人（#374 复审）",
+    ),
+    Mutation(
         "discipline_strength_section_dropped",
-        # #376：纪律文件里的「本档强项／本档弱项」两节是写词时先看倾向、再读条目的入口。
+        # #376：纪律文件里的「本档强项」「本档弱项」两节是写词时先看倾向、再读条目的入口。
         # 把某一档的节标题改名（模拟有人在重构里把节删掉或挪走），守卫必须当场红——
         # 只按「文件存在且以标题起头」判的读取口对新加的节一无所知，静默就少一段提示。
+        # #374 复审 2026-12-01：两节由合并标题拆成两个独立三级标题，锚点随之从
+        # 「### 本档强项 / 本档弱项」改成独立的强项标题——旧锚点在新文件里出现 0 次，
+        # 留着它会让变异被报成「锚点失效」而不再守任何东西。
         "src/minimax_h3_prompt/prompts/image_prompt_disciplines/moss.md",
-        "### 本档强项 / 本档弱项",
-        "### 档位说明",
+        "### 本档强项\n",
+        "### 档位强项\n",
         ("tests/test_image_model_discipline.py::"
          "test_every_literal_text_discipline_has_strengths_and_weaknesses_with_sources",
          "tests/test_image_model_discipline.py::"
          "test_every_discipline_header_sits_before_the_numbered_rules",
          "tests/test_image_model_discipline.py::"
          "test_strength_and_weakness_sections_do_not_reprint_a_capability_table"),
-        "某档纪律少了强项/弱项节＝写词时看不到该档的倾向与来源等级（#376）",
+        "某档纪律少了强项节＝写词时看不到该档的倾向与来源等级（#376）",
+    ),
+    Mutation(
+        "discipline_weakness_section_dropped",
+        # #374 复审（2026-12-01）：原守卫按「标题行含 heading」切节，两节共用一个合并
+        # 标题时切到同一块正文，删光弱项条目仍绿。拆标题后单给弱项一条变异：只杀强项
+        # 那条变异的话，弱项标题再被合并/改名时没有任何判据会红。
+        "src/minimax_h3_prompt/prompts/image_prompt_disciplines/moss.md",
+        "### 本档弱项\n",
+        "### 档位弱项\n",
+        ("tests/test_image_model_discipline.py::"
+         "test_every_literal_text_discipline_has_strengths_and_weaknesses_with_sources",),
+        "某档纪律少了弱项节＝用户看不到该档的短板与来源等级（#374 复审）",
     ),
     Mutation(
         "doc_pointer_line_number",

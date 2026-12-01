@@ -44,16 +44,21 @@ WEAKNESS_SECTION_HEADING = "本档弱项"
 
 
 def _section_between_headers(text: str, heading: str) -> str:
-    """取 ``heading`` 出现位置到下一个 Markdown 标题之间的正文。
+    """取 ``### {heading}`` 这一节到下一个 Markdown 标题之间的正文。
 
-    纪律文件用的是三级标题（``### 本档强项 / 本档弱项``）；首个标题节之前还有引言段落，
-    所以按「标题行含 heading」起切、到下一个 ``##``/``###`` 止，保证只看这一节本身，
-    不把相邻的弱项节算进来。
+    **标题整行精确匹配**，不是「标题行里含 heading」：2026-12-01 复审实测，四份纪律
+    曾把两节写成一个合并标题 ``### 本档强项 / 本档弱项``，按「含」切时两个 heading
+    常量切到同一块正文（强项块 == 弱项块），删光全部弱项条目守卫照样绿——这正是
+    「守卫永不为红＝没有」的形态。精确匹配把「加档漏拆标题」变成当场红，而不是
+    静默让两节共用一块正文、来源等级只被验证一遍。
+
+    起切之后到下一个 ``##``/``###`` 止，保证只看这一节本身（引言段落不算进去）。
     """
     lines = text.splitlines()
     start = None
+    expected = f"### {heading}"
     for index, line in enumerate(lines):
-        if heading in line and line.strip().startswith("#"):
+        if line.strip() == expected:
             start = index + 1
             break
     if start is None:
@@ -161,6 +166,26 @@ def test_krea2_has_no_edit_discipline_and_says_why():
         discipline.edit_discipline_path("krea2")
 
 
+def test_the_edit_capable_hint_is_derived_from_the_constant():
+    """拒绝文案里列的「换哪一档」必须由 ``EDIT_CAPABLE_MODELS`` 派生（#374 复审 2026-12-01）。
+
+    文案里字面重抄「（z_image / qwen / moss）」时，将来给有编辑通路的档位增删一项，
+    报错行会继续推荐一份已经不存在/遗漏的清单——这是本仓「守卫形态要从常量派生」
+    的复发形态，而它不会报错，只会让人照着一份过期的清单换档。
+
+    判据：文案里恰好出现 ``" / ".join(sorted(EDIT_CAPABLE_MODELS))``，且被引的每一档
+    都能从列表里找到；同时又不能出现集合外的档位名（写死旧清单时 krea2 会被误列）。
+    """
+    with pytest.raises(RuntimeError) as excinfo:
+        discipline.edit_discipline_path("krea2")
+    message = str(excinfo.value)
+
+    expected = " / ".join(sorted(discipline.EDIT_CAPABLE_MODELS))
+    assert expected in message, f"拒绝文案没按常量列出可换档位：{message!r}"
+    assert "krea2 / " not in message and "/ krea2" not in message, \
+        f"拒绝文案把没有编辑通路的 krea2 也列成了可换档位：{message!r}"
+
+
 def test_every_literal_text_discipline_has_strengths_and_weaknesses_with_sources():
     """每份文生图纪律都含「本档强项」「本档弱项」两节，条目带来源等级（#376 AC）。
 
@@ -172,8 +197,10 @@ def test_every_literal_text_discipline_has_strengths_and_weaknesses_with_sources
     「官方 / 第三方 / 本仓经验值 / 社区一手 / 学术」之一。只断言整份文件里出现过三个词
     会被一条带三种来源的句子喂饱，其余条目漏标也不红。
 
-    变异检验：删掉某份纪律的一个节，本用例必须红（见 ``scripts/mutation_check.py``
-    的 ``discipline_strength_section_dropped``）。
+    变异检验：删掉某份纪律的一个节、或把两节改回一个合并标题，本用例必须红（见
+    ``scripts/mutation_check.py`` 的 ``discipline_strength_section_dropped`` 与
+    ``discipline_weakness_section_dropped``——两节各有一条，单杀一条时另一节被
+    合并/改名不会有任何判据红）。
     """
     for model in IMAGE_MODEL_KEYS:
         text = discipline_text(model)
@@ -198,15 +225,20 @@ def test_every_discipline_header_sits_before_the_numbered_rules():
 
     只按``.md`` 文本判顺序：节标题的字符位置必须在第一条编号纪律之前。文件清单从
     ``IMAGE_MODEL_KEYS`` 派生——写死四档时加第五档不会红（#376 AC「不写字面量」）。
+
+    **取标题整行的位置**而不是 ``text.index("本档强项")``：krea2.md 的引言里就有
+    「本档强项」「本档弱项」两个词（指向文末两节），按子串找会落到引言上——顺序判据
+    看起来仍绿，实际检的是引言而非节位置（#374 复审 2026-12-01 实测）。
     """
     for model in IMAGE_MODEL_KEYS:
         text = discipline_text(model)
         first_rule = re.search(r"^\d+\.\s", text, flags=re.MULTILINE)
         assert first_rule is not None, f"{model} 档没有编号纪律"
-        assert text.index(STRENGTH_SECTION_HEADING) < first_rule.start(), \
-            f"{model} 档的「{STRENGTH_SECTION_HEADING}」没有排到正文纪律之前"
-        assert text.index(WEAKNESS_SECTION_HEADING) < first_rule.start(), \
-            f"{model} 档的「{WEAKNESS_SECTION_HEADING}」没有排到正文纪律之前"
+        for heading in (STRENGTH_SECTION_HEADING, WEAKNESS_SECTION_HEADING):
+            found = re.search(rf"^### {re.escape(heading)}$", text, flags=re.MULTILINE)
+            assert found is not None, f"{model} 档没有独立的「{heading}」三级标题"
+            assert found.start() < first_rule.start(), \
+                f"{model} 档的「{heading}」没有排到正文纪律之前"
 
 
 def test_strength_and_weakness_sections_do_not_reprint_a_capability_table():

@@ -774,7 +774,7 @@ def _canvas_block(model: str, canvases: dict[str, tuple[int, int]] | None = None
     （Q21(c)），族外（横幅、极端比例）的指示明说「不用竖幅/正方任一套」，把
     「横幅画面配竖幅构图词」的说反话堵在请求这一层。
 
-    为什么只列一行（issue #146）：三档的工作流与画布各不相同，一张资产只按它自己的
+    为什么只列一行（issue #146；#375 加 krea2）：各档的工作流与画布各不相同，一张资产只按它自己的
     档出图；把别的档的画幅也摆出来，模型会挑错那一行安排构图。关键帧路径一直是这样
     做的（``_frame_canvas_line``），现在两条路同一口径。
     """
@@ -931,7 +931,7 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
                        "L2VA": "使其通过主题地点校验"}[variant]
         scene_terms = _scene_terms_block(brief)
         # 关键帧用哪一档出图（2026-10-30：用户本地有 Z-Image / Qwen-Image 2.1 / MOSS
-        # 三档，关键帧默认 Qwen）。写词纪律、画布、JSON 子键名三样都随它走。
+        # 各档（关键帧默认 Qwen；#375 起共四档）。写词纪律、画布、JSON 子键名三样都随它走。
         frame_model = image_config.load_frame_image_model()
         message = (
             requirement

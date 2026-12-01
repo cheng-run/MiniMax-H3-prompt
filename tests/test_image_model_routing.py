@@ -415,6 +415,46 @@ def test_old_krea2_records_without_evidence_still_warn():
     assert text == "命中『胶片』→ Krea 2 Turbo（草稿档，终稿建议人工复核）"
 
 
+def test_described_looks_up_the_draft_warning_by_model_table():
+    """草稿档警示按**模型表**查，不写 ``if model == "krea2"``（#374 复审 2026-12-01）。
+
+    ``image_config.LICENSE_NOTES`` 的注释写得很清楚：在 ui 里写死 ``if model == "qwen"``，
+    加第二档受限模型时横幅会静默不再提示——这正是这笔交付红线要防的形态。草稿档警示
+    是同一形态：写死 ``== "krea2"`` 时，将来加第二档草稿档（或把 krea2 改名）警示会
+    静默消失，而终端照样打印一行看着完全正常的判定理由。
+
+    判据落在**表本身**：有一条落在 krea2 上、文案逐字是现有那一句。``described`` 的
+    行为由上面几条钉，这里只钉「有一条可查的表、且它认得 krea2」——否则删掉 if 却不
+    建表，describe 的用例会全绿而呈现口已经没人读表。
+    """
+    assert image_routing.DRAFT_TIER_NOTES["krea2"] == image_routing.KREA2_DRAFT_WARNING
+    assert "草稿档" in image_routing.DRAFT_TIER_NOTES["krea2"]
+
+
+def test_capability_dimension_has_no_dead_label_field():
+    """能力表行不带没人读的字段（#374 复审 2026-12-01）。
+
+    原 ``label``（「画面内文字 / 排版 / 精确布局」）全仓零读取点：终端行（#378 的
+    ``described``）念的是命中词与档位、守卫遍历的是 key/model/evidence/keywords。死字段
+    会让人以为「终端将来要念它」已经有了，也让人误以为改 label 能改呈现——实际改了
+    什么都不变。要恢复「念维度名」，先有读取点再加回字段。
+    """
+    assert not hasattr(image_routing.CapabilityDimension, "label")
+    assert image_routing.CapabilityDimension._fields == (
+        "key", "model", "keywords", "evidence")
+
+
+def test_every_draft_tier_note_points_at_a_real_model():
+    """表的每个键都必须是 ``IMAGE_MODEL_KEYS`` 的成员（同 ``LICENSE_NOTES`` 的口径）。
+
+    写错键名（``krea_2``）不报错：``described`` 按实际模型查表，拼错的键永远查不到，
+    警示静默消失而表看起来还在——与「守卫永不为红＝没有」同族。
+    """
+    for model in image_routing.DRAFT_TIER_NOTES:
+        assert model in image_config.IMAGE_MODEL_KEYS, \
+            f"草稿档警示表里的 {model!r} 不是合法生图模型键（警示永远查不到）"
+
+
 @pytest.mark.parametrize("kind, texts, expected_model, expected_keyword", [
     # 判定理由可见（#378 AC3）：新的能力表判定下，三条强项各自由 assignment 判出，
     # described 必须念出命中的词、落到的档位与来源句——判定换了（#377）而呈现还在

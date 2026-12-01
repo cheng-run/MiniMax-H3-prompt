@@ -1,16 +1,18 @@
 ## 生图提示词纪律（Krea 2 Turbo）
 
-本档是 Krea 2 Turbo 的写词口径（issue #375 / 父 spec #374 D）。与另外三档的差别**以本节为准**；上面「输出格式」与锁死清单的两条规则各档共用，不因换模型而变。依据：官方 `krea-ai/krea-2` 仓库的 `docs/prompting.md`、`docs/expansion.txt` 与 Krea 用户文档、API 文档（出处等级见文末「本档强项 / 本档弱项」一节）。
+本档是 Krea 2 Turbo 的写词口径（issue #375 / 父 spec #374 D）。与另外三档的差别**以本节为准**；上面「输出格式」与锁死清单的两条规则各档共用，不因换模型而变。依据：官方 `krea-ai/krea-2` 仓库的 `docs/prompting.md`、`docs/expansion.txt` 与 Krea 用户文档、API 文档（出处等级见文末「本档强项」「本档弱项」两节）。
 
-### 本档强项 / 本档弱项
+### 本档强项
 
-强项（每条标来源）：
+每条标来源：
 - **审美多样性与风格迁移**——官方 API 文档原话称它在「artistic and expressive directions other models tend to flatten」上有「particular strength」，并称其风格迁移是「the most advanced style transfer system available」。来源：**官方**（Krea 开发者文档 Krea 2 overview）。
 - **moodboard / 风格参考板**——官方文档列为核心能力之一。来源：**官方**。
 - **插画、表现性风格、概念草图**——官方 Turbo 页把适用场景写成「expressive illustration and concepts」。来源：**官方**。
 - **2K 分辨率**——官方 `prompting.md` 原话「The turbo model can generate up to 2k resolution images」。来源：**官方**。
 
-弱项（每条标来源）：
+### 本档弱项
+
+每条标来源：
 - **画面内文字不是强项**——官方对画面内文字既不称强也不称弱，只在 Turbo 页把「typography experiments」列进适用场景；而蒸馏往往先伤字形与细密文字。来源：官方（沉默）＋**第三方/学术**（蒸馏对 text rendering 的损失普遍大于美学分；本仓未在 Krea 2 Turbo 上实测）。
 - **无参考图编辑通路**——本机只登记了文生图工作流 `Krea2-Afterlight`，没有图生图编辑链路；尾帧变换请换一档。来源：**本仓经验值**（本机部署事实）。
 - **Turbo 是草稿档，不是终稿**——官方 Turbo 页把它定位成「exploring a visual direction」的档位，并明写 Avoid when「You need the most detailed or polished Krea 2 output」「You are doing final photorealistic production work」；终稿要 Medium / Large。来源：**官方**。
