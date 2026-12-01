@@ -1,11 +1,22 @@
-"""生图模型路由：文字类关键词 → MOSS，手动选择优先（issue #88 / 父 spec #84 D8）。
+"""生图模型路由：强项能力表决定用哪一档，手动选择优先（issue #88 / 父 spec #84 D8；#377）。
 
 一张资产图用哪个生图模型，由三档优先级决定（高到低）：
 
 1. **手动选择**——素材循环里人给这张改过模型（``source=manual``）；
-2. **自动路由**——设计正文或该资产提示词命中文字类关键词（标签/招牌/包装/logo/文字/海报）
-   时切到 MOSS（D8 的外部调研结论：文字与版式 MOSS 最强）；
+2. **自动路由**——按**强项能力表**（``CAPABILITY_TABLE``，本模块唯一真源）判定：命中哪一个
+   图类维度、就用该维度标出的最强档（D8 的外部调研 ＋ #374 四档补证）；
 3. **配置默认**——都没有就按 ``config/image.yaml`` 里那一档的模型（``source=config``）。
+
+**判定顺序（#377 B）**：人物豁免 > 文字 > 风格 > 配置默认。人物板（``AUTO_ROUTING_EXEMPT_KINDS``）
+只参与人物强项（参考图／转身板／多视图 → Qwen），文字与风格规则一概不碰它——身份板上的
+校名、臂章文字过去会把整张板切到 MOSS（L6-12 的现场）。其余维度按「功能性 > 审美性」排：
+文字画错就废，风格偏了还能用，所以同一句里两者都命中时文字赢。
+
+**能力表四行**：文字／排版 → ``moss``；人物身份／多参考图 → ``qwen``；审美风格／胶片颗粒／
+风格板 → ``krea2``；普通场景／道具 → **不填最强档**，直接回落配置默认（补证文档确认四档在
+本机 turbo 组合下没有场景强弱的可比数据）。每行都带官方依据字段，档位列出的模型必须有
+对应纪律文件（``prompts/image_prompt_disciplines/<模型>.md``）——路由过去却写不出合格词，
+等于把资产交给一个没有写词口径的档。
 
 **判定结果跟着条目走**（``entry["image_model"]``），不另建一张「语义名 → 模型」的表。
 理由是并行：三个资产图节点在同一个组合节点里并发跑，它们各自只返回自己那一类的产物键；
@@ -21,13 +32,15 @@
 **双语词表是硬要求**：设计正文是中文、而提示词是英文（MOSS/Qwen 档），只写中文针在
 英文提示词上恒不命中，等于这条路由对「已经被切过去的那一类资产」结构性失效；只写英文针
 则中文正文里的「包装」永远看不见。英文针按**整词**匹配（``design`` 里有 ``sign``、
-``texture`` 里有 ``text``），子串匹配会让每一张都误切到 MOSS，而误切不报错。
+``texture`` 里有 ``text``），子串匹配会让每一张都误切到 MOSS，而误切不报错。风格与人物
+两行沿用同一套双语的边界规则（``style`` 不该咬住 ``stylish`` 之外的半个词）。
 
 **否定句不切档**（issue #167 / 父 spec #169 C；粒度由 #177 定为「句」）：2026-11-04 的
 r2v 实跑里，设计正文一句「不出现现代塑料包装」把 12 条道具全部切到 MOSS——而那句话是
 **禁令**，恰恰说明这一类不需要文字能力。判定的粒度是**命中词所在的句**，不是整段：句里
 出现否定词就跳过这一处、继续找下一处肯定命中（同段里「不得塑料包装。瓶身贴一张手写标签」
-只认后半句）。
+只认后半句）。风格与人物两行共用同一份否定判定——「不要胶片颗粒」「不需要多视图」同样
+不是诉求。
 
 **为什么是「句」而不是「分句」**（issue #177）：真实设计正文里的禁令多是顿号枚举——
 「不出现与回忆有关的标签、照片或信物」「不得出现中文文字、中文车牌或中国城市设施」。
@@ -81,22 +94,115 @@ TEXT_CAPABILITY_KEYWORDS = tuple(word for word, _zh, _latin in _TEXT_KEYWORD_PAT
 # 命中后切到哪一个模型。是**规则的结果**而不是「默认档」：默认档住在 image_config。
 TEXT_CAPABILITY_MODEL = "moss"
 
-# 不参与「按文字类关键词自动切档」的资产类别（L6-12 / 2026-11-01 裁定）：人物身份板上
-# 的校名、臂章上的字会把整张板切到 MOSS，而 ``prompts/image_prompt_disciplines/moss.md``
-# 的「人物身份板不是本档强项」一条明写四格身份板不是本档强项（指针不带行号：本仓行号会漂）。
+# 风格维度（#377）：审美风格 / 胶片颗粒 / 风格板。词表取票面那一列，英文针按官方 API
+# 文档的原话（style references / moodboards / aesthetic diversity）。只认**具体**的
+# 风格诉求，不认泛词：``style`` 单用会咬住 ``art style`` 之外的每一句构图描述，而误切
+# 到 Krea 2 不报错（它出的词依然是能用的，只是按另一套纪律写）。
+# ``胶片`` 的英文针带上 film stock / 35mm film：官方把摄影胶片感记在 Turbo 的适用场景里，
+# 只写 ``film`` 会咬住「short film」这类剧情描述。
+# **``颗粒`` 必须带语境**（协调方实测裁定，2026-12-01）：真实设计正文里 13 处「表面有
+# 细微颗粒质感」「哑光细颗粒表面」「风化颗粒与细砂」「无颗粒数字质感」说的是**物体材质
+# 或否定画面噪点**，不是风格诉求；裸 ``颗粒`` / ``grain`` 会把这些整类切到 Krea 2（本仓
+# 「宁可漏切、不整类误切」#172）。审美语境「胶片颗粒」已由上一行的 ``胶片``（英文
+# ``film grain``）兜住，这里只留**成像观感**的「颗粒感」与英文 ``graininess``；材质语境
+# （表面／质感／纹理／wood grain）一律不认。
+_STYLE_KEYWORD_PATTERNS: tuple[tuple[str, str, str], ...] = (
+    ("风格参考", "风格参考", r"style\s+references?"),
+    ("moodboard", "moodboard", r"moodboards?"),
+    ("胶片", "胶片", r"film\s+(?:stock|grain)|35mm\s+film|analog\s+film"),
+    ("颗粒", "颗粒感", r"graininess"),
+    ("插画风格", "插画风格", r"illustration\s+styles?"),
+    ("审美", "审美", r"aesthetics?"),
+)
+STYLE_CAPABILITY_KEYWORDS = tuple(word for word, _zh, _latin in _STYLE_KEYWORD_PATTERNS)
+
+# 人物维度（#377）：人物参考图 / 多视图 → Qwen（官方 10 张参考图与身份保持）。
+# 票面的词列还列了「人物 / 角色」，本实现**不收**它们：资产设计正文的模板句就是
+# 「人物设计：…」，把这两个词当针等于每一张身份板都命中，source 永远记成 auto、
+# 终端每次都打一行「命中『人物』」——那条提示淹没真判断，配置默认档也再也用不上。
+# 真正的诉求信号是「要不要参考图／多视图」，这正是票面 user story 2 的原话。
+# 这一维**只对人物类生效**（``assignment`` 里按 kind 分派）：场景设计里提到「人物」
+# 不是身份板诉求。
+_CHARACTER_KEYWORD_PATTERNS: tuple[tuple[str, str, str], ...] = (
+    ("参考图", "参考图", r"reference\s+(?:images?|sheets?)"),
+    ("转身板", "转身板", r"turnarounds?"),
+    ("多视图", "多视图", r"multi-?views?"),
+)
+CHARACTER_CAPABILITY_KEYWORDS = tuple(
+    word for word, _zh, _latin in _CHARACTER_KEYWORD_PATTERNS)
+
+# 不参与「按文字类关键词自动切档」的资产类别（L6-12 / 2026-11-01 裁定；#377 起扩展为
+# 「只认人物强项」）：人物身份板上的校名、臂章上的字会把整张板切到 MOSS，而
+# ``prompts/image_prompt_disciplines/moss.md`` 的「人物身份板不是本档强项」一条明写
+# 四格身份板不是本档强项（指针不带行号：本仓行号会漂）。文字与风格规则一概不碰它，
+# 只有人物强项（参考图／转身板／多视图）命中时才切到 Qwen。
 # 只管自动规则——手动指定仍可给人物选 MOSS（人看图选档是人的判断）。
 AUTO_ROUTING_EXEMPT_KINDS = frozenset({"character"})
 
-_LATIN_PATTERNS: dict[str, re.Pattern[str]] = {
-    # 边界用「前后不是字母数字下划线」而不是 ``\b``：``sign`` 与 ``signage`` 这类长短词
-    # 要在同一个正则里分开处理，``\b`` 只认「词与非词之间」，管不住「sign 是 signage 的
-    # 前缀」这一层。
-    word: re.compile(rf"(?<![0-9A-Za-z_])(?:{latin})(?![0-9A-Za-z_])", re.IGNORECASE)
-    for word, _zh, latin in _TEXT_KEYWORD_PATTERNS
-}
-_ZH_NEEDLES: dict[str, str] = {
-    word: zh for word, zh, _latin in _TEXT_KEYWORD_PATTERNS
-}
+
+class CapabilityDimension(NamedTuple):
+    """能力表的一行：维度 → 最强档 → 关键词 → 官方依据（#377 A，唯一真源）。
+
+    ``model`` 为 ``None`` 是「普通场景/道具」那一行：没有同条件对照数据，不填最强档，
+    直接回落配置默认。``evidence`` **每行都必须有**：空字段分不清「没查到」与「忘了写」。
+
+    形状做成数据而不是散落的 if：守卫要遍历它（每行有依据、档位有纪律文件），
+    终端将来要念它（#378 的判定理由），两处读同一份表就不会各自漂。
+    """
+
+    key: str
+    label: str
+    model: str | None
+    keywords: tuple[str, ...]
+    evidence: str
+
+
+# 能力表（#377 / 父 spec #374 A）。**判定顺序就是这张表的顺序**：文字 > 人物 > 风格 >
+# 普通场景/道具（兜底）。人物那一行虽然排第二，但人物类豁免优先于这张表（见
+# ``assignment``）：人物板永远不被文字与风格规则抢走。
+CAPABILITY_TABLE: tuple[CapabilityDimension, ...] = (
+    CapabilityDimension(
+        "text", "画面内文字 / 排版 / 精确布局", TEXT_CAPABILITY_MODEL,
+        TEXT_CAPABILITY_KEYWORDS,
+        "官方：MOSS 技术报告 LLTB 96.3、布局 mIoU 0.88 / AUC 0.70",
+    ),
+    CapabilityDimension(
+        "character", "人物身份 / 多参考图", "qwen", CHARACTER_CAPABILITY_KEYWORDS,
+        "官方：Qwen-Image 2.1 最多 10 张参考图 + 身份保持（README / 官方博客）",
+    ),
+    CapabilityDimension(
+        "style", "审美风格 / 胶片颗粒 / 风格板", "krea2", STYLE_CAPABILITY_KEYWORDS,
+        "官方：Krea 2 开发者文档 aesthetic diversity / style transfer / moodboards",
+    ),
+    CapabilityDimension(
+        "ordinary", "普通场景 / 道具", None, (),
+        "无同条件对照数据：2026-11-30 补证确认四档在本机 turbo 组合下没有场景强弱的"
+        "可比数据，回落配置默认",
+    ),
+)
+
+
+def _dimension_model(key: str) -> str:
+    """能力表里某一维度的最强档键；``ordinary`` 没有最强档，调用方不该取它。"""
+    model = next(row.model for row in CAPABILITY_TABLE if row.key == key)
+    assert model is not None, f"能力表维度 {key!r} 没有最强档（不该走自动路由）"
+    return model
+
+
+# 每个维度的 (中文针表, 英文正则表)。文字用既有那一份；风格与人物走同一套边界规则。
+_DIMENSION_NEEDLES: dict[str, tuple[dict[str, str], dict[str, re.Pattern[str]]]] = {}
+for _dimension_key, _patterns in (
+        ("text", _TEXT_KEYWORD_PATTERNS),
+        ("style", _STYLE_KEYWORD_PATTERNS),
+        ("character", _CHARACTER_KEYWORD_PATTERNS)):
+    _DIMENSION_NEEDLES[_dimension_key] = (
+        {word: zh for word, zh, _latin in _patterns},
+        # 边界用「前后不是字母数字下划线」而不是 ``\b``：``sign`` 与 ``signage`` 这类长短词
+        # 要在同一个正则里分开处理，``\b`` 只认「词与非词之间」，管不住「sign 是 signage 的
+        # 前缀」这一层。
+        {word: re.compile(rf"(?<![0-9A-Za-z_])(?:{latin})(?![0-9A-Za-z_])", re.IGNORECASE)
+         for word, _zh, latin in _patterns},
+    )
 
 
 class TextCapabilityHit(NamedTuple):
@@ -126,29 +232,31 @@ _NEGATION_LATIN = re.compile(
     r"(?<![0-9A-Za-z_])(?:no|without|avoid|never|not)(?![0-9A-Za-z_])", re.IGNORECASE)
 
 
-def _first_position(text: str, word: str) -> int | None:
+def _first_position(text: str, word: str, needles: dict[str, str],
+                    latin: dict[str, re.Pattern[str]]) -> int | None:
     """该词在文本里第一次出现的位置；没有 → None。"""
     positions: list[int] = []
-    zh_index = text.find(_ZH_NEEDLES[word])
+    zh_index = text.find(needles[word])
     if zh_index >= 0:
         positions.append(zh_index)
-    match = _LATIN_PATTERNS[word].search(text)
+    match = latin[word].search(text)
     if match is not None:
         positions.append(match.start())
     return min(positions) if positions else None
 
 
-def _sentence_hit(sentence: str) -> tuple[str, int] | None:
+def _sentence_hit(sentence: str, dimension: CapabilityDimension) -> tuple[str, int] | None:
     """这一句里最先出现的那个命中词与它的**起始位置**；没有 → None。
 
     取最靠前的那一处而不是词表顺序：用户看到的是「让系统做决定的那个地方」，
     念一处已经过去的位置会让他对不上正文。位置要一并回给否定判定——「无X」那条
     规则看的是命中词紧邻前一个字（#177 补充裁定）。
     """
+    needles, latin = _DIMENSION_NEEDLES[dimension.key]
     candidates = [
         (position, order, word)
-        for order, word in enumerate(TEXT_CAPABILITY_KEYWORDS)
-        if (position := _first_position(sentence, word)) is not None
+        for order, word in enumerate(dimension.keywords)
+        if (position := _first_position(sentence, word, needles, latin)) is not None
     ]
     if not candidates:
         return None
@@ -182,19 +290,23 @@ def _is_negated(sentence: str, position: int) -> bool:
     return _NEGATION_LATIN.search(body) is not None
 
 
-def text_capability_hit(*texts: str) -> TextCapabilityHit | None:
-    """任一文本命中文字类关键词时返回**命中的词与所在句**（终端要念它们），否则 None。
+def _dimension_hit(dimension: CapabilityDimension,
+                   *texts: str) -> TextCapabilityHit | None:
+    """按某一维度的词表扫多段文本，回**命中的词与所在句**；没有 → None。
 
     多段文本（设计正文 ＋ 该资产提示词）按顺序扫，取**最先出现的那个肯定命中**；文本内部
     再按句切分，跳过含否定词的句。句顺序即文本顺序，所以「最先出现」与「先命中的句」是
     同一件事——不会因为否定跳过一处就跳到词表里排得靠前的词上。
+
+    三个维度共用这一份走法（#377）：否定按句判定、「无X」紧邻窄规则、双语词表都是既有
+    裁定，风格与人物两行不该另写一套近似实现（两套迟早只改到一边）。
     """
     for text in texts:
         for sentence in _SENTENCE_BREAKS.split(str(text or "")):
             body = sentence.strip()
             if not body:
                 continue
-            hit = _sentence_hit(body)
+            hit = _sentence_hit(body, dimension)
             if hit is None:
                 continue
             word, position = hit
@@ -204,27 +316,72 @@ def text_capability_hit(*texts: str) -> TextCapabilityHit | None:
     return None
 
 
+def text_capability_hit(*texts: str) -> TextCapabilityHit | None:
+    """文字维度（画面内文字／排版）的命中；终端要念命中的词与句。"""
+    return _dimension_hit(next(row for row in CAPABILITY_TABLE if row.key == "text"), *texts)
+
+
+def style_capability_hit(*texts: str) -> TextCapabilityHit | None:
+    """风格维度（审美风格／胶片颗粒／风格板）的命中 → Krea 2（#377）。"""
+    return _dimension_hit(next(row for row in CAPABILITY_TABLE if row.key == "style"), *texts)
+
+
+def character_capability_hit(*texts: str) -> TextCapabilityHit | None:
+    """人物维度（参考图／转身板／多视图）的命中 → Qwen（#377）。"""
+    return _dimension_hit(
+        next(row for row in CAPABILITY_TABLE if row.key == "character"), *texts)
+
+
+def _auto_assignment(kind: str, texts: Sequence[str]) -> dict[str, str] | None:
+    """按能力表判定；都不命中 → None（调用方回落配置默认）。
+
+    判定顺序（#377 B；也就是 ``CAPABILITY_TABLE`` 的行序）：
+
+    - **人物类豁免**：``kind`` 在 ``AUTO_ROUTING_EXEMPT_KINDS`` 里时只认人物强项——
+      文字与风格规则一概不碰它（身份板上的校名、臂章文字过去会把整张板切到 MOSS）。
+    - **文字 > 风格**：功能性 > 审美性（文字画错就废，风格偏了还能用）。人物类不参与。
+    - 都不命中 → 配置默认。
+
+    每一维度的命中复用同一份按句否定判定（``_dimension_hit``）：判据在新增维度上
+    不另写一套。
+    """
+    def _record(model: str, hit: TextCapabilityHit) -> dict[str, str]:
+        # evidence 存**来源句**而不只是那个词：词单独一行时「包装」既可能是需求
+        # 也可能是禁令，只有整句能让用户当场判断这次切档有没有道理（#167）。
+        return {"model": model, "source": SOURCE_AUTO,
+                "keyword": hit.word, "evidence": hit.sentence}
+
+    if kind in AUTO_ROUTING_EXEMPT_KINDS:
+        hit = character_capability_hit(*texts)
+        return _record(_dimension_model("character"), hit) if hit is not None else None
+
+    hit = text_capability_hit(*texts)
+    if hit is not None:
+        return _record(_dimension_model("text"), hit)
+    hit = style_capability_hit(*texts)
+    if hit is not None:
+        return _record(_dimension_model("style"), hit)
+    return None
+
+
 def assignment(kind: str, *, texts: Sequence[str], manual: str | None = None) -> dict[str, str]:
     """判定这张资产用哪个模型（手动 > 自动 > 配置默认），返回可写进条目的记录。
 
     ``manual`` 是人在素材循环里选过的模型；写错值要响（``sd3`` 这类拼错静默回落，
     等于「人以为改了、实际一直按旧模型出词」，且产物不报错）。
 
-    人物类**跳过自动关键词规则**：身份板上的校名与臂章文字会命中「文字」，把整张板
-    切到不擅长四格身份板的 MOSS。跳过规则后仍走配置默认档，手动指定照旧优先。
+    人物类**只认人物强项**（#377）：身份板上的校名与臂章文字会命中「文字」，把整张板
+    切到不擅长四格身份板的 MOSS——文字与风格规则因此一概不碰它，只有参考图／转身板／
+    多视图命中时才切到 Qwen。什么都没命中仍走配置默认档，手动指定照旧优先。
     """
     if manual is not None:
         if manual not in IMAGE_MODEL_KEYS:
             raise ValueError(
                 f"生图模型无效：{manual!r}（只认 {', '.join(IMAGE_MODEL_KEYS)}）")
         return {"model": manual, "source": SOURCE_MANUAL, "keyword": "", "evidence": ""}
-    if kind not in AUTO_ROUTING_EXEMPT_KINDS:
-        hit = text_capability_hit(*texts)
-        if hit is not None:
-            # evidence 存**来源句**而不只是那个词：词单独一行时「包装」既可能是需求
-            # 也可能是禁令，只有整句能让用户当场判断这次切档有没有道理（#167）。
-            return {"model": TEXT_CAPABILITY_MODEL, "source": SOURCE_AUTO,
-                    "keyword": hit.word, "evidence": hit.sentence}
+    value = _auto_assignment(kind, texts)
+    if value is not None:
+        return value
     return {"model": image_model_for(kind), "source": SOURCE_CONFIG, "keyword": "", "evidence": ""}
 
 
@@ -309,9 +466,12 @@ def described(value: Mapping[str, str]) -> str:
 
 
 __all__ = [
-    "AUTO_ROUTING_EXEMPT_KINDS",
+    "AUTO_ROUTING_EXEMPT_KINDS", "CAPABILITY_TABLE",
+    "CHARACTER_CAPABILITY_KEYWORDS", "CapabilityDimension",
     "ENTRY_KEY", "SOURCES", "SOURCE_AUTO", "SOURCE_CONFIG", "SOURCE_MANUAL",
+    "STYLE_CAPABILITY_KEYWORDS",
     "TEXT_CAPABILITY_KEYWORDS", "TEXT_CAPABILITY_MODEL", "TextCapabilityHit",
-    "assignment", "assignment_of", "described", "manual_model_of", "model_of",
-    "put_assignment", "text_capability_hit",
+    "assignment", "assignment_of", "character_capability_hit", "described",
+    "manual_model_of", "model_of", "put_assignment", "style_capability_hit",
+    "text_capability_hit",
 ]

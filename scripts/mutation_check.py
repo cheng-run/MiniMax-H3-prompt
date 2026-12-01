@@ -652,6 +652,22 @@ MUTATIONS: tuple[Mutation, ...] = (
         "否定判定被摘掉＝「不得出现现代塑料包装」把整类道具切到 MOSS（#167 的现场）",
     ),
     Mutation(
+        "style_strongpoint_never_checked",
+        # #377：把风格维度从自动判定里摘掉（文字之后直接回落配置默认），风格诉求就不
+        # 再切到 Krea 2——条目仍记 source=config、终端也不报命中，产物照常出图、只是按
+        # 别档纪律写。锚点取 ``_auto_assignment`` 里那一行 `hit = style_capability_hit`：
+        # 它在文件里恰好出现一次（函数体里），不像纯函数名那样会出现多处。
+        "src/minimax_h3_prompt/image_routing.py",
+        "    hit = style_capability_hit(*texts)\n"
+        "    if hit is not None:\n"
+        "        return _record(_dimension_model(\"style\"), hit)\n",
+        "",
+        ("tests/test_image_model_routing.py::test_style_strongpoint_routes_to_krea2",
+         "tests/test_image_routing_wiring.py::test_style_hit_reroutes_that_asset_to_krea2"),
+        "风格维度不参与判定＝「风格板/胶片颗粒」永远走配置默认，Krea 2 的强项路由静默失效"
+        "（#377：能力表第三行形同虚设，终端也不报命中）",
+    ),
+    Mutation(
         "enumeration_breaks_the_negation",
         "src/minimax_h3_prompt/image_routing.py",
         '_SENTENCE_BREAKS = re.compile(r"[。！？.!?\\n\\r]+")',

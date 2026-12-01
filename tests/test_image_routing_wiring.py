@@ -69,6 +69,13 @@ def _prop_node(model: RoutingChatModel, assets: list[tuple[str, str]]):
     return nodes._make_image_prompt_node(agents, "道具", "prop_design", "prop_image_prompts")
 
 
+def _scene_node(model: RoutingChatModel, assets: list[tuple[str, str]]):
+    model.assets = assets
+    agents = build_role_agents(model, [], "ref", 5.0, "T2VA")
+    return nodes._make_image_prompt_node(
+        agents, "场景", "background_design", "scene_image_prompts")
+
+
 def _character_node(model: RoutingChatModel, assets: list[tuple[str, str]]):
     model.assets = assets
     agents = build_role_agents(model, [], "ref", 5.0, "T2VA")
@@ -427,3 +434,52 @@ def test_base_route_never_routes_or_calls(tmp_path, monkeypatch):
 
     assert out == {}
     assert model.seen == []
+
+
+# ---------------------------------------------------------------------------
+# 强项能力表接线（#377 / 父 spec #374 A、B）：命中风格维度真的换到 Krea 2 重出
+# ---------------------------------------------------------------------------
+
+def test_style_hit_reroutes_that_asset_to_krea2(tmp_path, monkeypatch, capsys):
+    """风格诉求命中 → 这一张按 Krea 2 的纪律**重出**，条文与终端都随之变（#377 AC）。
+
+    判据落在两处外部行为：写回条目的四键（model=krea2、keyword 是命中的词），以及
+    出站请求的 system 消息换成了 krea2 那份纪律——只有第一处的话，「记录了但没重出」
+    也照样绿。
+    """
+    _configure(tmp_path, monkeypatch, scene="z_image")
+    model = RoutingChatModel()
+    node = _scene_node(model, [("秋日庭院", "秋日庭院：老宅前的空地，光线偏暖")])
+
+    out = node({"brief": _ref_brief(),
+                "background_design": "背景设计：整体要旧相纸的胶片颗粒质感"})
+
+    entry = out["scene_image_prompts"][0]
+    assert image_routing.assignment_of(entry) == {
+        "model": "krea2", "source": "auto", "keyword": "胶片",
+        "evidence": "背景设计：整体要旧相纸的胶片颗粒质感"}
+    assert len(model.seen) == 2, f"期望「先出词、再按 Krea 2 重出」，实际调用 {len(model.seen)} 次"
+    assert discipline_text("z_image") in _system_of(model.seen[0])
+    assert discipline_text("krea2") in _system_of(model.seen[1])
+    assert discipline_text("z_image") not in _system_of(model.seen[1]), \
+        "重出用的是 Krea 2 档，请求里却还带着 Z-Image 的纪律"
+    assert "命中『胶片』" in capsys.readouterr().out
+
+
+def test_a_text_hit_beats_a_style_hit_on_the_same_asset(tmp_path, monkeypatch):
+    """同一类里文字与风格都命中：文字优先切 MOSS（功能性 > 审美性，#377 判定顺序）。
+
+    设计正文两句各命中一个维度时，切档取**文字**那一行；这条钉的是判定的优先级，
+    不是命中词各自能不能命中（纯命中在 ``tests/test_image_model_routing.py``）。
+    """
+    _configure(tmp_path, monkeypatch, prop="z_image")
+    model = RoutingChatModel()
+    node = _prop_node(model, [("橘子汽水", "橘子汽水：一瓶橘色汽水")])
+
+    out = node({"brief": _ref_brief(),
+                "prop_design": "道具设计：瓶身贴着包装标签。整体是胶片颗粒质感"})
+
+    entry = out["prop_image_prompts"][0]
+    assert image_routing.model_of(entry) == "moss"
+    assert image_routing.assignment_of(entry)["keyword"] == "包装"
+    assert discipline_text("moss") in _system_of(model.seen[-1])

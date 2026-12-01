@@ -448,3 +448,161 @@ def test_the_wu_rule_does_not_reach_across_an_intervening_word():
     免得将来有人顺手把它放宽又没人说得清是哪次改的。
     """
     assert image_routing.text_capability_hit("房间无任何标签").word == "标签"
+
+
+# ---------------------------------------------------------------------------
+# 强项能力表与判定顺序（#377 / 父 spec #374 A、B）
+#
+# 路由从「一条文字关键词规则」扩成四行能力表（文字→moss、人物→qwen、风格→krea2、
+# 普通场景/道具→不填）。判定顺序：人物豁免 > 文字 > 风格 > 配置默认。这里钉两件事：
+# 能力表本身是唯一真源（每个维度带官方依据、档位有纪律文件），以及判定顺序与既有
+# 否定语义（按句判定、「无X」窄规则）在新增维度上同样成立。
+# ---------------------------------------------------------------------------
+
+def _write_image_config(tmp_path, monkeypatch, **models) -> None:
+    """把生效配置换到临时 yaml 上；未写的档保持仓库默认。"""
+    path = tmp_path / "image.yaml"
+    path.write_text("".join(f"{kind}: {model}\n" for kind, model in models.items()),
+                    encoding="utf-8")
+    monkeypatch.setattr(image_config, "IMAGE_CONFIG_PATH", path)
+
+
+def test_style_strongpoint_routes_to_krea2():
+    """审美风格 / 胶片颗粒 / 风格板命中 → Krea 2（官方 API 文档的审美多样性强项）。"""
+    result = image_routing.assignment(
+        "prop", texts=["道具设计：这块布景要旧相纸的胶片颗粒质感"])
+
+    assert result["model"] == "krea2"
+    assert result["source"] == "auto"
+    assert result["keyword"] in {"胶片", "颗粒"}
+    assert result["evidence"] == "道具设计：这块布景要旧相纸的胶片颗粒质感"
+
+
+def test_english_style_needles_hit_too():
+    """风格词表同样双语：Krea 2 出的词是英文，只写中文针在英文提示词上恒不命中。"""
+    result = image_routing.assignment(
+        "scene", texts=["A style reference board with warm film grain"])
+
+    assert result["model"] == "krea2"
+    assert result["keyword"] == "风格参考"
+
+
+def test_character_strongpoint_routes_to_qwen(tmp_path, monkeypatch):
+    """人物参考图 / 多视图诉求 → Qwen（官方 10 张参考图与身份保持）。
+
+    配置故意钉成 Z-Image：人物强项命中要压过配置默认，否则这条用例会因为
+    「配置本来就是 qwen」而碰巧变绿。
+    """
+    _write_image_config(tmp_path, monkeypatch, character="z_image")
+
+    result = image_routing.assignment(
+        "character", texts=["人物设计：需要参考图与多视图把身份锁住"])
+
+    assert result["model"] == "qwen"
+    assert result["source"] == "auto"
+    assert result["keyword"] == "参考图"
+
+
+def test_character_board_is_not_captured_by_text_or_style_rules(tmp_path, monkeypatch):
+    """人物板只认人物强项：文字与风格关键词不改变它的档（#377 判定顺序第一条）。
+
+    身份板上的校名、臂章文字与风格参考诉求都不该把整张板切到 MOSS / Krea 2。
+    样本刻意不含「人物」「角色」等人物强项词，否则命中的是人物维度而不是文字维度。
+    """
+    _write_image_config(tmp_path, monkeypatch, character="qwen")
+
+    result = image_routing.assignment(
+        "character", texts=["身份板：胸前贴着标签，风格参考 moodboard 排版"])
+
+    assert result == {"model": "qwen", "source": "config", "keyword": "", "evidence": ""}
+
+
+def test_text_strongpoint_beats_style_when_both_hit():
+    """同一句里文字与风格都命中：文字优先（功能性 > 审美性，文字画错就废）。"""
+    result = image_routing.assignment(
+        "prop", texts=["道具设计：风格参考板上贴着包装标签"])
+
+    assert result["model"] == "moss"
+    assert result["keyword"] == "包装"
+
+
+def test_no_strongpoint_falls_back_to_the_configured_model(tmp_path, monkeypatch):
+    """四行都不命中 → 配置默认（普通场景/道具一行本来就不填最强档）。"""
+    _write_image_config(tmp_path, monkeypatch, prop="z_image")
+
+    result = image_routing.assignment("prop", texts=["道具设计：一把旧钥匙"])
+
+    assert result == {"model": "z_image", "source": "config", "keyword": "", "evidence": ""}
+
+
+def test_negation_suppresses_the_new_dimensions_too():
+    """否定句语义对新增维度同样生效：「不要胶片颗粒」是禁令，不是风格诉求。"""
+    assert image_routing.style_capability_hit("背景设计：不要胶片颗粒，保持干净") is None
+    assert image_routing.character_capability_hit("人物设计：不需要多视图") is None
+
+
+def test_style_grain_needle_needs_an_imaging_context():
+    """「颗粒」针要带成像语境：材质颗粒与木纹**不是**风格诉求（接入时实测裁定，2026-12-01）。
+
+    真实设计正文里「表面有细微颗粒质感」「哑光细颗粒表面」「风化颗粒与细砂」「无颗粒
+    数字质感」说的是物体材质或否定画面噪点；裸「颗粒」/「grain」会把这类道具、场景整类
+    切到 Krea 2——本仓「宁可漏切、不整类误切」的取舍（#172）。审美语境「胶片颗粒」由
+    `胶片`（英文 `film grain`）兜住，这里只补成像观感的「颗粒感」与英文 `graininess`。
+
+    每条都标了它该落在哪一侧；反例一旦被放宽成裸针，这条先红。
+    """
+    # 材质/否定语境：不该切到 Krea 2
+    for text in ("背景设计：表面有细微颗粒质感",
+                 "壳拉杆箱，哑光细颗粒表面",
+                 "墙面混凝土，表面有风化颗粒与细砂残留",
+                 "DR光效、干净无颗粒数字质感",
+                 "桌面是胡桃木 grain 纹理",
+                 "A wooden table with wood grain"):
+        assert image_routing.style_capability_hit(text) is None, \
+            f"材质/否定语境的「颗粒」被当成风格诉求：{text}"
+
+    # 成像观感语境：仍要切到 Krea 2（收窄不能把真诉求也漏掉）
+    for text, word in (("画面要带轻微颗粒感", "颗粒"),
+                       ("整体要旧相纸的胶片颗粒质感", "胶片"),
+                       ("film grain on the surface", "胶片")):
+        hit = image_routing.style_capability_hit(text)
+        assert hit is not None and hit.word == word, f"成像语境的颗粒诉求漏切了：{text}"
+
+
+def test_capability_table_has_the_four_dimensions():
+    """能力表就是票面那四行（#377 A），顺序即「普通场景/道具」兜底那一行。"""
+    assert [row.key for row in image_routing.CAPABILITY_TABLE] == [
+        "text", "character", "style", "ordinary"]
+
+
+def test_capability_table_text_row_is_the_keyword_table():
+    """文字维度就是既有六类词表本身：另写一份字面量就是同一契约两处口径。"""
+    row = next(row for row in image_routing.CAPABILITY_TABLE if row.key == "text")
+
+    assert row.model == image_routing.TEXT_CAPABILITY_MODEL
+    assert row.keywords == image_routing.TEXT_CAPABILITY_KEYWORDS
+
+
+def test_every_capability_dimension_declares_official_evidence():
+    """每个维度都必须带官方依据字段（#377 AC）；有最强档的维度必须点名「官方」出处。
+
+    「普通场景/道具」一行没有最强档，它的依据字段记录的是「无同条件对照数据」——
+    这也是依据，必须有，否则读者分不清「没查到」与「忘了写」。
+    """
+    for row in image_routing.CAPABILITY_TABLE:
+        assert row.evidence.strip(), f"{row.key} 维度没有依据字段"
+        if row.model is not None:
+            assert "官方" in row.evidence, f"{row.key} 维度的依据没标官方出处"
+
+
+def test_every_capability_model_has_a_discipline_file():
+    """出现在能力表里的档位必须有纪律文件（#377 AC）：否则路由过去也写不出合格的词。"""
+    from minimax_h3_prompt.tools.image_prompt_discipline import discipline_text
+
+    for row in image_routing.CAPABILITY_TABLE:
+        if row.model is None:
+            continue
+        assert row.model in image_config.IMAGE_MODEL_KEYS, \
+            f"{row.key} 维度的档位 {row.model!r} 不在 IMAGE_MODEL_KEYS 里"
+        assert discipline_text(row.model).startswith("## 生图提示词纪律"), \
+            f"{row.model} 档没有纪律文件"
