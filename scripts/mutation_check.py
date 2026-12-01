@@ -714,6 +714,37 @@ MUTATIONS: tuple[Mutation, ...] = (
         "否定判定被摘掉＝「不得出现现代塑料包装」把整类道具切到 MOSS（#167 的现场）",
     ),
     Mutation(
+        "grain_gate_disabled",
+        # #377 第二轮（2026-12-01）：把「颗粒感」的同句成像语境门关掉（被门控的词集变空），
+        # 材质句「表面有风化颗粒感」「花岗岩…颗粒感与裂纹」与空气句「盐雾和轻微颗粒感」
+        # 就会重新整类切到 Krea 2——正是这一轮要修的误切。锚点取那一行 frozenset 定义：
+        # 它在文件里只出现一次（使用处是 ``not in`` 判断，形态不同）。
+        "src/minimax_h3_prompt/image_routing.py",
+        '_IMAGING_CONTEXT_GATED_KEYWORDS = frozenset({"颗粒"})',
+        "_IMAGING_CONTEXT_GATED_KEYWORDS = frozenset()",
+        ("tests/test_image_model_routing.py::"
+         "test_grain_needle_needs_imaging_context_in_the_same_sentence",),
+        "成像语境门被关＝材质/空气语境的「颗粒感」重新被切到 Krea 2（这一轮修的误切复现）",
+    ),
+    Mutation(
+        "grain_gate_skips_the_whole_sentence",
+        # 把「按候选词筛」误写成「句里有被门控的词且无成像语境就整句跳过」：同句里的
+        # 「胶片」命中会被一起丢掉（「film grain … graininess」变成 None）。这条钉住
+        # 门只管「颗粒」、不误杀同句其他风格词。
+        "src/minimax_h3_prompt/image_routing.py",
+        '    candidates = [\n'
+        '        (position, order, word)\n'
+        '        for position, order, word in candidates\n'
+        '        if word not in _IMAGING_CONTEXT_GATED_KEYWORDS or _has_imaging_context(sentence)\n'
+        '    ]',
+        '    if any(word in _IMAGING_CONTEXT_GATED_KEYWORDS for _p, _o, word in candidates) '
+        'and not _has_imaging_context(sentence):\n'
+        '        candidates = []',
+        ("tests/test_image_model_routing.py::"
+         "test_grain_gate_does_not_kill_a_film_hit_in_the_same_sentence",),
+        "门误写成整句跳过＝同句「film grain … graininess」里的「胶片」命中被一起丢掉",
+    ),
+    Mutation(
         "style_strongpoint_never_checked",
         # #377：把风格维度从自动判定里摘掉（文字之后直接回落配置默认），风格诉求就不
         # 再切到 Krea 2——条目仍记 source=config、终端也不报命中，产物照常出图、只是按

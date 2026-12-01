@@ -104,8 +104,15 @@ TEXT_CAPABILITY_MODEL = "moss"
 # 细微颗粒质感」「哑光细颗粒表面」「风化颗粒与细砂」「无颗粒数字质感」说的是**物体材质
 # 或否定画面噪点**，不是风格诉求；裸 ``颗粒`` / ``grain`` 会把这些整类切到 Krea 2（本仓
 # 「宁可漏切、不整类误切」#172）。审美语境「胶片颗粒」已由上一行的 ``胶片``（英文
-# ``film grain``）兜住，这里只留**成像观感**的「颗粒感」与英文 ``graininess``；材质语境
-# （表面／质感／纹理／wood grain）一律不认。
+# ``film grain``）兜住，这里只留**成像观感**的「颗粒感」与英文 ``graininess``。
+#
+# **「颗粒感」仍偏宽，再加同句成像语境门**（2026-12-01 第二轮实测）：光是收窄成
+# 「颗粒感」还不够——真实 11 处「颗粒感」里仍有 4 处是材质（「表面有风化颗粒感」「花岗岩…
+# 颗粒感与裂纹」「石材…水痕与颗粒感保留」）、3 处是空气（「盐雾和轻微颗粒感」「轻微水汽、
+# 颗粒感」「空气颗粒感」），主体是物体/空气而不是画面观感，切到 Krea 2 仍是误切。故粒子
+# 维度命中后还要看**同一句里有没有成像语境词**（``_IMAGING_CONTEXT``）；只有「有颗粒感的
+# 脏底（写实拍摄质感，不是干净渲染）」这类句才是真风格诉求。刻意**不收**「高光/对比/质感」
+# ——它们在材质句里同样出现（「无油亮高光」「低对比」「崭新道具感」），放松就等于没收窄。
 _STYLE_KEYWORD_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("风格参考", "风格参考", r"style\s+references?"),
     ("moodboard", "moodboard", r"moodboards?"),
@@ -114,6 +121,34 @@ _STYLE_KEYWORD_PATTERNS: tuple[tuple[str, str, str], ...] = (
     ("插画风格", "插画风格", r"illustration\s+styles?"),
     ("审美", "审美", r"aesthetics?"),
 )
+
+# 需要**同句成像语境**才认的风格针（目前只有「颗粒」这一维）：它的命中词在材质/空气句里
+# 也出现，单靠词本身分不出来。判据落在「这一句是不是在讲画面观感」，不是词表——
+# 「风化颗粒感」讲石头、「空气颗粒感」讲空气，二者句内都没有成像语境词。
+# 英文侧同理：``graininess`` 单用可能形容砂纸，配上 ``photograph``/``render`` 才是画面。
+_IMAGING_CONTEXT_WORDS: tuple[str, ...] = (
+    "画面", "影像", "成像", "镜头", "摄影", "拍摄", "渲染", "画质", "噪点",
+    "胶片", "底片", "相纸",
+)
+_IMAGING_CONTEXT_LATIN = re.compile(
+    r"(?<![0-9A-Za-z_])(?:photo|photograph\w*|cinemat\w*|render\w*|shot|camera|"
+    r"image|visual|footage)(?![0-9A-Za-z_])", re.IGNORECASE)
+
+
+def _has_imaging_context(sentence: str) -> bool:
+    """这一句是不是在讲**画面观感**（成像语境词），而不是物体材质或空气。
+
+    给「颗粒」这类泛词针当同句门：命中词附近没有成像语境就跳过这一处命中，继续找下一句。
+    两种语境词都要认（中文正文＋英文提示词），与词表同构的「宁可漏切」取舍（#172）。
+    """
+    if any(word in sentence for word in _IMAGING_CONTEXT_WORDS):
+        return True
+    return _IMAGING_CONTEXT_LATIN.search(sentence) is not None
+
+
+# 需要成像语境门的风格针（白名单，从词表派生而非另抄一份）：只有这些词的命中要看同句
+# 成像语境，其余（胶片／风格参考等）本身就是明确的风格诉求，不必再筛。
+_IMAGING_CONTEXT_GATED_KEYWORDS = frozenset({"颗粒"})
 STYLE_CAPABILITY_KEYWORDS = tuple(word for word, _zh, _latin in _STYLE_KEYWORD_PATTERNS)
 
 # 人物维度（#377）：人物参考图 / 多视图 → Qwen（官方 10 张参考图与身份保持）。
@@ -255,6 +290,14 @@ def _sentence_hit(sentence: str, dimension: CapabilityDimension) -> tuple[str, i
         (position, order, word)
         for order, word in enumerate(dimension.keywords)
         if (position := _first_position(sentence, word, needles, latin)) is not None
+    ]
+    # 成像语境门（2026-12-01 第二轮）：只筛「颗粒」这类泛词——命中词谈的是材质/空气时，
+    # 句里通常没有画面/摄影/渲染这类词。按**候选**筛而不是整句跳过，同句的「胶片」等
+    # 明确风格词仍能命中（「胶片颗粒」不会被误杀）。别的维度没有这类词，此处自然不生效。
+    candidates = [
+        (position, order, word)
+        for position, order, word in candidates
+        if word not in _IMAGING_CONTEXT_GATED_KEYWORDS or _has_imaging_context(sentence)
     ]
     if not candidates:
         return None

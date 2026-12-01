@@ -696,6 +696,42 @@ def test_style_grain_needle_needs_an_imaging_context():
         assert hit is not None and hit.word == word, f"成像语境的颗粒诉求漏切了：{text}"
 
 
+def test_grain_needle_needs_imaging_context_in_the_same_sentence():
+    """「颗粒感」还偏宽：同句没有成像语境就**不**切 Krea 2（2026-12-01 第二轮实测）。
+
+    收窄成「颗粒感」还不够：真实 11 处「颗粒感」里，材质句（「表面有风化颗粒感」「花岗岩…
+    颗粒感与裂纹」「石材…水痕与颗粒感保留」）与空气句（「盐雾和轻微颗粒感」「轻微水汽、
+    颗粒感」「空气颗粒感」）说的是**物体/空气**，不是画面观感。故「颗粒」命中后还要看
+    同一句有没有成像语境词（画面／影像／摄影／渲染／噪点／胶片…）。
+
+    两侧都钉：材质/空气语境必须不在（误切侧），成像语境必须在（漏切侧）。
+    """
+    # 误切侧：真实语料里的材质/空气句，句内无成像语义词，不该切
+    for text in ("- 材质：潮湿花岗岩或河床石块质感，表面粗粝，有风化颗粒感与裂纹。",
+                 "- 空气：海风持续，盐雾和轻微颗粒感；远处海与堤低对比。",
+                 "- 材质： 灰白偏冷的混凝土，表面有风化颗粒感与细砂残留。",
+                 "- 空气质感：玻璃薄雾、冷光中轻微的空气颗粒感、猫毛上的细小光泽。"):
+        assert image_routing.style_capability_hit(text) is None, \
+            f"材质/空气语境的「颗粒感」被当成风格诉求：{text}"
+
+    # 漏切侧：真成像语境的颗粒诉求仍要切（这里用真实语料那句）
+    hit = image_routing.style_capability_hit(
+        "- 浑浊介质：悬浮尘埃、衰减中的雾、体积光、有颗粒感的脏底（写实拍摄质感，不是干净渲染）。")
+    assert hit is not None and hit.word == "颗粒", "成像语境的颗粒诉求漏切了"
+
+
+def test_grain_gate_does_not_kill_a_film_hit_in_the_same_sentence():
+    """同句里「胶片」与「颗粒感」并存时，成像语境门只筛「颗粒」，不能把「胶片」一起杀掉。
+
+    门是**按候选词**筛（见 ``_sentence_hit``），不是整句跳过。这条用英文句区分两种实现：
+    ``film grain`` 命中「胶片」、``graininess`` 命中「颗粒」，而句内**没有**其他成像语义词
+    （``photo/render/shot/...``）。若实现误写成「句里有被门控的词且无成像语境就整句跳过」，
+    「胶片」这一命中会被一起丢掉、这句变成 None，这条先红；按候选筛选则「胶片」保留。
+    """
+    hit = image_routing.style_capability_hit("film grain texture with visible graininess")
+    assert hit is not None and hit.word == "胶片"
+
+
 def test_capability_table_has_the_four_dimensions():
     """能力表就是票面那四行（#377 A），顺序即「普通场景/道具」兜底那一行。"""
     assert [row.key for row in image_routing.CAPABILITY_TABLE] == [
