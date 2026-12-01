@@ -106,10 +106,14 @@ cd frontend && npx pnpm@11.7.0 install   # eslint / vue-tsc / 契约 TS 生成
   别留给收口票统一登记：`test_mutation_anchors` 要求每个公开常量都有锚点，把登记推给
   后来的票会让该票的提交必红，只能跳钩子（2026-11-19 #342 实测两处 `--no-verify`；
   收口票仍然负责其余变异与快档挂载，并在合入时吸收 `MUTATIONS` 的冲突）。
+  **跑 `mutate` 前先把实现切片提交**：它会改源码再还原，工作区有未提交改动时直接拒跑
+  （`scripts/check.sh:178` 的 dirty 自检，retro 2026-11-27 加）。顺序是「写完 → 提交 →
+  跑 `mutate --only`」，不是「写完 → 跑」。撞到那条「工作区在 src/ 下有未提交改动」
+  不是工具坏了，是漏了这一步（2026-12-01 #374 实测）。
 
-## 工具的坑：本机的 grep 与 npx
+## 工具的坑：本机环境的静默失败
 
-这两条都是**环境**问题，不是仓库代码的问题；写在这里是因为它们静默且磨损排查时间。
+这几条都是**环境**问题，不是仓库代码的问题；写在这里是因为它们静默且磨损排查时间。
 
 - **`grep` / `rg` 在 Bash 里不可信**（`AGENTS.md` 的首要指针指向本节）。本机 shell 的
   `rg` 是落到 `rtk` 的函数，真正调用报 not found（2026-11-17 实测）；`rtk` 会把多命中
@@ -120,6 +124,15 @@ cd frontend && npx pnpm@11.7.0 install   # eslint / vue-tsc / 契约 TS 生成
   不在 PATH 上，报 `Failed to run vitest: program not found`，看着像依赖没装
   （2026-11-27 实测）。带 `--no-install` 即跳过解析、直接执行 `node_modules` 那份；
   或在仓库根跑 `bash scripts/check.sh frontend`。
+- **裸 `import minimax_h3_prompt` / `uv run launch.py` 报 `ModuleNotFoundError`**：
+  `.venv` 里的 editable 指针 `Lib/site-packages/minimax_h3_prompt.pth` 指向了别处——
+  本仓历史上工作树用过 `uv sync`，`.pth` 写的是**那个工作树的 `src`**，工作树删掉后
+  指针悬空，主树从未被重装（2026-12-01 #374 实测：`.pth` 指向已删的
+  `worktree/ticket-d6fix/src`，整轮会话只能手动加 `PYTHONPATH=$(pwd -W)/src` 兜）。
+  **先跑一次 `uv sync`**（README 的启动流程第一步就是指它）：它把包从当前检出重装回来，
+  `.pth` 改成主树 `src`，裸 import 即通。判据：`.venv/Scripts/python.exe -c
+  "import minimax_h3_prompt"` 不报错，或 `cat` 那个 `.pth` 指向 `…\src` 而非某个
+  `worktree/…`。**刚删过工作树之后尤其要查这条**。
 
 ## 并行拆票前的对票
 
