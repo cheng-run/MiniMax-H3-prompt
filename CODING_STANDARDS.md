@@ -16,7 +16,7 @@
 
 | 判据 | 真源 |
 | --- | --- |
-| 注释与 docstring 一律简体中文，写**为什么**（引 issue 号 / ADR / 实测现场 / 反例），不复述代码在做什么；标识符仍用英文 | 全局 `~/.codex/AGENTS.md`（2026-09-25 用户确认） |
+| 注释与 docstring 一律简体中文，写**为什么**（引 issue 号 / ADR / 实测现场 / 反例），不复述代码在做什么；标识符仍用英文 | 全局 `~/.claude/AGENTS.md`「代码注释」（2026-09-25 用户确认） |
 | 英文产出的例外：H3 提示词正文、edge-stability 句必须逐字符英文 | 同上；另见 ADR 0004（该句为仓内增补，非上游原文，见 `references/README.md` 账本） |
 | 代码标识不裸跑当主语——中文描述词在前、标识括注在后 | 全局 `~/.claude/AGENTS.md` |
 
@@ -50,13 +50,14 @@
 | 判据 | 真源 |
 | --- | --- |
 | 守卫/钉合测试要做**变异检验**：扰动来源必须变红（永不为红＝没有守卫） | auto memory `guard-tests-need-mutation-check`（#56 复审硬条） |
+| 守卫声称钉 **N 节**，就要能对**任意一节单独变红**：切节按整行精确等于标题（`^### X$`）而非子串包含——文档用「合并标题」`### A / B` 时，两个子串常量会切出同一块正文，删光 B 节守卫仍绿（假绿） | auto memory `merged-heading-guard-splits-same-block`（2026-12-01 spec #374/#376：两轴复审独立报到，实测 `强项块==弱项块`） |
 | 环境类守卫要断言**机制**（fixture 真的跑了 / 标记存在），不能只断言结果——干净检出（无 `.env`、无本机状态）上「结果」恒真，守卫永不为红 | 2026-11-13 #252 实测：`tests_do_not_isolate_host_env` 在无 `.env` 的工作树存活；修法是 fixture 留 `H3_TEST_ENV_ISOLATED` 标记 |
 | 断言钉**静态产物**（表格、提示词文案、清单）时，要实测「改坏即红」——对调两档、删一个字——并把实跑写进报告；咬不住的断言不算守卫 | 2026-11-08 #199 复审：给图表守卫对调两档仍绿、i2v 用例用产线不可达的 5 段表 |
 | 会真建 LLM 客户端的用例一律打桩（暗读 `.env` 真 key 的用例只在本机能过）。**已由 `tests/conftest.py` 的 `no_real_network` 强制：漏打桩即红，确需联网标 `@pytest.mark.allow_network`** | auto memory `h3-ticket-workflow` |
 | 加新环节后要跑**受影响的旧用例文件**并看耗时：接线变更会让旧用例开始走新路真发网络请求（信号＝CPU 时间远低于墙钟） | auto memory `wiring-change-makes-old-tests-hit-network`（#56：80s→145s） |
 | 给向导加新问答别动用例输入表**末尾**（会被上游队列菜单吃掉、把流程挪一步）；在 `fake_prompt` 里只对那道新题作答 | auto memory `wizard-new-step-breaks-old-tests`（#57：2.25s→249s） |
 | 工作树内跑测试先设 `PYTHONPATH=<工作树>\src` 再用主仓 `.venv`，否则测的是主树 | `AGENTS.md`「票据工作流」 |
-| 已知的环境性失败一句话带过并点名失败项，不反复归因；已知项不再当新发现陈述 | 全局 `~/.codex/AGENTS.md`「测试基线的报告纪律」 |
+| 已知的环境性失败一句话带过并点名失败项，不反复归因；已知项不再当新发现陈述 | 全局 `~/.claude/AGENTS.md`「测试基线的报告纪律」 |
 | 前端覆盖率 `include` 必须排除 `*.spec.ts`——测试文件跑一遍就 100% 行，混进去等于拿测试自身凑覆盖 | D1 #205：`vitest.config.ts` exclude `src/**/*.spec.ts` |
 
 ## 六、文档
