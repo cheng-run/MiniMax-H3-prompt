@@ -1,6 +1,7 @@
 # 导演台 i2v 是单段：一张首帧 → 一段视频
 
 > **状态（2026-11-02 复核）**：仍生效。证据：`director/frames.py:54`（`_MODE_MAX_SEGMENTS`）、`:61`（`SINGLE_SEGMENT_MAX_S`）。
+> **状态追加（2026-12-09）**：已被 `docs/adr/0043-i2v-multi-segment-hard-cut.md` 修订——i2v 放开为多段（每执行段一张段首帧图、段间硬切），单段保留为 N=1 特例；本文的插件执行分支事实（每段必须带源图、带首帧即关引导）仍有效，作历史依据。
 
 日期：2026-10-30（**修订**当天的第一版）。关系：收窄
 `docs/adr/0024-director-route-native-semantics.md` 与
