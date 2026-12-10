@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { SESSION_STATUSES, stepLabel, statusLabel, statusTone } from './status'
+import { SESSION_STATUSES, canDeleteSession, stepLabel, statusLabel, statusTone } from './status'
 
 // 步骤标签（job.progress 的 stage）是**展示层翻译**，不是会话状态：七态不动，
 // 新增的是 `asset_loop` 这一档的文案（D7 §5.2）。
@@ -31,5 +31,18 @@ describe('status 步骤标签', () => {
     expect(statusTone('awaiting_human')).toBe('attention')
     expect(statusTone('created')).toBe('neutral')
     expect(statusTone('cancelled')).toBe('neutral')
+  })
+})
+
+// 会话删除（#391 / spec #388）：只有运行中的会话不可删，其余六态（含等待人工、失败、
+// 历史只读）都可删。列表行与详情页共用这一个判据，避免两处各写一份 `=== 'running'`。
+describe('status 删除可用性', () => {
+  it('运行中不可删，其余六态可删', () => {
+    expect(canDeleteSession('running')).toBe(false)
+    for (const status of SESSION_STATUSES) {
+      if (status !== 'running') {
+        expect(canDeleteSession(status)).toBe(true)
+      }
+    }
   })
 })

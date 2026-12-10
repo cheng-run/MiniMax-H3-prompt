@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
@@ -9,8 +9,9 @@ import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 import LoadingState from '@/components/ui/LoadingState.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 
+import DeleteSessionConfirm from './DeleteSessionConfirm.vue'
 import SessionCreateForm from './SessionCreateForm.vue'
-import { statusLabel, statusTone } from './status'
+import { canDeleteSession, statusLabel, statusTone } from './status'
 import { useClipboardCopy } from './useClipboardCopy'
 
 const PAGE_SIZE = 20
@@ -28,6 +29,20 @@ const { data, isPending, isError, error, refetch } = useQuery({
 
 const items = computed(() => data.value?.items ?? [])
 const hasNext = computed(() => Boolean(data.value?.next_cursor))
+
+const queryClient = useQueryClient()
+
+// 会话删除（#391 / spec #388）：同一时刻只展开一行的内联确认块——多开会让「取消」
+// 指代不明；点另一行的删除直接切换过去。确认块是列表行与详情页共用的组件。
+const confirmingId = ref<string | null>(null)
+
+async function onSessionDeleted(): Promise<void> {
+  confirmingId.value = null
+  // 列表本就现扫目录，删除后该行应从下一页快照消失。失效查询缓存（而不是本地
+  // splice）让分页游标与计数仍以服务端为准——本地删一行会让「下一页」游标的
+  // 起点悄悄错位。
+  await queryClient.invalidateQueries({ queryKey: ['sessions'] })
+}
 
 // 页眉计数只数当前页：服务端给的是游标不是总数，把「本页 20 条」说成总数会在翻页时撒谎。
 // 「要你动手」是本产品唯一必须由人干预的状态，单独挑出来用钠黄——列表页第一眼要回答的
@@ -208,23 +223,46 @@ function copyBaseUrl(): Promise<void> {
               v-for="(item, index) in items"
               :key="item.session_id"
               class="session-item"
-              :class="{ 'session-item--attention': item.status === 'awaiting_human' }"
+              :class="{
+                'session-item--attention': item.status === 'awaiting_human',
+                'session-item--confirming': confirmingId === item.session_id,
+              }"
               :data-status="item.status"
               :style="{ '--i': String(index) }"
               @mouseenter="pointAt(index)"
               @focusin="pointAt(index)"
               @focusout="hoverIndex = null"
             >
-              <RouterLink class="session-link" :to="`/sessions/${item.session_id}`">
-                <span class="session-title">{{ item.plot || item.session_id }}</span>
-                <StatusBadge :tone="statusTone(item.status)" :label="statusLabel(item.status)" />
-                <span class="session-end">
-                  <span class="session-meta"
-                    >{{ item.variant }} · 修订 <span class="tnum">{{ item.revision }}</span></span
-                  >
-                  <span v-if="item.status === 'awaiting_human'" class="session-next">NEXT</span>
-                </span>
-              </RouterLink>
+              <div class="session-row">
+                <RouterLink class="session-link" :to="`/sessions/${item.session_id}`">
+                  <span class="session-title">{{ item.plot || item.session_id }}</span>
+                  <StatusBadge :tone="statusTone(item.status)" :label="statusLabel(item.status)" />
+                  <span class="session-end">
+                    <span class="session-meta"
+                      >{{ item.variant }} · 修订 <span class="tnum">{{ item.revision }}</span></span
+                    >
+                    <span v-if="item.status === 'awaiting_human'" class="session-next">NEXT</span>
+                  </span>
+                </RouterLink>
+                <!-- 删除入口是跳转链接的**兄弟节点**，不嵌进 <a>：嵌进去点删除会先触发
+                     跳转（行整块可点），而且交互元素嵌套交互元素读屏会打架。 -->
+                <Button
+                  variant="ghost"
+                  class="session-delete"
+                  :disabled="!canDeleteSession(item.status) || confirmingId === item.session_id"
+                  :aria-label="`删除会话：${item.plot || item.session_id}`"
+                  @click="confirmingId = item.session_id"
+                >
+                  删除
+                </Button>
+              </div>
+              <!-- 确认块挂在本行下方（票面：行内展开，不新造浮层）。 -->
+              <DeleteSessionConfirm
+                v-if="confirmingId === item.session_id"
+                :session-id="item.session_id"
+                @deleted="onSessionDeleted"
+                @cancelled="confirmingId = null"
+              />
             </li>
           </ul>
         </template>
@@ -477,6 +515,25 @@ function copyBaseUrl(): Promise<void> {
   border-bottom: 1px solid var(--color-rule);
   transition: background-color var(--duration-fast) var(--ease-out);
 }
+/* 行内两件：整行跳转链接（吃剩余宽度）+ 删除按钮（兄弟节点）。
+   删除按钮占固定宽度，标题列因此还能正确省略，不再把行末元素挤出视野。 */
+.session-row {
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+/* 展开确认块时本行变高（44px 是常态行距，不是上限）：确认块写清了删什么，
+   不能被行高裁掉，也不该另开一块浮层。 */
+.session-item--confirming {
+  height: auto;
+  padding-bottom: var(--space-2);
+}
+.session-delete {
+  flex: 0 0 auto;
+  margin-right: var(--space-2);
+  /* 与行末铭牌同一档字号：删除是次要出口，不抢标题与状态的视线。 */
+  font-size: var(--text-micro);
+}
 .session-item:hover {
   background: var(--color-plate);
 }
@@ -491,6 +548,9 @@ function copyBaseUrl(): Promise<void> {
   align-items: center;
   gap: var(--space-4);
   height: 100%;
+  /* 行内弹性：链接吃满除删除按钮外的宽度；min-width:0 让标题列真的能省略。 */
+  flex: 1 1 auto;
+  min-width: 0;
   /* 满幅布局下，超宽屏幕上标题会横跨整个屏（120ch 以上），读长句要来回甩头。
      给行内容一个可读上限：超过就留白，不硬拉。 */
   max-width: 1500px;

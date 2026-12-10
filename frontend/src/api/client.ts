@@ -211,6 +211,19 @@ export async function getSession(sessionId: string): Promise<SessionDetail> {
 }
 
 /**
+ * 删掉整个会话目录（#389 端点 / spec #388 会话删除）。
+ *
+ * 成功 204 空体；404 表示会话已不存在（调用方按「目标已达成」处理，不弹错），
+ * 409 表示会话有任务在跑（problem+json 的 detail 直接展示）。方法与路径形状都来自
+ * 生成契约，不手写第二份请求模型；会话标识含斜杠，编码交给 openapi-fetch。
+ */
+export async function deleteSession(sessionId: string): Promise<void> {
+  await apiClient.DELETE('/api/v1/sessions/{session_id}', {
+    params: { path: { session_id: sessionId } },
+  })
+}
+
+/**
  * 起一次 `advance` 任务。幂等键挡住重复点击产生的第二条任务；重复提交同键只会重放。
  */
 export async function startSessionJob(

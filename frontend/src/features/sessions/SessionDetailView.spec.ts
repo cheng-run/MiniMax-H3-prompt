@@ -1765,3 +1765,99 @@ describe('SessionDetailView i2v 多段待办卡（#386）', () => {
     expect(wrapper.text()).toContain('审批第 2 段段首帧词')
   })
 })
+
+// 会话删除（#391 / spec #388）：入口在页眉状态行右端，运行中禁用；成功回列表，
+// 失败留在原页并显示问题详情。确认块本体与列表页共用（另有组件级用例）。
+describe('SessionDetailView 会话删除', () => {
+  const deleteUrl = 'http://localhost/api/v1/sessions/sess-1'
+
+  it('删除入口落在页眉状态行、幽灵变体；运行中禁用，已完成可点', async () => {
+    server.use(http.get(detailUrl, () => HttpResponse.json(makeDetail({ status: 'running' }))))
+    const running = await mountDetail(makeStreamFetch())
+    const runningButton = running.wrapper
+      .findAll('button')
+      .find((button) => button.text() === '删除会话')!
+    expect(runningButton.attributes('disabled')).toBeDefined()
+    expect(runningButton.classes()).toContain('btn--ghost')
+    // 不在运行控制区里（那块的语义是推进/取消本次运行）。
+    expect(runningButton.element.closest('.run-controls')).toBeNull()
+    expect(runningButton.element.closest('.status-line')).not.toBeNull()
+
+    server.use(http.get(detailUrl, () => HttpResponse.json(makeDetail({ status: 'completed' }))))
+    const done = await mountDetail(makeStreamFetch())
+    const doneButton = done.wrapper
+      .findAll('button')
+      .find((button) => button.text() === '删除会话')!
+    expect(doneButton.attributes('disabled')).toBeUndefined()
+  })
+
+  it('确认删除成功后回到列表页', async () => {
+    let deletes = 0
+    server.use(
+      http.get(detailUrl, () => HttpResponse.json(makeDetail({ status: 'completed' }))),
+      http.delete(deleteUrl, () => {
+        deletes += 1
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    const { wrapper, router } = await mountDetail(makeStreamFetch())
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '删除会话')!
+      .trigger('click')
+    await settle()
+
+    // 确认块出现时还没有发请求。
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    expect(deletes).toBe(0)
+
+    await wrapper
+      .find('[role="alertdialog"]')
+      .findAll('button')
+      .find((button) => button.text() === '确认删除')!
+      .trigger('click')
+    await settle()
+
+    expect(deletes).toBe(1)
+    expect(router!.currentRoute.value.fullPath).toBe('/')
+  })
+
+  it('409 忙碌时留在原页显示问题详情，会话内容仍在', async () => {
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(makeDetail({ status: 'completed', plot: '雨夜旧信' })),
+      ),
+      http.delete(deleteUrl, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: '会话忙',
+            status: 409,
+            detail: '会话有任务在跑，暂时不能删除',
+            instance: deleteUrl,
+            code: 'session_busy',
+          },
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const { wrapper, router } = await mountDetail(makeStreamFetch())
+
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '删除会话')!
+      .trigger('click')
+    await settle()
+    await wrapper
+      .find('[role="alertdialog"]')
+      .findAll('button')
+      .find((button) => button.text() === '确认删除')!
+      .trigger('click')
+    await settle()
+
+    expect(wrapper.text()).toContain('会话有任务在跑，暂时不能删除')
+    expect(wrapper.find('h1').text()).toContain('雨夜旧信')
+    expect(router!.currentRoute.value.fullPath).toBe('/sessions/sess-1')
+  })
+})

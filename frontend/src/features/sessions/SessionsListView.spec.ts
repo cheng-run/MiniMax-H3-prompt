@@ -137,6 +137,174 @@ describe('SessionsListView 列表与徽标', () => {
   })
 })
 
+describe('SessionsListView 会话删除（#391 / spec #388）', () => {
+  const deleteUrl = 'http://localhost/api/v1/sessions/sess-1'
+
+  function mountList() {
+    return mountWithPlugins(SessionsListView, { withRouter: true })
+  }
+
+  it('每行删除按钮是跳转链接的兄弟节点；运行中禁用，其余状态可点', async () => {
+    const items = [
+      makeSummary({ session_id: 'run-1', status: 'running', plot: '运行中的' }),
+      makeSummary({ session_id: 'done-1', status: 'completed', plot: '已完成的' }),
+      makeSummary({ session_id: 'legacy-1', status: 'completed', legacy: true, plot: '历史只读' }),
+    ]
+    server.use(http.get(listUrl, () => HttpResponse.json({ items })))
+
+    const { wrapper, router } = mountList()
+    await router!.isReady()
+    await settle()
+
+    const rows = wrapper.findAll('.session-item')
+    const runningDelete = rows[0]!.find('.session-delete')
+    expect(runningDelete.attributes('disabled')).toBeDefined()
+    expect(rows[1]!.find('.session-delete').attributes('disabled')).toBeUndefined()
+    expect(rows[2]!.find('.session-delete').attributes('disabled')).toBeUndefined()
+
+    // 兄弟节点而不是嵌在 <a> 里：点删除不应先触发跳转。
+    expect(rows[1]!.find('.session-link .session-delete').exists()).toBe(false)
+    expect(rows[1]!.find('.session-delete').element.parentElement?.className).toContain(
+      'session-row',
+    )
+  })
+
+  it('点删除先展开确认块且不发请求；取消收起仍不发；确认后才删并刷新掉该行', async () => {
+    let items = [
+      makeSummary({ session_id: 'sess-1', status: 'completed', plot: '待删除会话' }),
+      makeSummary({ session_id: 'sess-2', status: 'completed', plot: '留下的会话' }),
+    ]
+    let deletes = 0
+    server.use(
+      http.get(listUrl, () => HttpResponse.json({ items })),
+      http.delete(deleteUrl, () => {
+        deletes += 1
+        items = items.filter((item) => item.session_id !== 'sess-1')
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    const { wrapper, router } = mountList()
+    await router!.isReady()
+    await settle()
+
+    const row = wrapper
+      .findAll('.session-item')
+      .find((candidate) => candidate.text().includes('待删除会话'))!
+    await row.find('.session-delete').trigger('click')
+    await settle()
+
+    // 确认块出现，但还没有任何 DELETE 到达桩服务器。
+    const dialog = wrapper.find('[role="alertdialog"]')
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.text()).toContain('删除整个会话目录（含全部产物）')
+    expect(deletes).toBe(0)
+
+    const cancel = dialog.findAll('button').find((button) => button.text() === '取消')!
+    await cancel.trigger('click')
+    await settle()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(deletes).toBe(0)
+
+    // 重新打开并确认：这一次才真正发请求，成功后该行从列表消失。
+    await row.find('.session-delete').trigger('click')
+    await settle()
+    await wrapper
+      .find('[role="alertdialog"]')
+      .findAll('button')
+      .find((button) => button.text() === '确认删除')!
+      .trigger('click')
+    await settle()
+
+    expect(deletes).toBe(1)
+    expect(wrapper.text()).not.toContain('待删除会话')
+    expect(wrapper.text()).toContain('留下的会话')
+  })
+
+  it('重复删除回 404 时按已达成处理：不弹错，刷新后该行消失', async () => {
+    let items = [
+      makeSummary({ session_id: 'sess-1', status: 'completed', plot: '已被别处删掉' }),
+      makeSummary({ session_id: 'sess-2', status: 'completed', plot: '留下的会话' }),
+    ]
+    server.use(
+      http.get(listUrl, () => HttpResponse.json({ items })),
+      http.delete(deleteUrl, () => {
+        // 另一个标签页已经删完：服务端回 404，但列表刷新后该行本就该消失。
+        items = items.filter((item) => item.session_id !== 'sess-1')
+        return HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: '会话不存在',
+            status: 404,
+            detail: '会话不存在',
+            instance: deleteUrl,
+          },
+          { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+
+    const { wrapper, router } = mountList()
+    await router!.isReady()
+    await settle()
+
+    await wrapper
+      .findAll('.session-item')
+      .find((candidate) => candidate.text().includes('已被别处删掉'))!
+      .find('.session-delete')
+      .trigger('click')
+    await settle()
+    await wrapper
+      .find('[role="alertdialog"]')
+      .findAll('button')
+      .find((button) => button.text() === '确认删除')!
+      .trigger('click')
+    await settle()
+
+    expect(wrapper.text()).not.toContain('会话不存在')
+    expect(wrapper.text()).not.toContain('已被别处删掉')
+    expect(wrapper.text()).toContain('留下的会话')
+  })
+
+  it('删除失败（409 忙碌）留在原页显示问题详情，会话行保留', async () => {
+    const items = [makeSummary({ session_id: 'sess-1', status: 'completed', plot: '忙碌会话' })]
+    server.use(
+      http.get(listUrl, () => HttpResponse.json({ items })),
+      http.delete(deleteUrl, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: '会话忙',
+            status: 409,
+            detail: '会话有任务在跑，暂时不能删除',
+            instance: deleteUrl,
+            code: 'session_busy',
+          },
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+
+    const { wrapper, router } = mountList()
+    await router!.isReady()
+    await settle()
+
+    await wrapper.find('.session-delete').trigger('click')
+    await settle()
+    await wrapper
+      .find('[role="alertdialog"]')
+      .findAll('button')
+      .find((button) => button.text() === '确认删除')!
+      .trigger('click')
+    await settle()
+
+    expect(wrapper.text()).toContain('会话有任务在跑，暂时不能删除')
+    // 会话原样保留：行仍在，确认块也仍开着可再试。
+    expect(wrapper.text()).toContain('忙碌会话')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+  })
+})
+
 describe('SessionsListView 新建入口', () => {
   it('点「新建会话」在列表页展开表单', async () => {
     server.use(http.get(listUrl, () => HttpResponse.json({ items: [] })))

@@ -51,6 +51,19 @@ export function statusTone(status: SessionStatus): StatusTone {
   return TONES[status]
 }
 
+/**
+ * 会话能否删除（#391 / spec #388）：只有运行中的会话不可删。
+ *
+ * 运行中的会话被服务端会话锁护着，删目录会让正在跑的任务踩空，服务端也回 409
+ * `session_busy`；界面因此不摆这个必然失败的键。其余六态（含等待人工、失败、
+ * 历史只读）都可删。列表行与详情页**共用这一个判据**——两处各写一份
+ * `status === 'running'` 时，改一处忘另一处就会出现「列表禁用、详情可点」的
+ * 互斥界面。
+ */
+export function canDeleteSession(status: SessionStatus): boolean {
+  return status !== 'running'
+}
+
 // 步骤标签（`job.progress` 的 stage，D7 §5.2 增 `asset_loop`）：只给「正在执行」
 // 那一行做说明，**不是**会话状态——会话仍是七态，状态徽章不因它长分支。
 // 取值与后端 `step_machine.STEPS` 同源（契约里的进度事件），前端只负责翻译。

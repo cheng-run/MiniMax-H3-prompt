@@ -2,7 +2,7 @@
 import { ArrowLeft } from '@lucide/vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import {
   ApiError,
@@ -21,6 +21,7 @@ import AssetsTab from './AssetsTab.vue'
 import ArtifactsTab from './ArtifactsTab.vue'
 import AssetExtraCard from './AssetExtraCard.vue'
 import AssetImageCard from './AssetImageCard.vue'
+import DeleteSessionConfirm from './DeleteSessionConfirm.vue'
 import DeliveryTab from './DeliveryTab.vue'
 import DirectorFirstframeReviewCard from './DirectorFirstframeReviewCard.vue'
 import DirectorSegmentImageCard from './DirectorSegmentImageCard.vue'
@@ -41,7 +42,7 @@ import ProgressBand from './ProgressBand.vue'
 import { isRefSettled } from './refCapacity'
 import ReviewTab from './ReviewTab.vue'
 import SegmentsTab from './SegmentsTab.vue'
-import { nodeLabel, statusLabel, statusTone, stepLabel } from './status'
+import { canDeleteSession, nodeLabel, statusLabel, statusTone, stepLabel } from './status'
 import { SESSION_STREAM_FETCH, useSessionStream } from './useSessionStream'
 
 // 工作台单页（D4 spec §4）：四分区是页内 tab、不进 URL，刷新回概览。
@@ -51,6 +52,7 @@ import { SESSION_STREAM_FETCH, useSessionStream } from './useSessionStream'
 // 会话标识本身含斜杠（`<slug>/GEN001`），路由参数用 `:id(.*)` 承接；这里把它原样
 // 交给生成客户端，URL 编码由 openapi-fetch 负责。
 const route = useRoute()
+const router = useRouter()
 const ui = useUiStore()
 const queryClient = useQueryClient()
 
@@ -506,6 +508,17 @@ async function cancelRun(): Promise<void> {
 const errorMessage = computed(() =>
   error.value instanceof ApiError ? error.value.message : '加载失败，请稍后重试。',
 )
+
+// 会话删除（#391 / spec #388）：入口是页眉状态行右端的一枚幽灵按钮，**不放进运行
+// 控制区**——那块区域的语义是「推进或取消本次运行」，删除整个会话是另一回事。
+// 成功后回列表页：留在已删会话的详情页只会撞 404；顺手失效列表缓存，回去即是新快照。
+const confirmingDelete = ref(false)
+
+async function onSessionDeleted(): Promise<void> {
+  confirmingDelete.value = false
+  await queryClient.invalidateQueries({ queryKey: ['sessions'] })
+  await router.push('/')
+}
 </script>
 
 <template>
@@ -530,7 +543,22 @@ const errorMessage = computed(() =>
         <p class="status-line">
           <StatusBadge :tone="statusTone(data.status)" :label="statusLabel(data.status)" />
           <span class="meta">{{ data.session_id }}</span>
+          <!-- 删除入口：幽灵变体，落在状态行右端；运行中禁用（票面：不摆必然失败的键）。 -->
+          <Button
+            variant="ghost"
+            class="status-line__delete"
+            :disabled="!canDeleteSession(data.status) || confirmingDelete"
+            @click="confirmingDelete = true"
+          >
+            删除会话
+          </Button>
         </p>
+        <DeleteSessionConfirm
+          v-if="confirmingDelete"
+          :session-id="data.session_id"
+          @deleted="onSessionDeleted"
+          @cancelled="confirmingDelete = false"
+        />
       </header>
 
       <!-- 步骤带与「等待你操作」（#276）：上移到分区 tab 之外，成为详情页常驻
@@ -876,6 +904,12 @@ const errorMessage = computed(() =>
   font-family: var(--font-data);
   font-size: var(--text-micro);
   letter-spacing: var(--track-mid);
+}
+/* 删除入口推到状态行最右端（票面：页眉状态行右端）。窄屏换行后仍靠右，
+   不压住徽标与会话 ID。 */
+.status-line__delete {
+  margin-left: auto;
+  font-size: var(--text-micro);
 }
 .tabs {
   display: flex;

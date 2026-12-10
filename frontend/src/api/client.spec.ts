@@ -7,6 +7,7 @@ import {
   ApiError,
   artifactContentUrl,
   createSession,
+  deleteSession,
   getHealth,
   getSession,
   listClarificationQuestions,
@@ -407,5 +408,52 @@ describe('api client 澄清问题', () => {
     expect(err).toBeInstanceOf(ApiError)
     expect(err.status).toBe(502)
     expect(err.problem?.code).toBe('clarification_generation_failed')
+  })
+})
+
+// 会话删除（#391 / spec #388）：DELETE 走 #389 已落地的生成契约，成功 204 空体。
+// 服务端忙碌回 409 problem+json，客户端统一抛 ApiError——组件靠它显示问题详情。
+describe('api client 会话删除', () => {
+  const deleteUrl = 'http://localhost/api/v1/sessions/sess-1'
+
+  it('DELETE 命中会话路径并带启动令牌，204 正常返回', async () => {
+    let seen: string | null = null
+    let method = ''
+    server.use(
+      http.delete(deleteUrl, ({ request }) => {
+        seen = request.headers.get('x-workbench-token')
+        method = request.method
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+
+    await deleteSession('sess-1')
+
+    expect(method).toBe('DELETE')
+    expect(seen).toBe('test-session-token')
+  })
+
+  it('409 忙碌时抛 ApiError，问题详情可读', async () => {
+    server.use(
+      http.delete(deleteUrl, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: '会话忙',
+            status: 409,
+            detail: '会话有任务在跑，暂时不能删除',
+            instance: deleteUrl,
+            code: 'session_busy',
+          },
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+
+    const err = (await deleteSession('sess-1').catch((e: unknown) => e)) as ApiError
+
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.status).toBe(409)
+    expect(err.problem?.detail).toBe('会话有任务在跑，暂时不能删除')
   })
 })
