@@ -51,9 +51,18 @@ from ..problems import (
 router = APIRouter(prefix="/api/v1", tags=["settings"],
                    responses=AUTH_ERROR_RESPONSES)
 
-# 与 ``paths.py`` 的函数名同源的白名单短键（#390 越权假设）：``agent`` / ``image`` /
-# ``workflow`` / ``library``。前端只经契约与响应里的 ``name`` 取键，不靠猜。
-SETTINGS_NAMES: tuple[str, ...] = ("agent", "image", "workflow", "library")
+# 白名单与路径解析只写一份（#388 复审）：短键 → ``paths`` 现算口的名字。
+# 列表顺序即 ``GET /api/v1/settings`` 的固定顺序，也是白名单本身——``SETTINGS_NAMES``
+# 与 ``_paths_for`` 都从这张表派生，别再各写一份四元组（改一处漏一处就是两套白名单）。
+# 存函数名而不是函数对象：``paths`` 的属性在调用时现取，测试里替换路径口不会被绕过。
+_SETTINGS_SOURCES: tuple[tuple[str, str], ...] = (
+    ("agent", "config_path"),
+    ("image", "image_config_path"),
+    ("workflow", "workflow_config_path"),
+    ("library", "library_config_path"),
+)
+SETTINGS_NAMES: tuple[str, ...] = tuple(name for name, _ in _SETTINGS_SOURCES)
+_SETTINGS_SOURCE_BY_NAME: dict[str, str] = dict(_SETTINGS_SOURCES)
 
 # 64 KiB 上限（spec #388 设置端点）：超大粘贴直接 413，不进去解析。
 MAX_CONTENT_BYTES = 64 * 1024
@@ -77,12 +86,7 @@ def _paths_for(name: str) -> Path:
 
     缓存会让测试里 ``set_data_root`` 的覆盖失效（``paths.py`` 第 85 行的时点说明）。
     """
-    return {
-        "agent": paths.config_path(),
-        "image": paths.image_config_path(),
-        "workflow": paths.workflow_config_path(),
-        "library": paths.library_config_path(),
-    }[name]
+    return getattr(paths, _SETTINGS_SOURCE_BY_NAME[name])()
 
 
 def _sha256(text: str) -> str:
@@ -168,7 +172,10 @@ class SettingsPutResponse(BaseModel):
     rollbacks: list[RollbackItem] = Field(default_factory=list)
 
 
-_SETTINGS_RESPONSES: dict[int | str, dict[str, Any]] = {
+# 写入面独有的失败码（#388 复审）：``GET /api/v1/settings`` 只读，它不可能回
+# 409/413/507，挂上去等于让契约声明永不发生的分支。GET 只用通用错误组，PUT 才叠加
+# 这份写入面清单。
+_SETTINGS_WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": ProblemDetail, "description": "白名单外文件名（problem+json）"},
     409: {"model": ProblemDetail,
           "description": "版本冲突：现盘哈希与请求版本不一致（problem+json）"},
@@ -179,6 +186,9 @@ _SETTINGS_RESPONSES: dict[int | str, dict[str, Any]] = {
     507: {"model": ProblemDetail,
           "description": "备份写失败，已中止保存（problem+json）"},
 }
+_SETTINGS_GET_RESPONSES: dict[int | str, dict[str, Any]] = dict(COMMON_ERROR_RESPONSES)
+_SETTINGS_PUT_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **COMMON_ERROR_RESPONSES, **_SETTINGS_WRITE_RESPONSES}
 
 
 class SettingsFileNotFound(ProblemError):
@@ -232,15 +242,16 @@ def _desensitize(message: str, submitted: str) -> str:
 
     既有读取口的报错常带 ``{value!r}``（``image_config`` / ``workflow_config`` /
     ``library_config`` 的 ``ConfigError``），直接透传会把用户粘进来的密钥样
-    字符串写进问题详情。脱敏只碰「值」不动「定位信息」：
+    字符串写进问题详情。脱敏只碰「值」不动「定位信息」，规则就三条：
 
-    - 整行键值行（``key: value``）只抹值片段，键名保留（未知键报错要能点名
-      那个键名本身，``provder_duration`` 是键不是值）；
-    - 含 ``api_key`` / ``secret`` / ``token`` 等敏感键的行整段抹掉；
-    - 其余含至少 6 字符的标量片段若出现在文案里同样抹（兜底：既有报错把值
-      原样拼进去的形态）。
+    - 含 ``api_key`` / ``apikey`` / ``secret`` / ``token`` / ``password`` 的整行
+      原样抹掉（键与值一起，键名本身就是「这里是敏感项」的线索）；
+    - 其余 ``key: value`` 行只抹长度 **≥ 6** 的值片段，键名保留（未知键报错要点名
+      那个键，``provder_duration`` 是键不是值）；**短值保留**——``qwen``、``7``
+      这类同时是合法取值与「哪一行出错」的定位线索，抹掉只会让问题详情不可读；
+    - 不在键值行里的标量片段同样只抹 ≥ 6 字符的（兜底既有报错把值原样拼进去的形态）。
 
-    已知键名清单（``可用键：...``）是schema 元信息不是用户数据，不脱敏——抹掉它
+    已知键名清单（``可用键：...``）是 schema 元信息不是用户数据，不脱敏——抹掉它
     用户就不知道该写什么了。
     """
     out = message
@@ -255,14 +266,11 @@ def _desensitize(message: str, submitted: str) -> str:
                 out = out.replace(line, "<已隐藏>")
             continue
         if ":" in line:
-            key_part, _, value_part = line.partition(":")
+            _, _, value_part = line.partition(":")
             value = value_part.strip().split("#")[0].strip().strip("'\"")
-            key = key_part.strip()
-            # 键名是定位信息保留（如未知键点名）；值才是可能夹带密钥的部分。
+            # 只抹值；键名是定位信息，必须在脱敏后仍可读。
             if value and len(value) >= 6 and value in out:
                 out = out.replace(value, "<已隐藏>")
-            if key and key in out and value and value not in key:
-                pass  # 键名保留：未知键/错字段点名靠它
         else:
             token = line.strip("'\"")
             if len(token) >= 6 and token in out:
@@ -275,6 +283,17 @@ def _yaml_problem_line(exc: yaml.YAMLError) -> int | None:
     if problem_mark is not None:
         return int(problem_mark.line) + 1
     return None
+
+
+# 空配置的唯一口径（#388 复审）：空文、纯空白与只有注释的内容在 ``yaml.safe_load``
+# 里都是 ``None``，都算「保存为空配置」。主模型配置的回滚入口与其余三份的校验入口
+# 共用这一条，别再各写一句同义文案。
+_BLANK_DETAIL = "内容为空白，不能保存为空配置。"
+
+
+def _reject_blank(parsed: Any) -> None:
+    if parsed is None:
+        raise _validation_problem(_BLANK_DETAIL)
 
 
 def _validate_candidate(name: str, text: str) -> dict[str, Any]:
@@ -291,8 +310,7 @@ def _validate_candidate(name: str, text: str) -> dict[str, Any]:
         where = f"第 {line} 行" if line else "开头"
         raise _validation_problem(f"{name} 配置的 YAML 无法解析（{where}附近）："
                   "请检查缩进与特殊字符。") from exc
-    if raw is None:
-        raise _validation_problem("内容为空白，不能保存为空配置。")
+    _reject_blank(raw)
     if not isinstance(raw, dict):
         raise _validation_problem("顶层必须是映射（键: 值）。")
 
@@ -340,7 +358,7 @@ _SECTION_RE = re.compile(r"^([A-Za-z_][\w.-]*):[ \t]*(?:#.*)?$")
 _KEY_RE = re.compile(r"^([ \t]*)([A-Za-z_][\w.-]*)[ \t]*:")
 
 
-def _locate(lines: list[str], section: str, key: str, *, want_all: bool = False) -> list[tuple[int, str, str]]:
+def _locate(lines: list[str], section: str, key: str) -> list[tuple[int, str, str]]:
     """在行列表里定位 ``section.key`` 的行，返回 [(行号, 原行, 值片段)]。
 
     段定位只认顶格写法的节标题行；键定位只认该节缩进层内的键行。重复键（同一节
@@ -371,10 +389,18 @@ def _locate(lines: list[str], section: str, key: str, *, want_all: bool = False)
             break
         if match.group(2) == key:
             found.append((index, line, line[match.end():].strip()))
-            if not want_all:
-                # 继续扫同一节以便发现重复键（回滚位置不唯一时必须 422）
-                continue
     return found
+
+
+def _section_header_count(lines: list[str], section: str) -> int:
+    """顶格节标题出现的次数（缩进的同名行是键值，不是节标题）。"""
+    count = 0
+    for line in lines:
+        header = _SECTION_RE.match(line)
+        if header is not None and not line[:1].isspace() \
+                and header.group(1) == section:
+            count += 1
+    return count
 
 
 def _section_bounds(lines: list[str], section: str) -> tuple[int, int] | None:
@@ -431,11 +457,24 @@ def _rollback_excluded_fields(
     except yaml.YAMLError as exc:
         line = _yaml_problem_line(exc)
         raise _validation_problem(f"提交内容无法解析（第 {line} 行附近），无法确定回滚位置。") from exc
+    # 空白判据必须先于回滚：把落点字段「补回」一份空文本会让它看起来不再空白，
+    # 于是空配置被当作合法内容落盘（#388 复审实测过的形态）。
+    _reject_blank(submitted_raw)
 
     if not isinstance(original_raw, dict):
         original_raw = {}
     if not isinstance(submitted_raw, dict):
         submitted_raw = {}
+
+    # PyYAML 遇同名顶层键取**最后一个**，而 _locate/_section_bounds 只认**第一个**
+    # 同名节：文末再追加一个 ``defaults:`` 改掉 sessions_root，回滚只改第一处、响应
+    # 仍报 restored，落盘后解析拿到的却是新值（#388 复审实测的绕过形态）。定位前
+    # 先数标题次数，>1 一律 422 不落盘——结构不唯一时回滚必须停。
+    for section in {section for section, _key in EXCLUDED_FIELDS}:
+        for label, scope in (("提交内容", lines), ("原文件", original_lines)):
+            if _section_header_count(scope, section) > 1:
+                raise _validation_problem(
+                    f"{label}的节 {section} 出现多次，无法唯一确定回滚位置。")
 
     rollbacks: list[RollbackItem] = []
     for section, key in EXCLUDED_FIELDS:
@@ -448,9 +487,8 @@ def _rollback_excluded_fields(
         submitted_has = isinstance(submitted_section, dict) and key in submitted_section
         submitted_value = submitted_section.get(key) if submitted_has and isinstance(submitted_section, dict) else None
 
-        original_rows = _locate(original_lines, section, key, want_all=True) \
-            if original_has else []
-        submitted_rows = _locate(lines, section, key, want_all=True)
+        original_rows = _locate(original_lines, section, key) if original_has else []
+        submitted_rows = _locate(lines, section, key)
 
         if len(submitted_rows) > 1 or len(original_rows) > 1:
             raise _validation_problem(f"字段 {field_name} 在文件中出现多次，无法唯一确定回滚位置。")
@@ -503,7 +541,7 @@ def _rollback_excluded_fields(
 @router.get(
     "/settings",
     response_model=SettingsList,
-    responses={**COMMON_ERROR_RESPONSES, **_SETTINGS_RESPONSES},
+    responses=_SETTINGS_GET_RESPONSES,
 )
 def get_settings() -> SettingsList:
     """四份配置读回原文：固定顺序、单份缺失不影响其余三份（#390 AC）。"""
@@ -520,7 +558,7 @@ def get_settings() -> SettingsList:
 @router.put(
     "/settings/{name}",
     response_model=SettingsPutResponse,
-    responses={**COMMON_ERROR_RESPONSES, **_SETTINGS_RESPONSES},
+    responses=_SETTINGS_PUT_RESPONSES,
 )
 def put_settings(name: str, payload: SettingsPutRequest) -> SettingsPutResponse:
     """白名单四份之一的校验后写入：版本保护、排除字段回滚、覆盖备份、原子写。
@@ -539,13 +577,11 @@ def put_settings(name: str, payload: SettingsPutRequest) -> SettingsPutResponse:
     path = _paths_for(name)
     with _file_lock(path):
         exists, current_text, current_version = _read_current(path)
-        expected_version = current_version if exists else ""
-        if payload.version != expected_version:
+        # 缺失文件的内容版本由 ``_read_current`` 统一回空串——前端新建时提交的版本
+        # 也是空串，这里不再另写一条 ``exists`` 分支的等价表达式。
+        if payload.version != current_version:
             raise SettingsVersionConflict(
                 "磁盘内容已变化（版本冲突）：请重新加载后再保存。")
-
-        if not payload.content.strip():
-            raise _validation_problem("内容为空白，不能保存为空配置。")
 
         rollbacks: list[RollbackItem] = []
         final_text = payload.content

@@ -38,7 +38,9 @@ const reloading = ref(false)
 const error = ref<string | null>(null)
 // 冲突按钮只在 409 后出现：422/507 重载磁盘内容并不能让保存成功，摆出来只会误导。
 const conflict = ref(false)
-const saved = ref<{ path: string; rollbacks: RollbackItem[] } | null>(null)
+// 成功提示带版本号（#388 US32）：用户要核对的不只是「写到哪个文件」，还有「写成了
+// 哪一版」——版本就是下一次保存要带的乐观锁凭据，显示出来才能解释后来的 409。
+const saved = ref<{ path: string; version: string; rollbacks: RollbackItem[] } | null>(null)
 
 function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -63,7 +65,11 @@ async function save(): Promise<void> {
     path.value = result.path
     exists.value = true
     draft.value = result.content
-    saved.value = { path: result.path, rollbacks: result.rollbacks ?? [] }
+    saved.value = {
+      path: result.path,
+      version: result.version,
+      rollbacks: result.rollbacks ?? [],
+    }
   } catch (err) {
     error.value = errorMessage(err)
     conflict.value = err instanceof ApiError && err.status === 409
@@ -153,6 +159,7 @@ async function reload(): Promise<void> {
     <template v-if="saved">
       <p role="status" class="settings-block__saved">
         已保存到 <code>{{ saved.path }}</code
+        >，版本 <code>{{ saved.version }}</code
         ><span v-if="meta.agent">，需重启程序后生效</span>。
       </p>
       <div v-if="saved.rollbacks.length > 0" class="settings-block__rollbacks">

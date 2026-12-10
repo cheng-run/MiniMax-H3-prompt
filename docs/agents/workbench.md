@@ -14,6 +14,7 @@
 | `api/routes/sessions.py` | `/api/v1` 全部会话端点；**路由顺序即契约**：`{session_id:path}` 会吞斜杠，`/jobs`、`/events`、`/action-items` 必须注册在详情路由之前 |
 | `api/routes/clarification.py` | `GET /api/v1/clarification-questions`：建会话**之前**按主题现生成起步澄清问题（#338）。路径独立于会话资源——提问发生在会话还没有标识的时候；上限缺省取 `pipeline.max_clarification_rounds`，`<= 0` 直接返回空表且不建模型，生成失败回 502 `clarification_generation_failed` |
 | `api/routes/canvas.py` | `GET /api/v1/canvas-presets`：比例档表、会被问画布的家族、各生图模型的兜底画布与插件网格对齐（#364）。数据全部从 `generation` / `director.pack` 的常量现取，前端渲染选择器与算「实际执行尺寸」都只读这一份，不复制档表；只读、不建会话 |
+| `api/routes/settings.py` | `GET /api/v1/settings` 与 `PUT /api/v1/settings/{name}`：四份非密钥配置的原文读写、SHA-256 版本保护、排除字段回滚、覆盖前时间戳备份与原子写（#390 / ADR 0044）。白名单与路径解析从同一张 `_SETTINGS_SOURCES` 表派生；校验复用启动口径（`config.validate_agent_semantics` 与三份读取口），不在路由层另抄判据 |
 | `api/routes/assets.py` | 上传素材的收、列与删除（`POST/GET/DELETE /sessions/{id}/assets`）；整只路由器在 `create_app` 里排在 `sessions` 之前，顺序不靠人记 |
 | `api/routes/media.py` | 素材字节读取（`GET/HEAD /media/{asset_id:path}`）；同样排在 `sessions` 之前 |
 | `api/media.py` | 单段 Range 解析、416 与字节流响应；素材与成片的 content 端点**共用这一份** |
@@ -67,6 +68,7 @@
   「等待进度…」。补发的旧事件序号小于游标：客户端 `lastEventId` 只升不降（下限是快照游标），
   节点/stage 同样只认更新的进度；`resync` 路径（游标超出尾号）一条都不补。
 - 每会话**单写入者**：任何「读 → 改 → 写」都走 `WorkbenchSessionStore.mutate`（锁在存储层，别在调用方自己拼）。
+- **删除会话的锁内例外**（#389）：`WorkbenchSessionStore.delete_session` 在**同一把会话锁**内完成「重放补齐状态 → 判 running → 删整目录」，与 `advance` 写 running 互斥。删目录后**不摘锁条目**——同一受保护资源的锁对象必须稳定；持锁时 pop 会让排队者继续等旧锁、新调用者拿到新锁同时进临界区。字典按会话标识缓存，增长以会话数为界，不回收。
 - `session_id` = `sessions_root` 下的相对路径；`_resolve` 拒绝绝对路径、`..` 与根外路径。
 - legacy（`wizard_session.v1` 或无 `session_id`）只读：可列/可查/可列产物，起 job 回 409 `session_legacy`。
 - 取消是协作式：只在节点边界生效，job 记 `cancelled_at_node`；**不要承诺立即停止**。

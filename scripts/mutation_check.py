@@ -3237,7 +3237,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "settings_version_check_removed",
         "src/minimax_h3_prompt/api/routes/settings.py",
-        "        if payload.version != expected_version:\n",
+        "        if payload.version != current_version:\n",
         "        if False:  # 变异：删掉版本校验（#390）\n",
         ("tests/test_api_settings.py::test_version_conflict_is_409_and_file_untouched",),
         "删掉版本校验＝过期草稿静默覆盖外部编辑器的手改（#390 AC：版本冲突回 409）",
@@ -3267,6 +3267,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         "    for stale in []:  # 变异：删掉备份保留淘汰（#390）\n",
         ("tests/test_api_settings.py::test_backups_keep_only_latest_five",),
         "删掉备份保留＝同目录备份无限堆积（#390 AC：每份只留最近 5 份）",
+    ),
+    Mutation(
+        "settings_backup_failure_swallowed",
+        "src/minimax_h3_prompt/api/routes/settings.py",
+        "            except OSError as exc:\n"
+        "                raise SettingsBackupFailed(\n"
+        "                    \"覆盖备份写失败，已中止保存（原文件未动）。\") from exc\n",
+        "            except OSError:\n"
+        "                pass  # 变异：备份失败继续落盘（#390）\n",
+        ("tests/test_api_settings.py::test_backup_failure_aborts_save",),
+        "吞掉备份失败＝无备份落盘，ADR 0044 决定 5 的兜底承诺落空（#390 AC 507）",
     ),
 )
 

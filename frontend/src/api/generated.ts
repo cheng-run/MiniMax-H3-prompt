@@ -3501,7 +3501,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetail"];
                 };
             };
-            /** @description 白名单外文件名（problem+json） */
+            /** @description 资源不存在（problem+json） */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3510,25 +3510,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetail"];
                 };
             };
-            /** @description 版本冲突：现盘哈希与请求版本不一致（problem+json） */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetail"];
-                };
-            };
-            /** @description 正文超过 64 KiB（problem+json） */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetail"];
-                };
-            };
-            /** @description 内容校验不过（problem+json） */
+            /** @description 请求参数校验失败（problem+json） */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3539,15 +3521,6 @@ export interface operations {
             };
             /** @description 服务器内部错误（problem+json） */
             500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetail"];
-                };
-            };
-            /** @description 备份写失败，已中止保存（problem+json） */
-            507: {
                 headers: {
                     [name: string]: unknown;
                 };

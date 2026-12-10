@@ -111,3 +111,18 @@ def test_logging_retention_days_must_be_a_positive_int(tmp_path, monkeypatch, va
             tmp_path, monkeypatch,
             f"logging:\n  retention_days: {json.dumps(value)}\n")
 
+
+# ---------------------------------------------------------------------------
+# 构造期会 float()/int() 的数值字段（#388 复审）：设置端点与启动共用这一份判据，
+# 否则 "abc" 能保存成功、下次启动才炸。
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    'pipeline:\n  default_duration: "abc"\n',
+    "pipeline:\n  max_qa_iterations: true\n",
+    "cost:\n  price_per_m_input: abc\n",
+])
+def test_numeric_fields_are_checked_at_construction(tmp_path, monkeypatch, text):
+    with pytest.raises(ConfigError, match="实际类型"):
+        _config_from_yaml(tmp_path, monkeypatch, text)
+

@@ -2931,10 +2931,9 @@ class WorkbenchSessionStore:
             # （长期素材库副本、导演台段缓存）物理上不在这个目录里，不跟删。
             # 不写删除事件、不留登记、不设回收站（spec #388 明示，防误删靠前端确认）。
             shutil.rmtree(directory)
-            # 锁条目随目录一并摘掉：否则字典按已删会话缓涨，且同名会话重建时
-            # 会拿到一把残留旧锁（虽可重入无害，但状态与盘面脱节）。
-            with self._locks_guard:
-                self._session_locks.pop(session_id, None)
+            # 锁条目**不随目录摘除**（#388 复审）：持锁时 pop 会让排队者继续等旧锁、
+            # 新调用者拿到一把新锁，两者同时进临界区。同一受保护资源的锁对象必须
+            # 稳定；字典按会话标识缓存，增长以会话数为界，不回收。
         finally:
             lock.release()
 

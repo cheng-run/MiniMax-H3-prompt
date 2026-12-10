@@ -52,7 +52,7 @@ function filesBody(overrides: Partial<Record<string, Partial<(typeof FILES)[numb
   }
 }
 
-function problem(status: number, detail: string, code: string) {
+function problem(status: number, detail: string, code = 'settings_invalid') {
   return HttpResponse.json(
     { type: 'about:blank', title: '请求失败', status, detail, instance: settingsUrl, code },
     { status, headers: { 'Content-Type': 'application/problem+json' } },
@@ -217,9 +217,10 @@ describe('SettingsView 保存与独立草稿', () => {
     await buttonByText(agent, '保存')!.trigger('click')
     await settle()
 
-    // 落点路径与「已保存」可见；回滚清单逐项点名。
+    // 落点路径、最新版本号与「已保存」可见；回滚清单逐项点名（#388 US32）。
     expect(agent.text()).toContain('已保存')
     expect(agent.text()).toContain('D:\\app\\config\\agent.yaml')
+    expect(agent.text()).toContain('sha-agent-2')
     expect(agent.text()).toContain('defaults.sessions_root')
     expect(agent.text()).toContain('pipeline.output_path')
     // 编辑区换成服务端回传的最终文本（含被回滚补回的字段），而不是草稿。
@@ -294,21 +295,21 @@ describe('SettingsView 保存与独立草稿', () => {
 })
 
 describe('SettingsView 保存失败', () => {
+  // 参数表只放用例真正会断言的东西：code 曾出现在表里却从未被断言（#388 复审），
+  // 那种字段只会随实现漂移而无声过期。
   it.each([
     {
       status: 422,
-      code: 'settings_invalid',
       detail: '第 3 行：gateway.base_url 不是合法地址。',
     },
     {
       status: 507,
-      code: 'settings_backup_failed',
       detail: '覆盖备份写失败，已中止保存（原文件未动）。',
     },
-  ])('$status 显示后端问题详情，且不出现重载按钮', async ({ status, code, detail }) => {
+  ])('$status 显示后端问题详情，且不出现重载按钮', async ({ status, detail }) => {
     server.use(
       http.get(settingsUrl, () => HttpResponse.json(filesBody())),
-      http.put(putUrl('agent'), () => problem(status, detail, code)),
+      http.put(putUrl('agent'), () => problem(status, detail)),
     )
 
     const { wrapper } = mountWithPlugins(SettingsView)

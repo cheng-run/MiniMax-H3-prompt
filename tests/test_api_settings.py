@@ -271,6 +271,64 @@ def test_director_canvas_misaligned_is_422(settings_env):
     assert files["agent"].read_bytes() == before
 
 
+@pytest.mark.parametrize(("fragment", "field"), [
+    ('  default_duration: "abc"', "pipeline.default_duration"),
+    ("  max_qa_iterations: abc", "pipeline.max_qa_iterations"),
+    ("  max_clarification_rounds: true", "pipeline.max_clarification_rounds"),
+    ("  roundtable_max_rounds: 1.5x", "pipeline.roundtable_max_rounds"),
+])
+def test_non_numeric_pipeline_field_is_422(settings_env, fragment, field):
+    """构造期会 ``float()`` / ``int()`` 的字段必须在落盘前拒绝（#388 复审）。
+
+    改前实测：``pipeline.default_duration: "abc"`` 能保存成功，下次启动 ``float()``
+    才炸——坏配置必须在写盘之前被同一份判据拦住。报错只点字段名与实际类型，
+    不回显被提交的值。
+    """
+    client, files = settings_env["client"], settings_env["files"]
+    before = files["agent"].read_bytes()
+    bad = AGENT_SEED.replace("  default_duration: 5\n", fragment + "\n")
+    resp = _put(client, "agent", bad, _sha(AGENT_SEED))
+    assert resp.status_code == 422, resp.text
+    assert field in resp.json()["detail"]
+    assert "实际类型" in resp.json()["detail"]
+    assert "abc" not in resp.json()["detail"]
+    assert files["agent"].read_bytes() == before
+
+
+@pytest.mark.parametrize(("fragment", "field"), [
+    ('cost:\n  price_per_m_input: "abc"\n', "cost.price_per_m_input"),
+    ("cost:\n  price_per_m_output: true\n", "cost.price_per_m_output"),
+])
+def test_non_numeric_cost_field_is_422(settings_env, fragment, field):
+    client, files = settings_env["client"], settings_env["files"]
+    before = files["agent"].read_bytes()
+    resp = _put(client, "agent", AGENT_SEED + fragment, _sha(AGENT_SEED))
+    assert resp.status_code == 422, resp.text
+    assert field in resp.json()["detail"]
+    assert files["agent"].read_bytes() == before
+
+
+def test_comment_only_agent_content_is_422(settings_env):
+    """只有注释的内容在语义上就是空配置：回滚入口不得把它补成一份可保存的节。"""
+    client, files = settings_env["client"], settings_env["files"]
+    before = files["agent"].read_bytes()
+    resp = _put(client, "agent", "# 只剩注释，没有任何配置\n", _sha(AGENT_SEED))
+    assert resp.status_code == 422, resp.text
+    assert "空白" in resp.json()["detail"]
+    assert files["agent"].read_bytes() == before
+
+
+def test_get_openapi_declares_no_write_only_errors(settings_env):
+    """GET 只读不该声明 409/413/507；写入口才叠加这几条（#388 复审）。"""
+    schema = settings_env["app"].openapi()
+    get_op = schema["paths"]["/api/v1/settings"]["get"]
+    for status in ("409", "413", "507"):
+        assert status not in get_op["responses"], get_op["responses"]
+    put_op = schema["paths"]["/api/v1/settings/{name}"]["put"]
+    for status in ("404", "409", "413", "422", "507"):
+        assert status in put_op["responses"], put_op["responses"].keys()
+
+
 # ---------------------------------------------------------------------------
 # 保存成功：注释保留、响应形状、后三份即时生效
 # ---------------------------------------------------------------------------
@@ -397,6 +455,18 @@ def test_duplicate_key_is_422_not_partially_rolled_back(settings_env):
                              "  output_path: output/b.txt\n")
     resp = _put(client, "agent", new, _sha(AGENT_SEED))
     assert resp.status_code == 422, resp.text
+    assert files["agent"].read_bytes() == before
+
+
+def test_second_top_level_section_with_same_name_is_422(settings_env):
+    """文末追加同名顶层节绕过回滚（#388 复审实测）：PyYAML 取最后一节、行级手术只认
+    第一处，回滚响应说 restored 而落盘解析仍是新值。出现多次必须 422 且一字不写。"""
+    client, files = settings_env["client"], settings_env["files"]
+    before = files["agent"].read_bytes()
+    new = AGENT_SEED + '\ndefaults:\n  sessions_root: "output/偷偷改"\n'
+    resp = _put(client, "agent", new, _sha(AGENT_SEED))
+    assert resp.status_code == 422, resp.text
+    assert "出现多次" in resp.json()["detail"]
     assert files["agent"].read_bytes() == before
 
 

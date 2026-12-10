@@ -156,8 +156,6 @@ EXCLUDED_FIELDS: tuple[tuple[str, str], ...] = (
     ("pipeline", "output_path"),
     ("pipeline", "stages_path"),
 )
-_EXCLUDED_FIELD_NAMES: frozenset[str] = frozenset(
-    f"{section}.{key}" for section, key in EXCLUDED_FIELDS)
 
 
 def _reject_unknown(where: str, raw: dict, known: frozenset[str]) -> None:
@@ -250,14 +248,54 @@ def _validate_director_section(raw: dict[str, Any]) -> None:
             f"实际 {tolerance!r}")
 
 
+# 构造期会 ``float()`` / ``int()`` 的数值字段（#388 复审核实的缺口：
+# ``pipeline.default_duration: "abc"`` 能保存成功、下次启动 ``float()`` 炸）。
+# 表里同时给出转换函数与报错措辞，别处不再各写一份字段清单。
+_NUMERIC_FIELDS: tuple[tuple[str, str, Any, str], ...] = (
+    ("pipeline", "default_duration", float, "数字"),
+    ("pipeline", "max_qa_iterations", int, "整数"),
+    ("pipeline", "max_clarification_rounds", int, "整数"),
+    ("pipeline", "roundtable_max_rounds", int, "整数"),
+    ("cost", "price_per_m_input", float, "数字"),
+    ("cost", "price_per_m_output", float, "数字"),
+)
+
+
+def _validate_numeric_fields(raw: dict[str, Any]) -> None:
+    """构造期会 ``float()`` / ``int()`` 的数值字段类型判据（#388 复审）。
+
+    ``Config.__init__`` 对这几个字段直接做 ``float()`` / ``int()``：不在这里先判，
+    ``pipeline.default_duration: "abc"`` 能经设置端点保存成功（YAML 本身合法），
+    却在下一次启动的 ``float()`` 里炸——坏配置必须在落盘之前拦住，且与启动同一份
+    判据。可接受的范围与构造期转换一致：数字，或能被 ``float()`` / ``int()`` 转成
+    数字的字符串；``bool`` 先挡，因为它是 ``int`` 的子类，``True`` 会被当成 1 静默
+    放行。报错只点字段名与实际类型，不回声值——候选文本里的密钥样字符串不许进
+    问题详情（#390 安全面）。
+    """
+    for section, key, cast, label in _NUMERIC_FIELDS:
+        block = raw.get(section)
+        if not isinstance(block, dict) or key not in block:
+            continue
+        value = block[key]
+        if isinstance(value, bool):
+            raise ConfigError(
+                f"config/agent.yaml 的 {section}.{key} 必须是{label}，"
+                f"实际类型 {type(value).__name__}")
+        try:
+            cast(value)
+        except (TypeError, ValueError):
+            raise ConfigError(
+                f"config/agent.yaml 的 {section}.{key} 必须是{label}，"
+                f"实际类型 {type(value).__name__}") from None
+
+
 def validate_agent_semantics(raw: object) -> None:
     """``agent.yaml`` 候选文本的构造期语义校验（#390 / ADR 0044 决定 2）。
 
-    ``validate_schema`` 只查键集合与节形状；构造期还有两道判死留在
-    :meth:`Config.__init__` 里（``logging.retention_days`` 类型、导演台数值口径）。
-    设置端点必须与正常启动同一份判据，故把构造期判据抽到这里与
-    :meth:`Config.__init__` 共用——校验不过回 422 点名字段、不写一字。
-    报错文案只点名字段与实际类型，绝不回显值（密钥样字符串不许进问题详情）。
+    ``validate_schema`` 只查键集合与节形状；其余构造期判据（``logging.retention_days``
+    类型、数值字段可转换性、导演台数值口径）都在这里，:meth:`Config.__init__` 与设置
+    端点候选校验共用同一份——出一份这里有、那里没有的判据，保存成功的配置就会在下次
+    启动时炸。报错文案只点名字段与实际类型，绝不回显值（密钥样字符串不许进问题详情）。
     """
     if raw is None:
         return
@@ -268,13 +306,14 @@ def validate_agent_semantics(raw: object) -> None:
     if not isinstance(log_section, dict):
         raise ConfigError(
             f"config/agent.yaml 的 logging 节必须是映射，实际 {type(log_section).__name__}")
-    retention = log_section.get("retention_days")
-    if retention is not None and (
-            isinstance(retention, bool) or not isinstance(retention, int)
-            or retention < 1):
-        raise ConfigError(
-            "config/agent.yaml 的 logging.retention_days 必须是正整数"
-            f"，实际类型 {type(retention).__name__}")
+    # 键存在就判：``retention_days:`` 留空（None）同样会让清理逻辑拿到非整数。
+    if "retention_days" in log_section:
+        retention = log_section["retention_days"]
+        if isinstance(retention, bool) or not isinstance(retention, int) or retention < 1:
+            raise ConfigError(
+                "config/agent.yaml 的 logging.retention_days 必须是正整数"
+                f"，实际类型 {type(retention).__name__}")
+    _validate_numeric_fields(raw)
     _validate_director_section(raw)
 
 
@@ -288,9 +327,9 @@ class Config:
         load_dotenv(paths.env_file_path())
 
         self.raw = _load_yaml(CONFIG_PATH)
-        # 构造期语义判据与设置端点候选校验共用一份逻辑（#390）：validate_agent_semantics
-        # 内部已含 validate_schema（未知键/节形状）。retention_days 的实际取值在下方
-        # 仍判一次并保留原值——它是字段赋值前的判死，不是二次校验（缺省取默认 7）。
+        # 构造期语义判据与设置端点候选校验共用一份逻辑（#390）：unknown 键/节形状、
+        # retention_days 类型、数值字段可转换性与导演台口径都在 validate_agent_semantics
+        # 里判过。下面只取值、不再复判——两处各判一次时文案与判据会悄悄分叉（#388 复审）。
         validate_agent_semantics(self.raw)
         pipeline = self.raw.get("pipeline", {}) or {}
         defaults = self.raw.get("defaults", {}) or {}
@@ -313,15 +352,11 @@ class Config:
         self.price_per_m_output: float = float(cost.get("price_per_m_output", 1.5))
 
         # 运行日志保留天数（#239 / spec #235 §8.1）：缺这一节时取默认 7——老配置
-        # 不能因为新加的键就启动失败。类型在这里判死：``retention_days: "7"`` 或
-        # 布尔值会让清理逻辑按字符串/0 天比较，静默删掉全部或一条不删。
+        # 不能因为新加的键就启动失败。类型已由 validate_agent_semantics 判死，
+        # 这里只取值；否则 ``retention_days: "7"`` 会让清理逻辑按字符串比较。
         log_section = self.raw.get("logging", {}) or {}
-        retention = log_section.get("retention_days", DEFAULT_RETENTION_DAYS)
-        if isinstance(retention, bool) or not isinstance(retention, int) or retention < 1:
-            raise ConfigError(
-                "config/agent.yaml 的 logging.retention_days 必须是正整数，"
-                f"实际 {retention!r}")
-        self.log_retention_days: int = retention
+        self.log_retention_days: int = log_section.get(
+            "retention_days", DEFAULT_RETENTION_DAYS)
 
         self.default_style: str = defaults.get("style", "Cinematic")
         self.default_language: str = defaults.get("language", "Chinese")
