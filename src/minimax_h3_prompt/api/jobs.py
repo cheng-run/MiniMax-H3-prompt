@@ -1793,6 +1793,23 @@ class JobRunner:
                             "开场首帧走 director_start_image，其余段按给图契约判。")
                     image_path = self.store.resolve_image_asset(
                         session_id, submitted_image)
+                    # 画幅核对（spec #379 US18）：与开场首帧同口径——比例超差要显式
+                    # ``confirm_aspect_mismatch``，否则 409 并点名段号；确认了就收下并
+                    # 把警告落对待办 ``reason``。判据只有一份（``segment_still_aspect_message``
+                    # → ``precheck_message``），成片画幅取 ``_director_film_size`` 与开场
+                    # 首帧同源。在**复制之前**判：拒绝时盘上不落一张要被换掉的图。
+                    from ..director.aspect import image_size
+                    from ..director.aspect_flow import segment_still_aspect_message
+
+                    mismatch_note = segment_still_aspect_message(
+                        str(current.brief.director_mode),
+                        actual_size=image_size(image_path),
+                        declared=self._director_film_size(current.brief))
+                    if mismatch_note:
+                        mismatch_note = (
+                            f"第 {number} 段首帧图的画幅与成片画幅不符：{mismatch_note}")
+                        if not confirm_aspect_mismatch:
+                            raise AspectMismatchUnconfirmed(mismatch_note)
                     # 图要落进导演包认的 ``assets/NN/start.*``：打包器 i2v 逐段只读
                     # 这个落点，只把路径记进 sidecar 会让「交过图」与「包里有图」
                     # 两件事分家（#383 / #386）。同一 stem 的其他扩展名由它清掉。
@@ -1806,6 +1823,9 @@ class JobRunner:
                     # 读图（#381）与打包读的是同一张。
                     record_first_frame_image(
                         directory, int(number), stored)
+                    if mismatch_note:
+                        # 已确认的画幅超差要「有地方可读」：与开场首帧同口径落 reason。
+                        holder["reason"] = mismatch_note
                     recorded_decision = (
                         step_machine.DECISION_SUBMIT_SEGMENT_IMAGE)
                 elif target.kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
@@ -3635,18 +3655,31 @@ class JobRunner:
             session, session.stage_state, directory, mode)
         # #324：起点/终点画面事实与当轮规划同一个取数口（描述命中 sidecar 不重读）。
         # 续写缺段必须与首写看到**同一份**描述，否则续写段词会悄悄换口径。
-        facts = prepare_director_still_facts(directory, mode)
-        if not facts.ok:
-            reason = _still_failure_reason(facts)
-            raise RuntimeError(f"{reason}：不能续写段词")
+        if self.fake_pipeline:
+            # 桩模式不读图（无视觉模型）：与当轮规划的桩分支同形——「盘上没有图、
+            # 没有描述」。i2v 多段的完整写段（#379 复审 B）会走到这条续跑路径，不能
+            # 让它去打真实视觉模型，否则 CI 无密钥当场失败。
+            film_end = False
+            film_end_description = ""
+            start_frame = False
+            start_frame_description = ""
+        else:
+            facts = prepare_director_still_facts(directory, mode)
+            if not facts.ok:
+                reason = _still_failure_reason(facts)
+                raise RuntimeError(f"{reason}：不能续写段词")
+            film_end = facts.film_end
+            film_end_description = facts.film_end_description
+            start_frame = facts.start_frame
+            start_frame_description = facts.start_frame_description
         return _DirectorWriteContext(
             shot_table=shot_table,
             sections=sections,
             registry=registry,
-            film_end=facts.film_end,
-            film_end_description=facts.film_end_description,
-            start_frame=facts.start_frame,
-            start_frame_description=facts.start_frame_description,
+            film_end=film_end,
+            film_end_description=film_end_description,
+            start_frame=start_frame,
+            start_frame_description=start_frame_description,
             # #298／#299／#300：两个上下文块必须与当轮规划同源。两块都从这里
             # **按本会话**（``session.stage_state``，也就是本会话盘上事实）现渲染，
             # 绝不读 runner 上的实例属性。
@@ -3688,7 +3721,15 @@ class JobRunner:
             session_id, job_id, DIRECTOR_WRITE_NODE, "started",
             stage=step_machine.STEP_STAGE2)
         self._write_active_job(session_id, job_id, DIRECTOR_WRITE_NODE)
-        if self.fake_pipeline and plan.mode != "r2v":
+        # #379 复审 B：i2v 多段的**完整写段**（所有段图都交回之后）走真实写段路径 +
+        # ``StubChatModel``，端到端用例才能在请求进模型那一刻断言「第 2 段的写段请求
+        # 带本段读图描述与累积修订」。首轮的「只写第 1 段」仍走下面的桩文本——那条
+        # 路径不经模型，没有可断言的请求；单段 i2v 与 fl2v/t2v 也保持原样。
+        route_i2v_write_through_model = (
+            self.fake_pipeline and plan.mode == "i2v"
+            and len(plan.segments) > 1 and not opening_only)
+        if (self.fake_pipeline and plan.mode != "r2v"
+                and not route_i2v_write_through_model):
             from types import SimpleNamespace
 
             from .fake_pipeline import director_segment_prompt
@@ -3709,9 +3750,17 @@ class JobRunner:
                 # r2v 的桩只替「谁写这段正文」：归一、六节校验、段内素材子集与
                 # ``assets-in-segment.json`` 落盘全部走真实写段路径。桩另写一份
                 # 子集就是「产物形状随开关变」，CI 也证明不了 #268 的接线。
-                from .fake_pipeline import StubChatModel, director_segment_reply
+                from .fake_pipeline import (
+                    StubChatModel, director_segment_prompt, director_segment_reply,
+                )
 
-                llm = StubChatModel(director_segment_reply())
+                if plan.mode == "r2v":
+                    llm = StubChatModel(director_segment_reply())
+                else:
+                    # i2v 多段（复审 B）：桩回一份三字段合格正文；写段请求仍由真实的
+                    # ``build_segment_request`` 组装，``StubChatModel`` 把收到的请求
+                    # 记下来供 e2e 断言。
+                    llm = StubChatModel(director_segment_prompt(plan, plan.segments[0]))
             else:
                 llm = build_chat_model()
             if opening_only:

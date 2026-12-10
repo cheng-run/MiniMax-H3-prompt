@@ -6,9 +6,11 @@ import { resetSessionToken, type ActionItemOut, type ArtifactInfo } from '@/api/
 import { server } from '@/test/server'
 
 import DirectorFirstframeReviewCard from './DirectorFirstframeReviewCard.vue'
+import { FIRSTFRAME_REVISION_LAYER } from './reviewLayers'
 
 // i2v 多段的段首帧词审批卡（#386）：显示本段词正文，通过＝挂段图待办，
-// 修改＝只重出本段。`layer` 只收内部档名 `frame`（服务端按它判画面级修订）。
+// 修改＝只重出本段。`layer` 只收内部档名（服务端按它判画面级修订），常量从
+// reviewLayers 取——前端不再另写一个 'frame' 字面量。
 const item: ActionItemOut = {
   item_id: 'item-ff-review',
   kind: 'director_firstframe_review',
@@ -28,7 +30,10 @@ const artifact: ArtifactInfo = {
 }
 
 const resolveUrl = 'http://localhost/api/v1/sessions/sess-1/action-items/item-ff-review/resolve'
-const contentUrl = 'http://localhost/api/v1/artifacts/sess-1/director/firstframe-02.md/content'
+// 产物 id 里的斜杠会被客户端编成单段路径（`sess-1%2Fdirector%2F...`），MSW 按路径
+// 字面匹配——不编码就匹配不上，GET 落空、界面显示「网络错误」（#379 复审实测，
+// 这条不改，下面「提交意见」的 payload 断言永远跑不到）。
+const contentUrl = `http://localhost/api/v1/artifacts/${encodeURIComponent(artifact.artifact_id)}/content`
 
 async function settle(): Promise<void> {
   await flushPromises()
@@ -106,11 +111,16 @@ describe('DirectorFirstframeReviewCard', () => {
     await settle()
 
     await wrapper.find('textarea').setValue('把黑伞换成红伞')
-    await button(wrapper, '提交意见并重出本段').trigger('click')
+    // jsdom 里点 type=submit 的按钮不会真的提交表单，直接派发 submit 事件走
+    // `@submit.prevent` 那条路（#379 复审实测：原先点按钮，bodies 永远为空）。
+    await wrapper.find('form').trigger('submit')
     await settle()
 
     expect(bodies).toEqual([
-      { decision: 'revise', revisions: [{ layer: 'frame', text: '把黑伞换成红伞' }] },
+      {
+        decision: 'revise',
+        revisions: [{ layer: FIRSTFRAME_REVISION_LAYER, text: '把黑伞换成红伞' }],
+      },
     ])
     expect(wrapper.emitted('resolved')).toHaveLength(1)
   })
@@ -126,7 +136,7 @@ describe('DirectorFirstframeReviewCard', () => {
     const wrapper = mountCard()
     await settle()
 
-    await button(wrapper, '提交意见并重出本段').trigger('click')
+    await wrapper.find('form').trigger('submit')
     await settle()
 
     expect(bodies).toEqual([])

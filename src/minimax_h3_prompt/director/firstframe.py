@@ -30,6 +30,7 @@ from typing import Any
 
 from ..image_config import load_frame_image_model
 from ..text_patterns import AT_TIMESTAMP as _SHOT_TIME
+from ..user_revisions import LAYER_FRAME
 from .frame_meta import (
     frame_meta_path,
     merge_frame_meta,
@@ -130,7 +131,10 @@ FIRSTFRAME_REVISIONS_FILENAME = "firstframe-revisions.json"
 # 重出留痕：追加式，只增不改（与 ``frame-rounds.jsonl`` 同一思路，但键是段号）。
 FIRSTFRAME_ROUNDS_FILENAME = "firstframe-rounds.jsonl"
 # 只开画面级（父 spec US16）：设定问题回阶段 1 重跑，不在这一层改人设/剧情。
-FIRSTFRAME_REVISION_LAYER = "frame"
+# 档名**从 ``user_revisions.LAYER_FRAME`` 派生**，不另写一份 "frame" 字面量（#379 复审
+# Standards）：两份字面量里改一份漏一份，工作台按旧档名放行、CLI 按新档名拒绝，同一
+# 条修订在两个入口得到两种结论。
+FIRSTFRAME_REVISION_LAYER = LAYER_FRAME
 # sidecar 里记录**首帧词自身哈希**的字段名（父 spec：原 ``segment_prompt_sha256``
 # 因「先图后词」改变了时序，语义改为记录首帧词）。不沿用旧名：尾帧 sidecar 里
 # ``segment_prompt_sha256`` 仍指本段视频词，同名不同义会在复审与续跑时互相误读。

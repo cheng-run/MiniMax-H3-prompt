@@ -476,6 +476,41 @@ def _render_firstframe_revisions(session_dir: str | Path, index: int) -> None:
         print(f"    {position}. {entry.get('text', '')}")
 
 
+def check_segment_still_aspect(
+    *, mode: str, source: str | Path, brief,
+    segment_index: int, ask: Callable[[str], str],
+) -> bool:
+    """段交图前的画幅核对（spec #379 US18）：``True``＝收下，``False``＝停下。
+
+    与开场首帧同一套措辞与交互（只有空回车放行、``q`` 停下）：比例相符直接放行；
+    超差时打印整段文案并问确认，拒绝就停在写段之前。判据只走 ``aspect.image_size``
+    ＋ ``aspect_flow.segment_still_aspect_message``（后者再复用 ``precheck_message``），
+    期望画幅取 ``film_canvas.film_size_for(brief)``——与开场首帧同一来源，不另立一份。
+    读不出图或旧会话没有画幅答案时放行（元信息缺失不硬拦，与贴回核对同口径）。
+
+    校验放在**复制进包之前**：拒绝时盘上不落一张注定要被换掉的图。
+    """
+    from ..director.aspect import image_size
+    from ..director.aspect_flow import segment_still_aspect_message
+    from ..director.film_canvas import film_size_for
+
+    message = segment_still_aspect_message(
+        mode, actual_size=image_size(source), declared=film_size_for(brief))
+    if message is None:
+        return True
+    print(f"\n[画幅核对] 第 {segment_index} 段首帧图：{message}")
+    # 措辞与 ``confirm_aspect`` 一致：只有空回车是放行口（任何非 q 输入都继续会把
+    # 「n / 乱码」当成同意），q 停下。
+    while True:
+        answer = ask(
+            f"第 {segment_index} 段首帧图比例超差：回车继续（我知悉锚点会被裁）；q 停下：")
+        if not answer.strip():
+            return True
+        if answer.strip().lower() in ("q", "quit"):
+            return False
+        print("回车＝继续；q＝停下（其它输入不生效）。")
+
+
 def prepare_i2v_segment_stills(
         plan, session_dir: str | Path, *, llm, shot_table: str, brief,
         state, ask: Callable[[str], str],
@@ -577,6 +612,14 @@ def prepare_i2v_segment_stills(
         if source is None:
             print(f"\n⚠ 停在写段之前：没有收到第 {segment.index} 段的段首帧图。"
                   "重跑向导会回到这里。")
+            return None
+        # 画幅核对（spec #379 US18）：比例超差要用户显式确认，拒绝就停在复制之前。
+        if not check_segment_still_aspect(
+                mode=plan.mode, source=source, brief=brief,
+                segment_index=segment.index, ask=ask):
+            print(f"\n⚠ 停在写段之前：第 {segment.index} 段首帧图的比例与成片画幅"
+                  "相差超过容差且未获确认。请按预检的建议改画幅或重出这张图，"
+                  "再重跑向导。")
             return None
         target = store_director_still(
             source, session_dir, START_STEM, segment=segment.index)

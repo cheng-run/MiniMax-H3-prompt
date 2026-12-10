@@ -23,3 +23,10 @@ const LABEL_BY_INTERNAL = new Map(REVIEW_LAYERS.map((layer) => [layer.internal, 
 export function revisionLayerLabel(internal: string): string {
   return LABEL_BY_INTERNAL.get(internal) ?? internal
 }
+
+// 导演台逐段首帧词（i2v 多段 #386/#379）只接受画面级档名：服务端
+// `director.firstframe.FIRSTFRAME_REVISION_LAYER` 只收这一个值，而它从后端
+// `user_revisions.LAYER_FRAME` 派生。这里从「只改画面」那一档的 `internal` 取，
+// 前端不再写第二个 'frame' 字面量——两处各写一份，档名一改就会一边发旧值、后端静默
+// 把修订判成非法或落错层。
+export const FIRSTFRAME_REVISION_LAYER = REVIEW_LAYERS[0].internal

@@ -2586,7 +2586,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         '    "i2v": ("opening", "hard_cut"),',
         '    "i2v": ("opening", "hard_cut", "continue"),',
         ("tests/test_director_i2v_contract.py::"
-         "test_i2v_has_no_segment_cap_and_no_whole_film_cap",),
+         "test_i2v_segment_types_are_opening_and_hard_cut",),
         "i2v 段类型不收窄＝引导型段（continue/camera/ending）混进允许清单，规划与"
         "读回都放行它们，模型按「接上一段终点」写词，插件却因带首帧强制关引导，"
         "整段静默变硬切（ADR 0043 决定 4；2026-10-30 真实跑现场的反面）",
@@ -2600,6 +2600,23 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment",),
         "i2v 重跑一段仍作废下游＝用户只换第 1 段却要把第 2..N 段全部重跑重付；"
         "硬切段段间零依赖（ADR 0043 决定 3 / #384）",
+    ),
+    Mutation(
+        "director_segment_still_aspect_skipped",
+        "src/minimax_h3_prompt/director/aspect_flow.py",
+        "    if actual_size is None or declared is None:\n"
+        "        return None\n"
+        "    return precheck_message(mode, frame_canvas=actual_size, declared=declared)",
+        "    if True:\n"
+        "        return None\n"
+        "    return precheck_message(mode, frame_canvas=actual_size, declared=declared)",
+        ("tests/test_director_segment_still_aspect.py::"
+         "test_cli_refuses_a_mismatch_when_user_stops",
+         "tests/test_api_fake_pipeline_director_i2v_multi.py::"
+         "test_fake_i2v_segment_image_aspect_mismatch_needs_explicit_confirmation"),
+        "每段交图的画幅核对被整条短路（永远返 None）＝横竖颠倒的段首帧图直接收下，"
+        "成片画幅与段图比例不符、裁切或黑边只能到出片才发现（spec #379 US18 的"
+        "复审缺口；开场首帧早已有这条判据，段图漏了）",
     ),
     Mutation(
         "director_firstframe_revisions_leak_across_segments",

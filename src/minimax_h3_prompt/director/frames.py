@@ -57,11 +57,6 @@ _SEGMENT_TYPES_BY_MODE: dict[str, tuple[str, ...]] = {
     "i2v": ("opening", "hard_cut"),
 }
 
-# 各模式段表**最多几段**（未登记＝不限）。ADR 0043 起 i2v 也不设上限：段数由体裁档
-# 与分镜切点决定。字典保留是因为这里问的是「模式有没有登记段数上限」——将来若出现
-# 真有硬上限的模式，仍然只在这一处登记。
-_MODE_MAX_SEGMENTS: dict[str, int] = {}
-
 # 单段模式的时长上限：全仓「单段视频 4–15 秒」的口径住 ``tools/preflight.py:32-33``。
 # 这里刻意不 import 它——preflight 会拉 cv2/numpy，而本模块是纯算术件。两个 15 由用例
 # ``test_single_segment_max_matches_preflight`` 交叉校验：改一处不改另一处当场报红。
@@ -81,25 +76,6 @@ def segment_types_for_mode(mode: str) -> tuple[str, ...]:
     """
     return _SEGMENT_TYPES_BY_MODE.get(mode, _DEFAULT_SEGMENT_TYPES)
 
-
-def max_segments_for_mode(mode: str) -> int | None:
-    """该模式段表最多几段；``None``＝不限。
-
-    ADR 0043 起 i2v 也不限（按分镜切点拆 N 段）。这个入口保留，是为了让向导与规划层
-    问「本模式有没有段数上限」而不是各自写 ``mode == "i2v"``。
-    """
-    return _MODE_MAX_SEGMENTS.get(mode)
-
-
-def max_total_seconds_for_mode(mode: str) -> float | None:
-    """该模式整片最多多少**秒**；``None``＝不限。
-
-    整片上限只从「段数上限 × 单段上限」派生：ADR 0043 起没有模式登记段数上限，所以
-    现在恒为 ``None``。保留派生式而不是直接写死 ``return None``——将来若出现真有硬
-    上限的模式，仍然只改 ``_MODE_MAX_SEGMENTS`` 一处。用秒而不是帧，是因为这道闸要
-    拦在用户刚答完总时长的时候——那时手上只有秒，还没有段表。
-    """
-    return SINGLE_SEGMENT_MAX_S if max_segments_for_mode(mode) == 1 else None
 
 SEGMENT_TYPE_LABELS = {
     "opening": "开场",
@@ -213,12 +189,6 @@ def validate_segment_types(types: Sequence[str], mode: str) -> None:
     """
     if not types:
         raise ValueError("段表为空：导演台至少要有一段")
-    # 段数上限：ADR 0043 起没有模式登记上限（i2v 也按切点分段）。分支保留，将来真有
-    # 硬上限的模式仍只登记在 ``_MODE_MAX_SEGMENTS`` 一处。
-    limit = max_segments_for_mode(mode)
-    if limit is not None and len(types) > limit:
-        raise ValueError(
-            f"{mode} 模式的段表最多 {limit} 段，实际 {len(types)} 段（ADR 0043）")
     allowed = segment_types_for_mode(mode)
     for index, segment_type in enumerate(types, 1):
         if segment_type not in SEGMENT_TYPES:

@@ -638,14 +638,21 @@ class StubChatModel:
 
     形状按 ``run_direct_call`` 的唯一要求（``invoke(request, config=…)`` →
     带 ``content`` 的对象）裁剪；用量字段缺省即 0（桩不该产生成本数字）。
+
+    ``requests`` 记录每次 ``invoke`` 收到的请求正文（#379 复审 B）：i2v 多段的
+    工作台完整写段现在走真实 ``write_director_segments`` + 本桩，端到端用例只能在
+    「请求进模型那一刻」断言第 2 段的写段请求带了本段读图描述与累积修订。只加这个
+    记录属性，返回值不变——桩仍不参与语义、不改产物。
     """
 
     def __init__(self, reply: str) -> None:
         self._reply = reply
+        self.requests: list[str] = []
 
     def invoke(self, request: Any, config: Any = None) -> Any:
         from langchain_core.messages import AIMessage
 
+        self.requests.append(str(request))
         return AIMessage(content=self._reply)
 
 

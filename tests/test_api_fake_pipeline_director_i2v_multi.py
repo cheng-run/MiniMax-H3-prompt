@@ -65,6 +65,16 @@ def _png(seed: int = 0) -> bytes:
     return buffer.getvalue()
 
 
+def _png_landscape() -> bytes:
+    """与成片画幅（竖 736×1280）比例不符的横图：拿来触发段首帧图的画幅核对。"""
+    import io
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (FILM_SIZE[1], FILM_SIZE[0]), (90, 40, 40)).save(
+        buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def _wait_until(client, session_id: str, predicate, timeout: float = 60.0) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -172,9 +182,21 @@ def _segment(detail: dict, index: int) -> dict:
 
 
 def test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment(
-    fake_app, tmp_path,
+    fake_app, tmp_path, monkeypatch,
 ):
     app, root = fake_app
+    # #379 复审 B：i2v 多段的完整写段走真实 ``write_director_segments`` + StubChatModel。
+    # 截获桩实例才能读到「请求进模型那一刻」的正文，断言第 2 段的写段请求带了本段
+    # 读图描述与累积修订。
+    created_models: list = []
+    real_stub = fake_pipeline.StubChatModel
+
+    def _spy(reply: str):
+        model = real_stub(reply)
+        created_models.append(model)
+        return model
+
+    monkeypatch.setattr(fake_pipeline, "StubChatModel", _spy)
     with workbench_client(app) as client:
         session_id = _create(client, duration=14.0)
         detail = _to_stage2(client, session_id, start_image=_png(1))
@@ -204,12 +226,37 @@ def test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment(
         assert not zip_path_for(directory).exists()
 
         # 3) 交段 2 首帧图：图落 assets/02/start，读图后才写段 2 并打包。
+        #    先把一条阶段 1 累积修订写进会话（白名单键 ``user_revisions``）——第 2 段
+        #    的写段请求必须带上它（ADR 0043 决定 5 / 父 spec US14）。
+        from minimax_h3_prompt.session_store import load_session
+
+        reloaded = load_session(directory)
+        reloaded.stage_state["user_revisions"] = [
+            {"round": 1, "layer": "frame", "text": "把窗外的雨改成雪"}]
+        reloaded.save()
+
         image = _upload(client, session_id, _png(2), "cut.png")
         job = _resolve(client, session_id, images[0]["item_id"], {
             "decision": "submit_segment_image", "asset_id": image["asset_id"]})
         assert job is not None
         assert _wait_job(client, session_id, job["job_id"])["status"] == "succeeded"
         detail = _wait_idle(client, session_id)
+        # 画幅相符（736×1280 对成片 736×1280）：待办上不该有超差警告（spec #379 US18）。
+        resolved_image = next(
+            row for row in detail["action_items"]
+            if row["item_id"] == images[0]["item_id"])
+        assert resolved_image["reason"] == "", "画幅相符却写了警告"
+        # #379 复审 B：写第 2 段的请求含「本段自己的读图描述」与「累积修订」。
+        requests = [
+            request for model in created_models for request in model.requests]
+        seg2_request = next(
+            (request for request in requests
+             if "本段编号：Segment 2/" in request), None)
+        assert seg2_request is not None, "第 2 段没有经过真实写段请求"
+        assert "第 2 段首帧图（桩管线）" in seg2_request, \
+            "第 2 段写段请求没带本段自己的读图描述"
+        assert "把窗外的雨改成雪" in seg2_request, \
+            "第 2 段写段请求没带阶段 1 累积修订"
         assert (directory / "director" / "assets" / "02" / "start.png").is_file()
         assert segment_path(directory, 2).is_file()
         assert zip_path_for(directory).is_file()
@@ -348,3 +395,63 @@ def test_fake_i2v_single_segment_keeps_original_stage2_path(fake_app, tmp_path):
         videos = _pending(detail, "segment_video")
         assert len(videos) == 1 and videos[0]["segment_index"] == 1
         assert zip_path_for(directory).is_file()
+
+
+def _approve_firstframe_review(client, session_id: str) -> dict:
+    """`_to_stage2` 之后（两段 i2v）审批第 2 段首帧词，拿到段图待办后的会话详情。"""
+    detail = _wait_until(
+        client, session_id, lambda body: _pending(body, "director_firstframe_review"))
+    review = _pending(detail, "director_firstframe_review")[0]
+    assert review["segment_index"] == 2
+    assert _resolve(client, session_id, review["item_id"], {"decision": "approve"}) is None
+    detail = _wait_idle(client, session_id)
+    assert _pending(detail, "director_segment_image")
+    return detail
+
+
+def test_fake_i2v_segment_image_aspect_mismatch_needs_explicit_confirmation(
+    fake_app, tmp_path,
+):
+    """段首帧图的画幅核对（spec #379 US18）：比例超差先 409，确认后才收下。
+
+    与开场首帧同口径：上传时 200 不拦（用户可能有意用这个比例），只在**决议**这一步
+    要求显式的 ``confirm_aspect_mismatch``；拒绝时待办仍 pending、盘上不落图。
+    """
+    app, root = fake_app
+    with workbench_client(app) as client:
+        session_id = _create(client, duration=14.0)
+        _to_stage2(client, session_id, start_image=_png(7))
+        detail = _approve_firstframe_review(client, session_id)
+        item = _pending(detail, "director_segment_image")[0]
+        directory = root / Path(session_id)
+
+        landscape = _upload(client, session_id, _png_landscape(), "wide.png")
+        url = (f"/api/v1/sessions/{session_id}/action-items/"
+               f"{item['item_id']}/resolve")
+
+        refused = client.post(url, json={
+            "decision": "submit_segment_image", "asset_id": landscape["asset_id"]})
+        assert refused.status_code == 409, refused.text
+        assert refused.headers["content-type"].startswith("application/problem+json")
+        assert refused.json()["code"] == "aspect_mismatch_unconfirmed"
+        assert "第 2 段" in refused.json()["detail"]
+        # 拒绝不许把待办悄悄决议掉，也不许把这张图落到 assets/02。
+        assert _pending(
+            client.get(f"/api/v1/sessions/{session_id}").json(),
+            "director_segment_image")
+        assert not (directory / "director" / "assets" / "02" / "start.png").exists()
+
+        accepted = client.post(url, json={
+            "decision": "submit_segment_image", "asset_id": landscape["asset_id"],
+            "confirm_aspect_mismatch": True})
+        assert accepted.status_code == 202, accepted.text
+        assert _wait_job(
+            client, session_id, accepted.json()["job_id"])["status"] == "succeeded"
+        detail = _wait_idle(client, session_id)
+        resolved = next(
+            row for row in detail["action_items"] if row["item_id"] == item["item_id"])
+        # 警告要有地方可读：落待办 reason，并点名段号与两边数值。
+        assert "第 2 段" in resolved["reason"]
+        assert "736×1280" in resolved["reason"]
+        assert (directory / "director" / "assets" / "02" / "start.png").is_file()
+

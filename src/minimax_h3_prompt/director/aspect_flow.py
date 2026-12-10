@@ -111,6 +111,25 @@ def precheck_message(
     ])
 
 
+def segment_still_aspect_message(
+    mode: str, *, actual_size: tuple[int, int] | None,
+    declared: tuple[int, int] | None,
+) -> str | None:
+    """段首帧图（i2v 每段 / fl2v 切镜段）的成片画幅核对文案（spec #379 US18）。
+
+    与开场首帧、贴回核对**共用同一份判据**（``precheck_message`` → ``check_aspect``）：
+    比例超差要用户显式确认或拒绝；这里只补「读不出尺寸 / 旧会话没有画幅答案」这一层
+    ——两者任一缺失就放行（与 ``aspect.image_size`` 的元信息缺失口径一致，不制造假停）。
+
+    返回整段文案（比例数字、两边数值、后果都已在里面）；相符或不可判返回 ``None``。
+    调用方（CLI 打印并问确认、工作台抛 ``AspectMismatchUnconfirmed``）只负责处置，
+    不再各拼一套比例话术——「同一契约两处口径」在本仓已咬过两次。
+    """
+    if actual_size is None or declared is None:
+        return None
+    return precheck_message(mode, frame_canvas=actual_size, declared=declared)
+
+
 def _video_size(video: Path) -> tuple[int, int] | None:
     """视频的实际宽高；读不出（损坏 / 不是视频 / 元信息缺失）返回 ``None``。"""
     from ..tools.frame_match import video_meta

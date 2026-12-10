@@ -351,15 +351,17 @@ i2v 规划出 N≥2 段时，第 2..N 段是 `hard_cut`、各自需要一张起�
 
 | 步骤 | 类型 | 产物/状态 |
 |---|---|---|
-| 批量段首帧词 | job `director_firstframe`（节点 `director_firstframe_batch`） | 阶段 2 只写第 1 段后一次为第 2..N 段产 `director/firstframe-NN.md`（已有跳过，不重付）；任一段失败整批报错并点名段号 |
-| 审批段首帧词 | 待办 `director_firstframe_review`（**可能同时挂多条**） | approve＝挂本段 `director_segment_image`，不调模型；revise＝只收 `layer=frame` 的意见，专用作业重出**本段**词后重开同一段审批 |
+| 批量段首帧词 | 阶段 2 的 advance job（节点 `director_firstframe_batch`） | 阶段 2 只写第 1 段后一次为第 2..N 段产 `director/firstframe-NN.md`（已有跳过，不重付）；任一段失败整批报错并点名段号 |
+| 审批段首帧词 | 待办 `director_firstframe_review`（**可能同时挂多条**） | approve＝挂本段 `director_segment_image`，不调模型；revise＝只收 `layer=frame` 的意见，专用作业 `director_firstframe` 重出**本段**词后重开同一段审批 |
 | 交段图 | 待办 `director_segment_image` | 打包前允许任意待交段交图；图落 `director/assets/NN/start.*` 并把复制后的路径记进本段首帧词 sidecar |
 | 读图 + 写硬切段词 | job `advance`（续跑回阶段 2） | 全部段图齐了才写第 2..N 段词（`segment_start_descriptions` 缺项在组装口点名 `ValueError`），随后打包 |
 
 - **重跑只作废本段**：i2v 走 `cascade.affected_segments(..., follow_downstream=False)`，
   第 k+1..N 段的通过行与缓存原样保留；fl2v 仍按原级联口径（第 N..末段）。
   前端段卡的「正在准备」文案按 `brief.director_mode` 区分，两处必须同口径。
-- 审批与交图都**不级联**：改第 k 段的首帧词只废这一段的图与下游词，别的段不动。
+- 审批与交图都**不级联**：revise 只重写第 k 段的 `firstframe-NN.md` 并重开**本段**的
+  审批卡，别的段一律不动。它**不删**已交的段图（`assets/NN/start.*`）、也**不重写**
+  已落盘的段词——要换图请在本段图待办里重新交图，要换词就在审批卡里再审一次。
 
 验收命令（手动，不进 CI；配置来源断言在起被测程序之前）：
 

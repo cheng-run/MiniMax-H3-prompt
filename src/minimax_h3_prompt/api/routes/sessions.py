@@ -958,11 +958,18 @@ async def resolve_action_item(
     # 一定是发错了（D8 §7.1）。空串按「没带」处理，与其他载荷同一条口径。
     start_given = bool(str(payload.start_asset_id or "").strip())
     end_given = bool(str(payload.end_asset_id or "").strip())
-    if (start_given or end_given or payload.confirm_aspect_mismatch) and (
-            payload.decision != "submit_start_image"):
+    if (start_given or end_given) and payload.decision != "submit_start_image":
         raise FrameInvalid(
-            "start_asset_id / end_asset_id / confirm_aspect_mismatch 只用于 "
-            "director_start_image 待办：请带 decision=submit_start_image。")
+            "start_asset_id / end_asset_id 只用于 director_start_image 待办："
+            "请带 decision=submit_start_image。")
+    # ``confirm_aspect_mismatch`` 同时服务开场首帧（submit_start_image）与 i2v 逐段
+    # 首帧图（submit_segment_image，#379 US18）：两者比例超差都要显式确认。
+    if payload.confirm_aspect_mismatch and payload.decision not in (
+            "submit_start_image", "submit_segment_image"):
+        raise FrameInvalid(
+            "confirm_aspect_mismatch 只用于 director_start_image / "
+            "director_segment_image 待办：请带 decision=submit_start_image 或 "
+            "submit_segment_image。")
     if (payload.decision is None and payload.frames is None
             and payload.video_asset_id is None and payload.asset_id is None):
         raise HTTPException(

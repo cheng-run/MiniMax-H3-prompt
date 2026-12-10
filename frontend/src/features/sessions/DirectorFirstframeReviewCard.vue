@@ -13,6 +13,7 @@ import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 import MarkdownBlock from '@/components/ui/MarkdownBlock.vue'
 
 import { newIdempotencyKey } from './keys'
+import { FIRSTFRAME_REVISION_LAYER } from './reviewLayers'
 
 // i2v 多段的段首帧词审批卡（#386 / ADR 0043）：第 2..N 段的词一次挂出，逐段可审。
 // 通过只是「词对了」——随后挂出本段的段图待办，不调模型；要改就提一条**画面级**
@@ -110,7 +111,7 @@ async function submitRevision(): Promise<void> {
     await resolveActionItem(
       props.sessionId,
       props.item.item_id,
-      { decision: 'revise', revisions: [{ layer: 'frame', text }] },
+      { decision: 'revise', revisions: [{ layer: FIRSTFRAME_REVISION_LAYER, text }] },
       newIdempotencyKey(),
     )
     revisionText.value = ''

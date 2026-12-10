@@ -130,6 +130,9 @@ FAST_TESTS=(
   # 四个写段/改词出口的透传——都是「读请求文本做断言」的秒级守卫；漏挂则新形参
   # 默认值或接线改坏时 fast 绿着过、全量才炸（同上面几条的教训）。
   tests/test_director_segment_start_stills.py
+  # i2v 每段交图的画幅核对（#379 复审补，约 3s）：判据短路、CLI 拒绝却没停——
+  # 这些都要当场红，不等全量；变异 director_segment_still_aspect_skipped 打这组用例。
+  tests/test_director_segment_still_aspect.py
   # 新增测试文件必须当场表态归属快档（#370）：上面那几条漏挂都是事后逐个补的，
   # 没有任何机制阻止下一条重犯。这条读 git 变更集＋check.sh 文本，秒级零白跑。
   tests/test_fast_tier_coverage.py

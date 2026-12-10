@@ -653,7 +653,7 @@ def _definitions_block(sections: dict[str, str]) -> str:
     )
 
 
-def _fl2v_start_block(plan: DirectorPlan, segment: DirectorSegment) -> str:
+def _segment_start_block(plan: DirectorPlan, segment: DirectorSegment) -> str:
     """「本段起点」事实块（#147 fl2v / #192 r2v / #302 t2v・i2v）：第一拍从哪接。
 
     为什么必须有这一块：段类型只决定给哪几张图，「第一拍从哪接」既不是图也不是
@@ -662,7 +662,8 @@ def _fl2v_start_block(plan: DirectorPlan, segment: DirectorSegment) -> str:
 
     四种模式的切镜段措辞必须分叉：r2v 与 t2v 都没有帧槽（``frames.give_images_for``
     对两者一个图槽都不给），照抄 fl2v 的「本段第一帧来自本段首帧图」会把模型引向一张
-    不存在的图。函数名保留 fl2v 是因为改名只会波及既有用例、不改变行为。
+    不存在的图。原名 ``_fl2v_start_block`` 已同时服务 i2v 硬切段（ADR 0043），故改名为
+    ``_segment_start_block``：名字跟着职责走，免得下一个人以为 i2v 不走这里。
     """
     if plan.mode not in ("fl2v", "r2v", "t2v", "i2v"):
         return ""
@@ -877,7 +878,7 @@ def _opening_still_block(plan: DirectorPlan, segment: DirectorSegment, *,
 
 
 def _request_start_block(ctx: _SegmentRequestContext) -> str:
-    return _fl2v_start_block(ctx.plan, ctx.segment)
+    return _segment_start_block(ctx.plan, ctx.segment)
 
 
 def _hard_cut_start_still_block(ctx: _SegmentRequestContext) -> str:

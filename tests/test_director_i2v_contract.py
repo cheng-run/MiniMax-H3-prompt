@@ -120,32 +120,54 @@ def test_i2v_planning_refuses_guidance_segments_by_name():
         parse_director_plan(_MULTI_SEGMENT, 20.0, mode="i2v")
 
 
-def test_i2v_has_no_segment_cap_and_no_whole_film_cap():
-    """ADR 0043：段数不限、整片时长不限；每段 4–15 秒的窗口约束仍在。
+def test_i2v_segment_types_are_opening_and_hard_cut():
+    """ADR 0043：i2v 只放行 ``opening`` + ``hard_cut``，其余模式不含 ``hard_cut``。
 
-    这两个函数是向导（#385）与规划层问「本模式有没有上限」的唯一入口；还返回
-    1 / 15 会让向导继续把多段 i2v 的时长截短。
+    ``segment_types_for_mode`` 是规划请求、解析与读回校验问「本模式允许哪些段类型」的
+    唯一入口；``hard_cut`` 若漏进别的模式，或 i2v 混进引导型段，模型会按「接上一段
+    终点」写词，插件却因带首帧强制关引导——整段静默变硬切。
     """
-    from minimax_h3_prompt.director.frames import (
-        max_segments_for_mode,
-        max_total_seconds_for_mode,
-        segment_types_for_mode,
-    )
+    from minimax_h3_prompt.director.frames import segment_types_for_mode
 
     assert segment_types_for_mode("i2v") == ("opening", "hard_cut")
     for mode in ("t2v", "r2v", "fl2v"):
         assert "hard_cut" not in segment_types_for_mode(mode), mode
-    assert max_segments_for_mode("i2v") is None
-    assert max_total_seconds_for_mode("i2v") is None
 
 
 def test_i2v_pack_refuses_a_segment_without_a_source_image(tmp_path):
-    """打包期兜底：手造句段表绕过规划时，也不许产出插件会拒绝的包。
+    """打包期兜底：手造句段表绕过规划时，缺某段源图也必须点名拒绝。
 
-    这张表带一个 ``continue`` 段——ADR 0043 下 i2v 多段只认 ``hard_cut``，类型校验
-    在媒体验证之前就拒绝它（判据来自插件 ``gen_timeline.py:304-310``：段内无
-    ``genImage``/``imageFile`` 即抛 ``Segment #N has no source image``）。打包期
-    自己挂每段首帧是 #383 的接缝，本票只钉「坏类型进不了包」。"""
+    i2v 每段都要自己的段首帧；第 2 段（``hard_cut``）盘上没有那张图时，打包前就点名
+    「第 2 段缺本段首帧」并说明插件会抛 ``Segment #N has no source image``——不能产
+    一份导入后才炸的包。判据来自插件 ``gen_timeline.py:304-310``（段内无
+    ``genImage``/``imageFile`` 即在建计划阶段抛错）。#379 复审把这条用例从「坏类型被
+    拒」（名字与断言不符）加强成真的断言缺图被拒。"""
+    from minimax_h3_prompt.director.frames import DirectorPlan, DirectorSegment
+    from minimax_h3_prompt.director.pack import prepare_director_pack
+
+    segments = (
+        DirectorSegment(index=1, type="opening", guided=False, start_frame=0,
+                        end_frame=107, declared_frames=107, export_frames=107,
+                        summary="a", end_hook="h1", give_images=("first",)),
+        DirectorSegment(index=2, type="hard_cut", guided=False, start_frame=107,
+                        end_frame=214, declared_frames=107, export_frames=107,
+                        summary="b", end_hook="h2", give_images=("first",)),
+    )
+    plan = DirectorPlan(mode="i2v", total_frames=214, segments=segments)
+    session_dir = tmp_path / "GEN001"
+    _write_prompts(session_dir, plan)
+    # 只给第 1 段开场首帧；第 2 段的段首帧故意缺失。
+    _write_asset(session_dir / "director" / "assets" / "01" / "start.png")
+
+    with pytest.raises(ValueError, match="本段首帧"):
+        prepare_director_pack(session_dir, plan, settings=_settings())
+
+
+def test_i2v_pack_refuses_a_guidance_segment_by_type(tmp_path):
+    """打包期兜底（类型面）：手造的 ``continue`` 段在 i2v 下按名被拒。
+
+    ADR 0043 下 i2v 多段只认 ``opening`` + ``hard_cut``；类型校验在媒体验证之前就拒绝，
+    报错点名模式 i2v，而不是等打包后才在插件里静默变硬切。"""
     from minimax_h3_prompt.director.frames import DirectorPlan, DirectorSegment
     from minimax_h3_prompt.director.pack import prepare_director_pack
 
