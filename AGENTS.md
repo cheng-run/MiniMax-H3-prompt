@@ -1,7 +1,7 @@
 # MiniMax-H3-prompt
 
 生成 MiniMax H3 视频生成提示词并把长视频拆成可逐段执行的工具。
-项目术语与架构见 `CONTEXT.md`；动手前先读它。
+项目术语与架构见 `CONTEXT.md`；动手前先读它的「项目流程总览」节，其余词条按 `##` 节名定位后只读命中节（不要整读 800 余行全文——读取口径与理由见 `CONTEXT.md` 开头）。
 skills 文档里说的 `GLOSSARY.md` 即本仓 `CONTEXT.md`——新词条一律写进 `CONTEXT.md`。
 查代码用 Grep 工具，不用 Bash 的 `grep` / `rg`——本机 shell 的 `rg` 落到 `rtk`，会摘要化结果、漏掉多命中与中文路径（三次实测，见 `docs/agents/engineering-cadence.md` 的「工具的坑」）。
 

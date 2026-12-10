@@ -136,6 +136,11 @@ FAST_TESTS=(
   # 新增测试文件必须当场表态归属快档（#370）：上面那几条漏挂都是事后逐个补的，
   # 没有任何机制阻止下一条重犯。这条读 git 变更集＋check.sh 文本，秒级零白跑。
   tests/test_fast_tier_coverage.py
+  # retro 2026-12-10（spec #379 复审善后）：桩形状与单源字面量两条秒级结构守卫。
+  # 桩缺字段（``fake_pipeline``）只在 full 第 7 分钟才炸、层次档名字面量双写靠复审
+  # 人肉抓——同属「放进全量等于没守卫」的老形态，故当场挂快档。
+  tests/test_jobrunner_stub_shape_guard.py
+  tests/test_single_source_literal_guard.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

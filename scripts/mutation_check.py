@@ -3195,6 +3195,31 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_detects_new_files_and_requires_a_declaration",),
         "守卫放行一切＝新增守卫不再被要求表态归属快档（#370 真事故形态）",
     ),
+    # ------------------------------------------------------------------
+    # retro 2026-12-10（spec #379 复审善后）：两条新守卫各一条变异
+    # ------------------------------------------------------------------
+    Mutation(
+        "jobrunner_stub_guard_drops_fake_pipeline_check",
+        # 守卫的必备字段集里漏掉 ``fake_pipeline``：自检用例当场红（断言形态
+        # 已变），缺字段的桩也不再被报——#379 的断裂形态就此复活。
+        "tests/test_jobrunner_stub_shape_guard.py",
+        '    assert "fake_pipeline" in required["_director_resume_context"], (\n',
+        '    assert "fake_pipeline_X" in required["_director_resume_context"], (\n',
+        ("tests/test_jobrunner_stub_shape_guard.py::"
+         "test_stub_guard_reports_a_missing_field",),
+        "桩形状守卫漏查 fake_pipeline＝桩缺字段要等 full 才炸（spec #379 实测）",
+    ),
+    Mutation(
+        "layer_literal_guard_ignores_second_definition",
+        # 守卫只认一处定义：第二处同值字面量不再报，``FIRSTFRAME_REVISION_LAYER
+        # = \"frame\"`` 的双写形态（#379 复审 Standards 抓到）就此复活。
+        "tests/test_single_source_literal_guard.py",
+        "        if len(owners) > 1:\n",
+        "        if len(owners) > 999:\n",
+        ("tests/test_single_source_literal_guard.py::"
+         "test_layer_guard_reports_a_second_definition",),
+        "字面量双写放行＝两个入口对同一档名各认一份，改一份漏一份结论分叉（#379）",
+    ),
 )
 
 
