@@ -85,6 +85,11 @@ FAST_TESTS=(
   tests/test_start_web_freshness.py
   tests/test_adr_guard.py
   tests/test_doc_pointer_shape.py
+  # 配置构造期的报错时点（retro 2026-12-10，spec #388）：#390 把导演台/数值校验
+  # 提前到 ``Config()`` 构造期，两条既有用例仍断言「构造后调用才炸」——实现期 fast
+  # 全绿，收尾 full 第 7 分钟才红，白跑一轮 11 分钟全量。两条合计 0.17s，当场红。
+  tests/test_errors.py::test_config_layer_raises_config_error
+  tests/test_director_companion.py::test_bad_frame_tolerance_is_refused
   # 模块地图：新端点漏登记 `docs/agents/workbench.md` 不报错，只是下一个人要多绕
   # 一圈找它（retro 2026-11-27；#363 复审时 `routes/canvas.py` 就是这样漏的）。
   tests/test_module_map_guard.py
