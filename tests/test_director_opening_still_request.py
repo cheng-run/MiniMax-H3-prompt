@@ -222,8 +222,12 @@ def test_injection_matrix_covers_four_modes_by_five_segment_types(mode, seg_type
     from minimax_h3_prompt.director.opening_still import OPENING_STILL_BLOCK_HEAD
 
     plan, segment = _single(seg_type, mode)
+    # #382：hard_cut 的起点画面事实必填（缺了组装口点名报错，不静默回退开场描述）。
+    # 这里给一份**不同**的逐段描述，矩阵仍只验「开场首帧块不进硬切段」这件事。
+    extra = ({"segment_start_descriptions": {segment.index: "硬切段自己的起点画面描述"}}
+             if seg_type == "hard_cut" else {})
     request = _request(plan, segment, start_frame=True,
-                       start_frame_description=_DESCRIPTION)
+                       start_frame_description=_DESCRIPTION, **extra)
 
     if (mode, seg_type) in _EXPECTED_INJECTED:
         assert OPENING_STILL_BLOCK_HEAD in request

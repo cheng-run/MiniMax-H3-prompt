@@ -2569,6 +2569,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "（Segment #N has no source image）——#383 修的正是这个单段遗留形态",
     ),
     Mutation(
+        "director_hard_cut_missing_start_still_silently_skipped",
+        "src/minimax_h3_prompt/director/prompts.py",
+        "    if not raw.strip():\n"
+        "        raise ValueError(\n",
+        "    if False and not raw.strip():\n"
+        "        raise ValueError(\n",
+        ("tests/test_director_segment_start_stills.py::"
+         "test_missing_hard_cut_description_names_the_segment",),
+        "硬切段缺本段起点描述时静默跳过块＝模型凭空猜 0.00 秒画面；"
+        "回退开场描述则每段都与自己的首帧图矛盾（#382 / ADR 0043 决定 5）",
+    ),
+    Mutation(
         "director_api_start_frame_fact_not_passed",
         "src/minimax_h3_prompt/api/jobs.py",
         "                start_frame=facts.start_frame,\n"

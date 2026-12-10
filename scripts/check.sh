@@ -126,6 +126,10 @@ FAST_TESTS=(
   # #348 的 5xx 日志守卫（约 0.9s）：原先只在全量跑，改坏 _log_server_fault 时
   # 提交仍然绿，要等 14 分钟才响——正是「新守卫没挂快档」的老毛病。
   tests/test_api_problems.py
+  # #382 逐段起点画面接线（约 1.2s）：默认请求字节基线、hard_cut 缺描述点名报错、
+  # 四个写段/改词出口的透传——都是「读请求文本做断言」的秒级守卫；漏挂则新形参
+  # 默认值或接线改坏时 fast 绿着过、全量才炸（同上面几条的教训）。
+  tests/test_director_segment_start_stills.py
   # 新增测试文件必须当场表态归属快档（#370）：上面那几条漏挂都是事后逐个补的，
   # 没有任何机制阻止下一条重犯。这条读 git 变更集＋check.sh 文本，秒级零白跑。
   tests/test_fast_tier_coverage.py

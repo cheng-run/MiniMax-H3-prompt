@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -46,7 +46,9 @@ from ..writing_disciplines import (
 from .film_end import render_film_end_block
 # 开场首帧图的画面事实（#322）：渲染器与规划期共用同一份措辞（#321 落地），
 # 写段侧不另拼一套「以画面为准」的说法。
-from .opening_still import render_opening_still_block
+# 硬切段的段首帧图（#382 / ADR 0043 决定 5）只换标题、正文同源——两段描述各拼一套
+# 措辞就会在下次改「冲突时以画面为准」时漏掉一边。
+from .opening_still import render_opening_still_block, render_segment_still_block
 from ..segment_refs import (
     SegmentAssetOverflowError,
     compute_segment_scope,
@@ -667,14 +669,25 @@ def _fl2v_start_block(plan: DirectorPlan, segment: DirectorSegment) -> str:
     if segment.type == "opening":
         opening = "\n【本段起点】全片开场：本段第一帧就是全片第一帧，没有上一段可承接。"
         if plan.mode == "i2v":
-            # i2v 单段（ADR 0026）：全片只有这一段，第一帧是用户真给的那张图，不是
-            # 自由构图。不写这句，模型会按 I2VA 四段推进自行编一个起始画面。
-            opening += "本段第一帧就是**用户提供的首帧图**，全片只有这一段。"
+            # i2v 的每一段都自带首帧图（ADR 0043）：段 1 是用户交的开场首帧图。
+            # 「全片只有这一段」只在 N=1 成立——#380 放开多段后，段 1 的请求里再写
+            #「全片只有这一段」与表头「Segment 1/N」直接冲突（#382 用例钉住）。
+            opening += "本段第一帧就是**用户提供的首帧图**"
+            opening += ("，全片只有这一段。" if len(plan.segments) == 1
+                        else "。")
         return opening + "\n"
     previous = next(
         (item for item in plan.segments if item.index == segment.index - 1), None)
     if previous is None:
         return ""
+    if segment.type == "hard_cut":
+        # ADR 0043 决定 4／#382：硬切段只给本段首帧图、关引导——起点不在上一段终点。
+        # 不写这一支会落到下面的引导段措辞（「上一段落定画面……本段没有首帧图」），
+        # 与同一份请求里的【本段起点画面】块互相打架（模型只能二选一，必写歪一边）。
+        return (
+            "\n【本段起点】硬切：本段第一帧来自**本段首帧图**，是**硬切**的新场景——"
+            "**不承接**上一段的画面、构图与人物位置；上一段落定画面"
+            f"（{previous.end_hook}）只作剧情先后参考，不要写成同一空间。\n")
     if segment.type == "camera_cut":
         if plan.mode in ("r2v", "t2v"):
             # 2026-11-17 coord 裁定：t2v 切镜段复用 r2v 的无图措辞——硬切新场景、
@@ -783,6 +796,10 @@ class _SegmentRequestContext:
     # 这里只负责把调用方给的事实带到块前面。
     start_frame: bool
     start_frame_description: str
+    # 逐段起点画面事实（#382）：段号 → 本段自己的读图结果。``None`` ＝ 调用方没接
+    # 这条线（旧路径，逐字节不变）；``hard_cut`` 段拿到 ``None`` 或空值一律点名报错，
+    # 见 ``_hard_cut_start_still_block``。开场段仍取 ``start_frame_description``。
+    segment_start_descriptions: Mapping[int, str] | None
     budget: SegmentBudget | None
     # 调用方渲染好的整块文本（标题、正文、优先序都在里面，见 ``_context_block``）。
     revision_context: str
@@ -863,8 +880,44 @@ def _request_start_block(ctx: _SegmentRequestContext) -> str:
     return _fl2v_start_block(ctx.plan, ctx.segment)
 
 
+def _hard_cut_start_still_block(ctx: _SegmentRequestContext) -> str:
+    """硬切段的起点画面事实（#382 / ADR 0043 决定 5）：只认本段自己那份描述。
+
+    为什么缺了就报错、不回退到 ``start_frame_description``：后者是**开场首帧图**的
+    读图结果，属于全片第一段；硬切段的起点不在上一段终点（ADR 0043 决定 4），拿开场
+    描述写出来的 0.00 秒与它自己那张段首帧图当场矛盾，而且每个硬切段都会错一次。
+    决定 5 要求「每段段词的 0.00 秒以自己那张真实首帧为准」，所以缺描述是配置错误，
+    不是可降级状态——点名段号，让调用方回去补读图结果。
+
+    ``segment_start_descriptions is None`` 同样算缺：hard_cut 只出现在 i2v 多段
+    （#380），这条类型没有任何全片级画面兜底；悄悄跳过块等于让模型凭空猜起点。
+    """
+    segment = ctx.segment
+    if not needs_first_frame_image(segment.type, ctx.plan.mode):
+        # 给图契约说本模式这类型没有首帧槽（当前 hard_cut 只属于 i2v，这里是防御）：
+        # 没有图槽就不该逼调用方造一份指向不存在图的描述。
+        return ""
+    raw = ""
+    if ctx.segment_start_descriptions is not None:
+        raw = str(ctx.segment_start_descriptions.get(segment.index) or "")
+    if not raw.strip():
+        raise ValueError(
+            f"第 {segment.index} 段（{segment.label}）缺少本段起点画面描述："
+            "写段入口需要「段号 → 起点画面描述」映射里的本段这一项。"
+            "硬切段的起点不在上一段终点，不能回退用开场首帧描述——"
+            "请先把本段首帧图的读图结果交给写段入口。")
+    return render_segment_still_block(raw)
+
+
 def _request_start_still_block(ctx: _SegmentRequestContext) -> str:
-    """「起点画面是什么」：紧贴「本段起点是哪」，文字事实与画面事实相邻（spec §5）。"""
+    """「起点画面是什么」：紧贴「本段起点是哪」，文字事实与画面事实相邻（spec §5）。
+
+    两份事实按段类型分源（#382）：开场段用全片唯一那张开场首帧图的读图结果
+    （``start_frame_description``，#322 口径不变）；硬切段用映射里本段自己那份。
+    一份请求只出现本段那一份——映射里别的段即使有描述也不许混进来。
+    """
+    if ctx.segment.type == "hard_cut":
+        return _hard_cut_start_still_block(ctx)
     return _opening_still_block(ctx.plan, ctx.segment,
                                 start_frame=ctx.start_frame,
                                 description=ctx.start_frame_description)
@@ -1040,6 +1093,7 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           film_end_description: str = "",
                           start_frame: bool = False,
                           start_frame_description: str = "",
+                          segment_start_descriptions: Mapping[int, str] | None = None,
                           budget: SegmentBudget | None = None,
                           revision_context: str = "",
                           visual_decision: str = "") -> str:
@@ -1056,6 +1110,11 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
     ``start_frame`` / ``start_frame_description`` 是开场首帧图的事实（#322）：
     盘上真有这张图，以及它被读懂成什么。注入判据只在 provider 里判一次——段类型是
     开场段、给图契约说这模式有首帧槽、描述非空（spec #317 §5）。
+
+    ``segment_start_descriptions`` 是 i2v 多段的**逐段**起点画面事实（#382）：
+    「段号 → 本段首帧图的读图结果」。``hard_cut`` 段只认自己这一项，缺了（含没传
+    映射、缺键、值全空白）抛 ``ValueError`` 并点名段号；开场段仍取
+    ``start_frame_description``。传 ``None`` 保持旧路径逐字节不变。
     """
     _require_write_mode(plan.mode)
     ctx = _SegmentRequestContext(
@@ -1067,6 +1126,7 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
         film_end_description=film_end_description,
         start_frame=start_frame,
         start_frame_description=start_frame_description,
+        segment_start_descriptions=segment_start_descriptions,
         budget=budget,
         revision_context=revision_context,
         visual_decision=visual_decision,
@@ -1206,6 +1266,7 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                            registry: Sequence[Sequence] = (),
                            film_end: bool = False,
                            film_end_description: str = "",
+                           segment_start_descriptions: Mapping[int, str] | None = None,
                            revision_context: str = "",
                            visual_decision: VisualDecisionSource = "") -> str | None:
     """写一段（直调看门狗 + 有界重写）。调用失败返回 None（调用方据此大声报错）。
@@ -1217,11 +1278,14 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
     ``revision_context`` / ``visual_decision`` 原样穿给 ``build_segment_request``：
     单段首写与批量首写必须从同一份上下文取值，否则同一张段表会有两套写作前提（#298）。
     ``visual_decision`` 可以是按段渲染的工厂（#299）：块首的窗口镜头号按段不同。
+    ``segment_start_descriptions`` 同样原样穿：逐段起点画面事实的判据只在组装口
+    判一次（#382），单段入口不另写一份「缺了怎么办」。
     """
     base_request = build_segment_request(
         plan, segment, shot_table=shot_table,
         sections=sections, film_end=film_end,
         film_end_description=film_end_description,
+        segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context,
         visual_decision=_resolve_visual_decision(visual_decision, segment))
     result = _write_validated(
@@ -1263,6 +1327,7 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           film_end_description: str = "",
                           start_frame: bool = False,
                           start_frame_description: str = "",
+                          segment_start_descriptions: Mapping[int, str] | None = None,
                           revision_context: str = "",
                           visual_decision: VisualDecisionSource = "") -> str:
     """一轮改词的请求（#113）：**同一份写段上下文** ＋ 当前段提示词 ＋ 只改正文的要求。
@@ -1272,6 +1337,8 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
     改出「首写合格、改词走样」的两套方言（「同一语义只许一处口径」）。两个上下文块
     也因此天然同源：两者都来自上游同一份上下文（画面决策块是按段求值的工厂时，
     各段仍由同一个渲染器产出），这里与首写走同一个组装（#298／#299）。
+    ``segment_start_descriptions`` 也走同一个组装（#382）：改词时若不传映射，硬切段
+    同样会按缺描述报错——首写与改词看到的是同一份起点画面事实。
 
     时间基那句是本请求最要紧的提示：``current_text`` 是盘上的段文件，里面的 ``At``
     时间戳已是**成片坐标**（组装器加过本段起点）；模型照抄它会被组装器再加一次、
@@ -1285,6 +1352,7 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
         film_end_description=film_end_description,
         start_frame=start_frame,
         start_frame_description=start_frame_description,
+        segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context,
         visual_decision=_resolve_visual_decision(visual_decision, segment))
     start_s = segment.start_frame / FPS
@@ -1313,6 +1381,7 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
                              film_end_description: str = "",
                              start_frame: bool = False,
                              start_frame_description: str = "",
+                             segment_start_descriptions: Mapping[int, str] | None = None,
                              revision_context: str = "",
                              visual_decision: VisualDecisionSource = "") -> RewriteOutcome:
     """按「看过成片、不满意」重写一段（#113）：与 ``write_director_segment`` 同形。
@@ -1340,6 +1409,7 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
         film_end_description=film_end_description,
         start_frame=start_frame,
         start_frame_description=start_frame_description,
+        segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context, visual_decision=visual_decision)
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
@@ -1468,6 +1538,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
                             film_end_description: str = "",
                             start_frame: bool = False,
                             start_frame_description: str = "",
+                            segment_start_descriptions: Mapping[int, str] | None = None,
                             revision_context: str = "",
                             visual_decision: VisualDecisionSource = "",
                             only_missing: bool = False) -> list[WrittenSegment]:
@@ -1503,6 +1574,11 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
     ``start_frame`` / ``start_frame_description`` 是开场首帧图的事实（#322）：盘上
     真有这张图、以及它被读懂成了什么。原样逐段透传——该不该注入由 provider 按给图
     契约判，调用方只负责把事实交进来。
+
+    ``segment_start_descriptions`` 是 i2v 多段的**逐段**起点画面事实（#382）：
+    段号 → 本段首帧图的读图结果，原样逐段透传给组装口。``hard_cut`` 段缺自己那一项
+    时组装口点名段号抛 ``ValueError``（不是跳过、也不是回退成开场描述）；本入口
+    不重复判据——两处各判一次，改一处漏一处时请求会悄悄少块。
     """
     _require_write_mode(plan.mode)
     global_sections = _sections_mapping(sections)
@@ -1540,6 +1616,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
             # 这里不重复判据（两处各判一次，改一处漏一处时请求会悄悄多一块）。
             start_frame=start_frame,
             start_frame_description=start_frame_description,
+            segment_start_descriptions=segment_start_descriptions,
             budget=segment_budget,
             revision_context=revision_context,
             visual_decision=_resolve_visual_decision(visual_decision, segment))

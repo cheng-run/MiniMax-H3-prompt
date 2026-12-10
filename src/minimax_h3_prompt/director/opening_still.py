@@ -40,33 +40,58 @@ OPENING_STILL_FAILURE_LABEL = "开场首帧图读图失败"
 # 独占一行），改措辞时只改这一处。
 OPENING_STILL_BLOCK_HEAD = "【本段起点画面（用户提供的开场首帧图）】"
 
+# 硬切段（i2v 多段，ADR 0043 决定 5）的块标题：那张图是**本段自己的**段首帧图，
+# 不是全片开场那张。沿用开场块的标题会让模型把第 2..N 段误当成「全片第一帧」，
+# 所以标题必须分家；正文措辞仍共用下面同一个渲染器（两处各写一份必漂）。
+SEGMENT_STILL_BLOCK_HEAD = "【本段起点画面（本段首帧图）】"
 
-def render_opening_still_block(description: str, *,
-                               for_planning: bool = False) -> str:
-    """把开场首帧图的描述渲染成请求里的一块；规划与写段共用同一份措辞。
+
+def _render_start_still_block(description: str, *, block_head: str,
+                              target: str) -> str:
+    """起点画面块的**唯一**正文实现：开场首帧与硬切段首帧只差标题与用途半句。
 
     措辞承担三件事：这是本段第一帧的**唯一画面事实**、以它为准、与分镜表或剧情
-    概述冲突时以画面为准。``for_planning`` 只改「拿它来做什么」那半句（规划本段的
-    边界与落定画面 / 写本段正文）——与 ``render_film_end_block`` 同形，避免两个
-    消费者各自写一套起点口径。
-
-    纪律句取自 ``writing_disciplines.FRAME_CONSISTENCY_DISCIPLINE`` 这一处真源，
-    与首尾帧链逐字相同；本模块不复制文本（第三份硬拷贝正是 #319 清掉的东西）。
+    概述冲突时以画面为准。纪律句取自 ``writing_disciplines.
+    FRAME_CONSISTENCY_DISCIPLINE`` 这一处真源，与首尾帧链逐字相同；本模块不复制
+    文本（第三份硬拷贝正是 #319 清掉的东西）。
 
     空描述返回空串：调用方据此不产生块、也不产生空行。
     """
     if not description or not description.strip():
         return ""
-    target = ("规划本段的边界、summary 与 end_hook 时" if for_planning
-              else "写本段正文时")
     return (
-        f"\n{OPENING_STILL_BLOCK_HEAD}\n"
+        f"\n{block_head}\n"
         f"本段第一帧的唯一画面事实就是这张图：{target}以它为准；"
         "分镜表或剧情概述与它冲突时以画面为准（按图上的人物朝向、站位与物体状态写，"
         "不要照抄或推断图上没有的画面）。\n"
         f"画面描述：{description}\n"
         f"{FRAME_CONSISTENCY_DISCIPLINE}\n"
     )
+
+
+def render_opening_still_block(description: str, *,
+                               for_planning: bool = False) -> str:
+    """把开场首帧图的描述渲染成请求里的一块；规划与写段共用同一份措辞。
+
+    ``for_planning`` 只改「拿它来做什么」那半句（规划本段的边界与落定画面 /
+    写本段正文）——与 ``render_film_end_block`` 同形，避免两个消费者各自写一套
+    起点口径。开场段的口径与 #322 逐字节相同。
+    """
+    target = ("规划本段的边界、summary 与 end_hook 时" if for_planning
+              else "写本段正文时")
+    return _render_start_still_block(
+        description, block_head=OPENING_STILL_BLOCK_HEAD, target=target)
+
+
+def render_segment_still_block(description: str) -> str:
+    """硬切段（i2v 多段）的起点画面块（#382 / ADR 0043 决定 5）。
+
+    为什么单独一个出口而不是让调用方换标题：正文里「唯一画面事实、以画面为准、
+    冲突时按图上状态写」这三层语义与开场块完全相同，复制一份就会在下次改措辞时
+    漏掉一边。硬切段与开场段的差别只有**这张图是谁**——标题分家、正文同源。
+    """
+    return _render_start_still_block(
+        description, block_head=SEGMENT_STILL_BLOCK_HEAD, target="写本段正文时")
 
 
 def get_opening_still_description(session_dir: str | Path) -> str | None:
