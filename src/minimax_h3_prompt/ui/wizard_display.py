@@ -72,7 +72,14 @@ def render_director_segment_briefing(plan, segment, session_dir: Path,
             prompt_path.read_text(encoding="utf-8").strip(),
             "-" * 60,
         ]
-    if segment.type != FIRST_SEGMENT_TYPE and needs_first_frame_image(
+    if segment.type == "hard_cut":
+        # i2v 硬切段（ADR 0043 / #385）：段间零依赖，插件对 i2v 恒关段间引导
+        # （executor_core 的 i2v_new_anchor），所以「引用上段会多出 12 帧」的警告
+        # 在 i2v 下不成立——照抄 fl2v 的措辞会让用户去关一个本来就不生效的开关。
+        lines.append(
+            "本段是硬切段：挂**本段首帧图**（这一段自己的起点画面）；"
+            "i2v 下段间不引导，「引用上段」对它无效，也不会多出「保完整」尾。")
+    elif segment.type != FIRST_SEGMENT_TYPE and needs_first_frame_image(
             segment.type, plan.mode):
         # 判据与给图契约同源（#145），再排除全片开场：opening 的首帧由阶段 1 全片
         # 首帧承担，段号也没有上一段可关引导。fl2v 的 camera_cut 有首帧槽，r2v 的
@@ -116,6 +123,19 @@ def render_director_segment_briefing(plan, segment, session_dir: Path,
     lines.append("跑完把本段成片视频路径贴回来（我按这条视频数帧判定）。")
     lines.append("=" * 60)
     return "\n".join(lines)
+
+
+def render_rerun_notice(mode: str) -> str:
+    """陪跑首问「要重跑哪一段」前面的代价说明（#106／#384／#385）。
+
+    i2v 硬切段段间零依赖（ADR 0043）：只作废本段。这条文案若照抄 fl2v 的「及其后
+    所有段」，用户会以为尾巴也要重跑、不敢直接回导演台。
+    """
+    if mode == "i2v":
+        return ("\n[重跑] 若某段要重做，现在告诉我段号：只作废**该段**的通过记录"
+                "并删掉它的段缓存（i2v 硬切段互不依赖，其它段不动）。")
+    return ("\n[重跑] 若某段要重做，现在告诉我段号：我会作废该段及其后所有段的"
+            "通过记录，并删掉它们的段缓存（**前面的段不动**）。")
 
 
 def asset_assignment(state: dict, item: QueueItem) -> dict[str, str]:
@@ -280,11 +300,16 @@ def print_tailframe_document(text: str, *, index: int, path: Path,
 
 
 def print_firstframe_prompt(text: str, *, index: int, path: Path,
-                            note: str = "", model: str | None = None) -> None:
+                            note: str = "", model: str | None = None,
+                            tailframe: bool = True) -> None:
     """打印切镜段**段首帧**的可复制正文（用户要粘给生图模型）。
 
     与尾帧文档分开：首帧词是文生图的一段正文（没有三段式），粘过去就是一整段；
     加分隔线只是方便整段选中。
+
+    ``tailframe=False`` 是 i2v 多段（ADR 0043 / #385）的出站口：这一段没有尾帧，
+    收尾句不能再说「接着写的尾帧词会以这张图为参考」（i2v 下不存在那份词），
+    改为先说清「段词要等这张图读完后才写」——先图后词的次序是票面 AC。
 
     ``model`` 是这份词**写时**的档（#150 AC2，与 ``print_tailframe_document`` 同一口径）：
     用户据此知道该开哪个工作流。没传时读 sidecar（写词处落的**写时**档，旧词也给对档），
@@ -309,8 +334,13 @@ def print_firstframe_prompt(text: str, *, index: int, path: Path,
     print("-" * 60)
     print(text.strip())
     print("-" * 60)
-    print("用它先生成这一段的**首帧**，挂到导演台该段的「首帧」槽；"
-          "接着写的尾帧词会以这张图为参考。")
+    if tailframe:
+        print("用它先生成这一段的**首帧**，挂到导演台该段的「首帧」槽；"
+              "接着写的尾帧词会以这张图为参考。")
+    else:
+        print("用它生成这一段的首帧图，挂到导演台该段的「首帧」槽；"
+              "本段提示词要等你交回这张图、我读完图之后才写"
+              "（段词的 0.00 秒以这张图为准）。")
 
 
 def announce_frame_canvas_hints(

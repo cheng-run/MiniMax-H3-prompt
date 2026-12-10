@@ -211,26 +211,6 @@ def test_single_segment_min_matches_preflight():
     assert SEGMENT_MIN_S == PREFLIGHT_MIN_S
 
 
-def test_wizard_clamps_the_i2v_duration_before_stage_one(monkeypatch):
-    """选完 i2v 后超限时长必须当场收正：回车取上限，合法输入原样采纳。
-
-    收在阶段 1 之前（而不是规划/打包处）：阶段 1 的剧本、分镜、生图词全按这个时长
-    出，跑完再拒等于让用户白付一整轮。
-    """
-    from minimax_h3_prompt.director.frames import SINGLE_SEGMENT_MAX_S
-    from minimax_h3_prompt.ui import wizard
-
-    answers = iter(["9.5"])
-    monkeypatch.setattr(wizard, "_prompt", lambda text: next(answers))
-
-    assert wizard._clamp_single_segment_duration(20.0) == 9.5
-    # 再跑一次：回车＝采纳上限，且不会去读第二个答案
-    monkeypatch.setattr(wizard, "_prompt", lambda text: "")
-    assert wizard._clamp_single_segment_duration(20.0) == SINGLE_SEGMENT_MAX_S
-    # 限内输入不该被问第二次（位置语义的问答表挤进一问就会整体错位）
-    assert wizard._clamp_single_segment_duration(9.5) == 9.5
-
-
 @pytest.mark.skipif(
     not (PLUGIN_ROOT / "director" / "gen_timeline.py").is_file(),
     reason="本机没有插件真身：契约交叉校验跳过（不删断言）",

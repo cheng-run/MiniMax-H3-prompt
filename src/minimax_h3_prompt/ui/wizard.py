@@ -304,7 +304,7 @@ def _choose_generation_mode() -> str:
 # v2v／rv2v／mixed 已取消，不再留标签——菜单由常量枚举生成，少一条就拿不到旧入口。
 _DIRECTOR_MODE_LABELS = {
     "t2v": "文生视频",
-    "i2v": "图生视频（一张首帧 → 一段视频，单段）",
+    "i2v": "图生视频（多段硬切：按分镜切点拆段，每段一张首帧图，段间直接切）",
     "fl2v": "首尾帧生视频（分段续写，长片走这条）",
     "r2v": "参考主体生视频",
 }
@@ -322,54 +322,16 @@ def _choose_director_mode() -> str:
     print("请选择导演台生成模式：")
     for index, mode in enumerate(DIRECTOR_MODES, 1):
         print(f"  {index}. {mode} — {_DIRECTOR_MODE_LABELS[mode]}")
-    # 这一句必须在**选之前**给：i2v 的「单段」不是我方的保守取舍，是插件执行分支
-    # 决定的（ADR 0026：每段都要自带源图、有首帧就跳过段间引导）。用户按「图生视频
-    # 能续写长片」的直觉选它，会在答完时长、跑完阶段 1 之后才撞上时长闸。
-    print("  提示：i2v 是单段模式——一张首帧只生成**一段** 5–15 秒视频，段与段之间"
-          "没有衔接；")
-    print("        要更长的片子、要看运镜与切镜，请选 fl2v（首尾帧）。")
+    # ADR 0043 起 i2v 按分镜切点拆多段：菜单必须把「多段 + 硬切」说在前面（#385）。
+    # 段间没有引导是插件执行分支决定的（executor_core 的 i2v_new_anchor），要连续
+    # 运镜只能走 fl2v；这句不是劝阻，是给出路。
+    print("  提示：i2v 按分镜切点拆成多段，段与段之间是硬切（没有段间引导）；"
+          "要连续运镜或段间引导请选 fl2v。")
     while True:
         raw = _prompt(f"输入 1–{len(DIRECTOR_MODES)}（必选）：").strip()
         if raw.isdigit() and 1 <= int(raw) <= len(DIRECTOR_MODES):
             return DIRECTOR_MODES[int(raw) - 1]
         print(f"无效输入，请输入 1–{len(DIRECTOR_MODES)}。")
-
-
-def _clamp_single_segment_duration(duration: float) -> float:
-    """i2v 单段模式：整片＝那一段，把总时长收进单段上限（ADR 0026 修订版）。
-
-    为什么在选完模式、进阶段 1 之前就收正：插件里 i2v 的一段就是整片（每段必须自带
-    源图，且一有首帧就跳过段间引导，``gen_timeline.py:304-310`` /
-    ``executor_core.py:851-856``），超上限的时长不是「晚点报错」——它会让用户先跑完
-    整轮阶段 1（剧本、分镜、生图词全按错的时长），再在规划处被拒。
-    """
-    from ..director.frames import SINGLE_SEGMENT_MAX_S
-
-    if duration <= SINGLE_SEGMENT_MAX_S:
-        # 选中之后再把「你选的是什么」念一遍：上面的菜单说明会随翻屏消失，而这一行
-        # 带着**实际时长**，用户能当场判断是不是自己要的形态。
-        print(f"[i2v] 单段模式：整片就是这一段 {duration:g} 秒视频"
-              f"（上限 {SINGLE_SEGMENT_MAX_S:g} 秒）。i2v 不跨段衔接；"
-              "更长、要运镜或切镜请选 fl2v（首尾帧）。")
-        return duration
-
-    while duration > SINGLE_SEGMENT_MAX_S:
-        print(f"i2v 是单段模式：整片就是一段视频，最长 {SINGLE_SEGMENT_MAX_S:g} 秒"
-              f"（当前 {duration:g} 秒）。可以改成一个 ≤{SINGLE_SEGMENT_MAX_S:g} 秒的"
-              "时长继续用 i2v；要这么长的片子，请重跑并选 fl2v（首尾帧）。")
-        raw = _prompt(f"新的视频总时长（秒，回车={SINGLE_SEGMENT_MAX_S:g}）：").strip()
-        if not raw:
-            return SINGLE_SEGMENT_MAX_S
-        try:
-            value = float(raw)
-        except ValueError:
-            print("时长无效，请重新输入。")
-            continue
-        if value <= 0:
-            print("时长必须为正，请重新输入。")
-            continue
-        duration = value
-    return duration
 
 
 def _choose_canvases() -> dict[str, tuple[int, int]]:
@@ -717,6 +679,14 @@ def _run_director_flow(session: SessionState) -> int:
         # 先判这一条再问打包参数：跑不下去的会话不该先让用户答三道题。
         print("[错误] 导演台路线：会话里没有分镜表（阶段 1 产物缺失），无法做段规划。")
         return 1
+    # #385 AC2：一镜到底/单次连续镜头超过 15 秒的剧本在 i2v 里做不出来（每段 4–15
+    # 秒、只能在切点拆）。告警必须排在**付费的段规划之前**——等到 parse 再拒，用户
+    # 已经白付一次调用。建议改走 fl2v，用户坚持则继续（启发式，不硬拒）。
+    from .wizard_director import confirm_i2v_planning
+
+    if not confirm_i2v_planning(
+            brief.director_mode, shot_table, brief.duration, ask=_prompt):
+        return 0
     # #158：画幅预检排在**收图与问打包参数之前**——比例对不上时先让用户决定要不要
     # 继续，别让他先准备首帧、再答三问，最后才被告知锚点会被裁。
     # 模式闸与期望画布都从 `aspect_flow` 派生（#157 复审），不在这里重抄一份清单。
@@ -841,6 +811,17 @@ def _run_director_flow(session: SessionState) -> int:
                           mode=brief.director_mode, film_end=film_end)
     _announce_film_end_still(session.directory, plan)
 
+    # #385 AC3/AC4：i2v 段 2..N 批量出首帧词、逐段可提意见重出、按段交图并**当场
+    # 读图**。描述收齐后才进写段——先图后词，段词的 0.00 秒锚在本段自己的首帧上。
+    from .wizard_director import prepare_segment_stills_for_plan
+
+    segment_start_descriptions, stills_ok = prepare_segment_stills_for_plan(
+        plan, session.directory, mode=brief.director_mode, llm=llm,
+        shot_table=shot_table, brief=brief, state=state, ask=_prompt)
+    if not stills_ok:
+        return 0
+    _drain_stdin()
+
     try:
         with step_scope("正在逐段写导演台提示词"):
             written = write_director_segments(
@@ -860,6 +841,9 @@ def _run_director_flow(session: SessionState) -> int:
                 # 请求组装里按段类型与给图契约再守一道）。
                 start_frame=facts.start_frame,
                 start_frame_description=facts.start_frame_description,
+                # #382／#385：i2v 硬切段只认**自己**那张首帧图的读图结果；开场段仍用
+                # 上面那份。其它模式为 None，写段请求逐字节不变。
+                segment_start_descriptions=segment_start_descriptions,
                 # #298／#299／#300：两个上下文块从同一处渲染（write_context_blocks）。
                 **write_context_blocks(state, shot_table),
             )
@@ -963,19 +947,24 @@ def _ask_segment_number(question: str, *, total: int) -> tuple[str, int | None]:
 
 
 def _apply_director_cascade(*, directory: Path, cache_directory: Path,
-                            from_segment: int, total: int) -> dict[int, dict] | None:
+                            from_segment: int, total: int,
+                            follow_downstream: bool = True) -> dict[int, dict] | None:
     """执行一次级联、念出结果，返回**刷新后**的通过表；失败返回 ``None``（调用方停住）。
 
     为什么连通过表一起返回：级联作废的就是这张表（第 N 段起全部失效）。让调用方自己
     从返回值里删键等于在第二处重复账本判据（「同一契约不许两处口径」）；重读账本才
     只有一个真源。
+
+    ``follow_downstream`` 原样交给 ``cascade.cascade_rerun``（#384）：i2v 硬切段段间
+    零依赖（ADR 0043 决定 3），只作废/删本段；fl2v 的连续段仍逐字保持旧级联。
     """
     from ..director import cascade, ledger
 
     try:
         result = cascade.cascade_rerun(
             directory, from_segment=from_segment, total_segments=total,
-            cache_directory=cache_directory)
+            cache_directory=cache_directory,
+            follow_downstream=follow_downstream)
         print(cascade.render_cascade_notice(result))
         return ledger.read_director_progress(directory, total_segments=total)
     except (OSError, ValueError) as exc:
@@ -1076,13 +1065,22 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     sections = split_ref_sections(before) if plan.mode == "r2v" else None
     # #160／#323：改词也是写段请求，必须带同一份起点/终点画面事实，否则按 e 改一次
     # 就把「以图为准」的约束改丢。盘面判断与描述同一处取回（续跑命中缓存不重读）。
-    from .wizard_director import prepare_director_still_facts, write_context_blocks
+    from .wizard_director import (
+        prepare_director_still_facts, segment_start_descriptions_for,
+        write_context_blocks,
+    )
 
     facts = prepare_director_still_facts(session.directory, plan.mode)
     if not facts.ok:
         print("  本轮改词没有执行，本段提示词保持原样；可重选出路（贴视频 / 再按 e / q）。")
         return "retry"
     film_end = facts.film_end
+    # #385：改词也是写段请求，i2v 硬切段的起点描述必须与首写同源（从盘上 sidecar
+    # 取回，图没换就命中缓存不重读）。不传会在组装口被点名拒绝——首写能写、改词
+    # 不能改，两条路径就在同一个请求契约上分家了。其它模式为 None，逐字节不变。
+    segment_start_descriptions = (
+        segment_start_descriptions_for(session.directory, plan)
+        if plan.mode == "i2v" else None)
     try:
         with step_scope(f"正在改写第 {segment.index}/{len(plan.segments)} 段提示词"):
             outcome = rewrite_director_segment(
@@ -1095,10 +1093,11 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
                 # #323：起点画面事实与规划期、首写是同一份（同一个缓存口取回）。
                 start_frame=facts.start_frame,
                 start_frame_description=facts.start_frame_description,
+                segment_start_descriptions=segment_start_descriptions,
                 # #298／#299／#300：改词与首写共用同一份上下文来源（write_context_blocks）。
                 **write_context_blocks(state, str(state.get("shot_table", ""))),
             )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         # 上下文不完整（如 r2v 缺 subject_defs）：大声报，原词不动、不落账。
         print(f"[错误] 改词上下文不完整：{exc}")
         print("  本段提示词保持原样，可重选出路（贴视频 / 再按 e / q 停下）。")
@@ -1245,8 +1244,9 @@ def _run_director_segment_handoff(plan, session: SessionState, *, config: Config
     # 问题前面先念清代价：用户才知道自己在决定删哪些产物。
     start_at = 1
     if passed or missing_video:
-        print("\n[重跑] 若某段要重做，现在告诉我段号：我会作废该段及其后所有段的"
-              "通过记录，并删掉它们的段缓存（**前面的段不动**）。")
+        from .wizard_display import render_rerun_notice
+
+        print(render_rerun_notice(plan.mode))
         action, target = _ask_segment_number(
             "有要重跑的段吗？（段号，回车=不用，q=停下）：", total=total)
         if action == "quit":
@@ -1255,7 +1255,9 @@ def _run_director_segment_handoff(plan, session: SessionState, *, config: Config
         if action == "ok" and target is not None:
             refreshed = _apply_director_cascade(
                 directory=directory, cache_directory=cache_directory,
-                from_segment=target, total=total)
+                from_segment=target, total=total,
+                # i2v 硬切段段间零依赖：重跑本段不连坐下游（#384／ADR 0043）。
+                follow_downstream=(plan.mode != "i2v"))
             if refreshed is None:
                 return 1
             passed, start_at = refreshed, target
@@ -1275,7 +1277,9 @@ def _run_director_segment_handoff(plan, session: SessionState, *, config: Config
             # 判据问给图契约（#145）：fl2v 的 camera_cut 有首帧槽，r2v 的同一类型
             # 没有——照类型名判会给 r2v 产出一份挂不上的词。opening 的首帧由阶段 1
             # 的全片首帧承担（已出过词并收过图），这里再产一份就是重复收费。
-            if (segment.type != FIRST_SEGMENT_TYPE
+            # #385：i2v 段 2..N 已在写段前批量出词、收图并读图（先图后词），这里不做。
+            if (plan.mode != "i2v"
+                    and segment.type != FIRST_SEGMENT_TYPE
                     and needs_first_frame_image(segment.type, plan.mode)):
                 if llm is None:
                     llm = _build_director_llm("写段首帧提示词")
@@ -1411,7 +1415,8 @@ def _run_director_segment_handoff(plan, session: SessionState, *, config: Config
             break
         refreshed = _apply_director_cascade(
             directory=directory, cache_directory=cache_directory,
-            from_segment=target, total=total)
+            from_segment=target, total=total,
+            follow_downstream=(plan.mode != "i2v"))
         if refreshed is None:
             return 1
         passed, start_at = refreshed, target
@@ -1661,11 +1666,8 @@ def _phase1_new(config: Config) -> SessionState | None:
     # 帧链判据把这条会话读成首尾帧（ADR 0024）。
     is_director_route = route == "DIRECTOR"
     director_mode = _choose_director_mode() if is_director_route else ""
-    if director_mode == "i2v":
-        # i2v 是单段模式（ADR 0026 修订版）：整片＝那一段，时长上限 15 秒。在进阶段 1
-        # **之前**收正——阶段 1 的剧本/分镜/生图词都按这个时长出，跑完再拒等于让用户
-        # 白付一整轮（且插件里这压根跑不了）。
-        duration = _clamp_single_segment_duration(duration)
+    # ADR 0043 起 i2v 走多段，整片时长不再收进单段上限；每段 4–15 秒由段规划器
+    # 按分镜切点落位（#385 撤除了这里原先的 ``_clamp_single_segment_duration``）。
     # 画布选择器（issue #42）：选定值进 brief，请求【画布】块与产物画布行同取。
     # 导演台路线改问**成片画幅**（#161／ADR 0028）：关键帧画布由它派生，导演包与
     # 节点交代同取这一份答案——这条路线不允许再有第二道画布问答。

@@ -409,6 +409,231 @@ def prompt_existing_file(
         return path
 
 
+def confirm_long_continuous_shot(
+        shot_table: str, total_s: float, *, ask: Callable[[str], str]) -> bool:
+    """i2v 规划前的可做性告警（ADR 0043 / #385 AC2）：``True``＝继续。
+
+    为什么排在付费的段规划**之前**：一镜到底或单次连续镜头超过 15 秒的剧本，按
+    i2v 的 4–15 秒窗口根本产不出合法段表（``parse_director_plan`` 会拒），等到规划
+    再报错就是让用户先白付一次调用，而且那时他已经在等结果了。判定本身是启发式
+    （``planning.long_continuous_shot_warning``），所以只告警 + 确认，不硬拒——用户
+    可以坚持用 i2v（例如愿意把长镜头拆成几段硬切），也可以改走 fl2v。
+
+    只接受**空回车**放行（与 ``confirm_aspect`` 同一条交互口径）：任何非 q 输入都
+    继续会把「n／乱码」当成同意；用户按下回车那一刻才表示他读过告警。
+    """
+    from ..director.planning import long_continuous_shot_warning
+
+    message = long_continuous_shot_warning(shot_table, total_s)
+    if message is None:
+        return True
+    print(f"\n[告警] {message}")
+    while True:
+        answer = ask("仍要用 i2v 多段继续吗？（回车=继续；q=停下、改走 fl2v）：")
+        if not answer.strip():
+            return True
+        if answer.strip().lower() in ("q", "quit"):
+            return False
+        print("回车＝继续；q＝停下（其它输入不生效）。")
+
+
+def segment_start_descriptions_for(session_dir: str | Path,
+                                   plan) -> dict[int, str]:
+    """从盘上取**每一段硬切段**的起点画面描述（#382／#385）。
+
+    为什么改词（``e``）也要这份映射：``build_segment_request`` 对 ``hard_cut`` 段
+    只认本段自己的描述，缺了当场抛 ``ValueError``。改词若不像首写那样传进来，
+    用户按一次 e 就会得到「改词上下文不完整」——首写能写、改词不能改，两条路径
+    的口径在同一个请求组装口分家（本仓「同一契约两处口径」的教训）。
+
+    只收 ``hard_cut``：开场段用 ``start_frame_description``（阶段 1 那张图），
+    ``None``/空值直接略过，让组装口按段号点名报错，而不是在这里造一份空描述。
+    """
+    from ..director.firstframe import get_segment_first_frame_description
+    from ..director.frames import needs_first_frame_image
+
+    descriptions: dict[int, str] = {}
+    for segment in plan.segments:
+        if segment.type != "hard_cut" or not needs_first_frame_image(
+                segment.type, plan.mode):
+            continue
+        description = get_segment_first_frame_description(
+            session_dir, segment.index)
+        if description:
+            descriptions[segment.index] = description
+    return descriptions
+
+
+def _render_firstframe_revisions(session_dir: str | Path, index: int) -> None:
+    """把本段仍生效的意见清单摆出来（编号就是撤销时念的号）。"""
+    from ..director.firstframe import firstframe_revisions_for
+
+    active = firstframe_revisions_for(session_dir, index)
+    if not active:
+        return
+    print(f"  第 {index} 段当前意见：")
+    for position, entry in enumerate(active, 1):
+        print(f"    {position}. {entry.get('text', '')}")
+
+
+def prepare_i2v_segment_stills(
+        plan, session_dir: str | Path, *, llm, shot_table: str, brief,
+        state, ask: Callable[[str], str],
+) -> dict[int, str] | None:
+    """段 2..N 的批量首帧词、逐段修订与**先图后词**（#385 AC3/AC4）。
+
+    次序是票面契约，三步不能换：
+
+    1. 批量产词（``write_firstframe_prompts``）：盘上已有就跳过，段 1 不出词
+       （它沿用阶段 1 的开场首帧图）；
+    2. 逐段把词摆给用户：回车认可、输入意见按**本段**重出、``-N`` 撤销某条；
+       ADR 0043 要求修订按段隔离，所以每段只读自己的意见清单；
+    3. 逐段收图 → 复制到 ``assets/NN/start.*`` → **当场读图并打印**。描述收齐后
+       才返回，调用方随后按 1..N 写段词——这就是「每段词在该段图读完后才写」的
+       落点（先图后词，0.00 秒锚在本段首帧）。
+
+    返回 ``{段号: 起点画面描述}``；用户 ``q`` 或任一步失败返回 ``None``（调用方
+    停在写段之前，重跑向导回到这里，不重付已产出的词）。某段批量产词失败也停下：
+    缺一张图就写不了那一段，带着空描述往下走只会在组装口被点名拒绝。
+    """
+    from ..director.firstframe import (
+        add_firstframe_revision, firstframe_path, get_segment_first_frame_description,
+        record_first_frame_image, redo_firstframe_prompt,
+        revoke_firstframe_revision, write_firstframe_prompts,
+    )
+    from ..director.frames import needs_first_frame_image
+    from ..director.pack import START_STEM
+    from .wizard_display import print_firstframe_prompt
+
+    session_dir = Path(session_dir)
+    targets = [segment for segment in plan.segments
+               if segment.index > 1
+               and needs_first_frame_image(segment.type, plan.mode)]
+    if not targets:
+        return {}
+    results = write_firstframe_prompts(
+        plan, llm=llm, shot_table=shot_table, brief=brief,
+        session_dir=session_dir, state=state)
+    failed = [item for item in results if item.status == "failed"]
+    if failed:
+        for item in failed:
+            print(f"[错误] {item.error or f'第 {item.position} 段段首帧词没有产出'}")
+        print("  已停下：没有写段。重跑向导会回到这一步（已写出的词不会重付）。")
+        return None
+    written = "、".join(f"第 {item.position} 段" for item in results)
+    print(f"\n[段首帧] 已备好{written}的段首帧词"
+          "（盘上已有的沿用，不重付）。")
+
+    descriptions: dict[int, str] = {}
+    for segment in targets:
+        path = firstframe_path(session_dir, segment.index)
+        if not path.is_file():
+            print(f"[错误] 第 {segment.index} 段段首帧词不在盘上：{path}")
+            return None
+        # 逐段修订循环：每次重出/撤销后重新摆清单与正文，用户看的就是当前这一版。
+        while True:
+            _render_firstframe_revisions(session_dir, segment.index)
+            print_firstframe_prompt(
+                path.read_text(encoding="utf-8").strip(),
+                index=segment.index, path=path, tailframe=False)
+            answer = ask(
+                f"第 {segment.index} 段首帧词：回车=认可；输入意见=提意见并重出；"
+                "-N=撤销第 N 条意见；q=停下：").strip()
+            if not answer:
+                break
+            if answer.lower() in ("q", "quit"):
+                print(f"\n⚠ 停在写段之前：第 {segment.index} 段的段首帧词还没有认可，"
+                      "这一段不产段词，也不落账。重跑向导会回到这里。")
+                return None
+            if answer.startswith("-"):
+                try:
+                    revoked = revoke_firstframe_revision(
+                        session_dir, segment.index, answer[1:])
+                except ValueError as exc:
+                    print(f"[提示] {exc}")
+                    continue
+                print(f"[已撤销] 第 {answer[1:]} 条：{revoked.get('text', '')}")
+                continue
+            try:
+                add_firstframe_revision(session_dir, segment.index, answer)
+            except ValueError as exc:
+                print(f"[提示] {exc}")
+                continue
+            print(f"\n[修订] 第 {segment.index} 段新增一条意见，正在按本段意见重出首帧词…")
+            try:
+                redone = redo_firstframe_prompt(
+                    segment, llm=llm, shot_table=shot_table, brief=brief,
+                    session_dir=session_dir, state=state)
+            except Exception as exc:  # noqa: BLE001 - 病因原样交回，不伪装成别的失败
+                print(f"[错误] 第 {segment.index} 段段首帧词重出失败：{exc}")
+                return None
+            if redone is None:
+                print(f"[错误] 第 {segment.index} 段段首帧词重出没有产出正文。")
+                return None
+        # 先图后词：收图、落盘、当场读图。读不出就停，绝不带着猜的起点去写段。
+        source = prompt_existing_file(
+            f"第 {segment.index} 段段首帧图路径（用它生成好的那张；q=停下）：",
+            what="段首帧图", ask=ask)
+        if source is None:
+            print(f"\n⚠ 停在写段之前：没有收到第 {segment.index} 段的段首帧图。"
+                  "重跑向导会回到这里。")
+            return None
+        target = store_director_still(
+            source, session_dir, START_STEM, segment=segment.index)
+        print(f"[已就位] 第 {segment.index} 段首帧：{target}")
+        record_first_frame_image(session_dir, segment.index, target)
+        try:
+            description = get_segment_first_frame_description(
+                session_dir, segment.index)
+        except (RuntimeError, OSError) as exc:
+            print(f"[错误] 第 {segment.index} 段段首帧图读图失败：{exc}")
+            print("  已停下：没有写段。修好视觉模型后重跑向导会回到这一段。")
+            return None
+        if not description:
+            print(f"[错误] 第 {segment.index} 段段首帧图读不出画面描述：{target}")
+            return None
+        print(f"[已读图] 第 {segment.index} 段段首帧画面：{description}")
+        descriptions[segment.index] = description
+    return descriptions
+
+
+def confirm_i2v_planning(mode: str, shot_table: str, total_s: float, *,
+                         ask: Callable[[str], str]) -> bool:
+    """i2v 规划前的可做性闸（#385 AC2）：非 i2v 直接放行，返回 ``False`` 表示停下。
+
+    薄包装只为 ``wizard.py`` 的体量闸：条件、告警与停语文案都住这里，编排文件只留
+    一行调用。停语由本函数打印——调用方不需要知道告警内容是什么。
+    """
+    if mode != "i2v":
+        return True
+    if confirm_long_continuous_shot(shot_table, total_s, ask=ask):
+        return True
+    print("停在段规划之前：这条剧本按 i2v 多段做不了连续运镜，"
+          "建议改走 fl2v（首尾帧）。")
+    return False
+
+
+def prepare_segment_stills_for_plan(
+        plan, session_dir: str | Path, *, mode: str, llm, shot_table: str,
+        brief, state, ask: Callable[[str], str],
+) -> tuple[dict[int, str] | None, bool]:
+    """段 2..N 的先图后词闸：返回 ``(描述映射, 是否可以继续写段)``（#385）。
+
+    第二个值把「不是 i2v（无需这套流程）」与「i2v 但用户停下/失败了」分开：两者
+    的映射都是 ``None``，只看映射会把非 i2v 的模式误当成失败停住。停语在这里说，
+    ``wizard.py`` 只负责返回退出口。
+    """
+    if mode != "i2v":
+        return None, True
+    descriptions = prepare_i2v_segment_stills(
+        plan, session_dir, llm=llm, shot_table=shot_table, brief=brief,
+        state=state, ask=ask)
+    if descriptions is None:
+        print("停在写段之前：段 2 起的首帧词或首帧图还没就绪，没有写段。")
+        return None, False
+    return descriptions, True
+
+
 def check_segment_aspect(
     *, mode: str, segment_index: int, segment_type: str, video: Path,
     directory: Path, canvases, brief, stage_state, ask: Callable[[str], str],

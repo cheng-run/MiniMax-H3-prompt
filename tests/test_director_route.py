@@ -373,29 +373,33 @@ def test_resume_director_session_skips_base_revision_loop(tmp_path, monkeypatch)
 
 
 
-def test_director_mode_menu_warns_i2v_is_single_segment(monkeypatch, capsys):
-    """选模式**之前**必须说明 i2v 是单段：用户会按「图生视频能续写长片」的直觉选它。
+def test_director_mode_menu_describes_i2v_as_multi_segment(monkeypatch, capsys):
+    """菜单把 i2v 说成多段（ADR 0043 / #385），不再有单段说明与 15 秒重问。
 
-    2026-10-30 现场：用户拿 20 秒的 PV 选了 i2v，一路跑到真实 ComfyUI 才撞墙。
-    这条提醒与 ``frames.SINGLE_SEGMENT_MAX_S`` 连着口径（15 秒 / fl2v 出口），
-    改常量时提示文案不能还写着旧数——所以断言里直接取常量比。
+    2026-10-30 的现场是「i2v 只能一段」，那条限制已随 ADR 0043 撤除；菜单若还写着
+    单段，用户会按旧直觉避开它（或反过来选了以后以为会被截断）。
     """
-    from minimax_h3_prompt.director.frames import SINGLE_SEGMENT_MAX_S
-
     _fake_inputs(monkeypatch, ["2"])            # 2 = i2v
     assert wizard._choose_director_mode() == "i2v"
     out = capsys.readouterr().out
-    assert "单段模式" in out
-    assert f"{SINGLE_SEGMENT_MAX_S:g} 秒" in out
+    assert "多段" in out, "菜单没说明 i2v 现在可以拆多段"
+    assert "单段" not in out, "菜单还留着已撤除的单段说明"
     assert "fl2v" in out, "不给出路等于只说「不行」"
 
 
-def test_choosing_i2v_echoes_the_constraint_with_the_actual_duration(monkeypatch, capsys):
-    """选中 i2v 之后把「整片＝这一段、N 秒」念一遍：菜单说明会随翻屏消失。"""
-    from minimax_h3_prompt.director.frames import SINGLE_SEGMENT_MAX_S
+def test_choosing_i2v_does_not_reask_a_duration_cap(
+        tmp_path, monkeypatch, capsys):
+    """选 i2v 后不再重问 15 秒上限：整片时长原样进 brief（ADR 0043 / #385）。"""
+    _silence(monkeypatch)
+    monkeypatch.setattr(wizard, "_choose_director_mode", lambda: "i2v")
+    monkeypatch.setattr(wizard, "_choose_film_canvases", lambda: {})
+    captured: dict = {}
+    _stub_stage1(monkeypatch, captured)
+    # 主题 / 时长 20 秒 / 风格空 / 方式 5=导演台（模式已打桩为 i2v）
+    asked = _fake_inputs(monkeypatch, [TOPIC, "20", "", "5"])
 
-    monkeypatch.setattr(wizard, "_prompt", lambda text: "")
-    assert wizard._clamp_single_segment_duration(12.0) == 12.0
-    out = capsys.readouterr().out
-    assert "[i2v]" in out and "12 秒" in out
-    assert f"{SINGLE_SEGMENT_MAX_S:g} 秒" in out and "fl2v" in out
+    assert wizard._phase1_new(_cfg(tmp_path)) is not None
+    assert captured["brief"].duration == 20.0, "i2v 的多段时长被旧的单段闸截断了"
+    assert not any("新的视频总时长" in text for text in asked), \
+        "还在重问单段时长上限"
+    assert "[i2v]" not in capsys.readouterr().out, "单段说明仍在打印"
