@@ -637,7 +637,7 @@ def test_director_resume_context_leaves_the_two_slots_empty_from_disk_facts(tmp_
     """#298：续跑重建的上下文两个槽位都显式填（本票为空串），不继承任何残留。"""
     from minimax_h3_prompt.api.jobs import JobRunner
 
-    runner = SimpleNamespace(_director_ref_context=lambda *args, **kwargs: ((), None))
+    runner = SimpleNamespace(fake_pipeline=False, _director_ref_context=lambda *args, **kwargs: ((), None))
     context = JobRunner._director_resume_context(
         runner, tmp_path, SimpleNamespace(stage_state={}), "t2v", "[Shot 1] ...")
 
@@ -678,7 +678,7 @@ def test_director_write_context_renders_visual_decision_from_this_sessions_state
         runner, "session", "job", threading.Event(), session, state,
         shot_table, "t2v", tmp_path)
     resume_context = JobRunner._director_resume_context(
-        SimpleNamespace(_director_ref_context=lambda *args, **kwargs: ((), None)),
+        SimpleNamespace(fake_pipeline=False, _director_ref_context=lambda *args, **kwargs: ((), None)),
         tmp_path, session, "t2v", shot_table)
 
     segment = plan.segments[0]
@@ -730,7 +730,7 @@ def test_director_write_context_renders_revision_context_from_this_sessions_stat
         runner, "session", "job", threading.Event(), session, state,
         shot_table, "t2v", tmp_path)
     resume_context = JobRunner._director_resume_context(
-        SimpleNamespace(_director_ref_context=lambda *args, **kwargs: ((), None)),
+        SimpleNamespace(fake_pipeline=False, _director_ref_context=lambda *args, **kwargs: ((), None)),
         tmp_path, session, "t2v", shot_table)
 
     expected = render_revision_context(state)
