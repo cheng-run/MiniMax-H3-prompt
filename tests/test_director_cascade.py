@@ -431,6 +431,128 @@ def test_cascade_rejects_a_bad_range_for_the_derived_artifacts(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# 不追随下游（i2v 硬切段，#384；ADR 0043 决定 3）
+# ---------------------------------------------------------------------------
+#
+# 为什么要有这个选项：i2v 多段每个执行段从**自己的**段首帧起跑、段间零依赖
+# （ADR 0043 决定 3），重跑第 k 段不改变第 k+1..N 段的输入。默认的级联口径把
+# 下游的通过行、缓存与尾帧派生件一并作废——用户只想修一段，却要为整条尾巴重付。
+# 默认（不传选项）必须是旧的级联口径：fl2v 的连续段确实依赖上一段末帧。
+
+def test_affected_segments_without_following_downstream_is_only_the_target():
+    """不追随下游时只波及本段；默认仍是从本段到末段（旧口径逐字不变）。"""
+    from minimax_h3_prompt.director import cascade
+
+    assert cascade.affected_segments(3, 5, follow_downstream=False) == (3,)
+    assert cascade.affected_segments(3, 5) == (3, 4, 5)
+
+
+def test_cascade_without_downstream_keeps_the_tailframe_derivatives(tmp_path):
+    """不删尾帧派生件：尾帧词与末帧导出图锚在**上一段**的末帧上，重跑本段不会让它们过期。
+
+    i2v 硬切段更是根本不产尾帧变换词（ADR 0043 决定 4），这里一并守的是「不删」。
+    """
+    from minimax_h3_prompt.director import cascade
+
+    assert cascade.cascade_derived_artifacts(
+        tmp_path, from_segment=3, total_segments=5,
+        follow_downstream=False) == ()
+
+
+def test_cascade_without_downstream_leaves_the_later_segments_passing(tmp_path):
+    """i2v 多段重跑第 3/5 段：第 4、5 段的通过行、缓存与派生件原样保留（AC 3）。"""
+    from minimax_h3_prompt.director import cascade, ledger
+
+    directory, cache_directory = _passed_five(tmp_path)
+    director_dir = directory / "director"
+    director_dir.mkdir(parents=True, exist_ok=True)
+    for segment in range(1, 6):
+        (director_dir / f"tailframe-{segment:02d}.md").write_text(
+            f"第 {segment} 段的旧尾帧词\n", encoding="utf-8")
+        (director_dir / f"frame-{segment:02d}-last.png").write_bytes(b"old-frame")
+
+    result = cascade.cascade_rerun(
+        directory, from_segment=3, total_segments=5,
+        cache_directory=cache_directory, follow_downstream=False)
+
+    assert result.invalidated == (3,)
+    assert sorted(ledger.passed_director_rows(directory)) == [1, 2, 4, 5]
+    assert [row["segment"] for row in ledger.read_director_rows(directory)
+            if row["event"] == "invalidate"] == [3]
+    # 只有第 3 段自己的缓存被删（13 个副产物），第 4、5 段一个不少。
+    assert len(result.deleted) == 13
+    assert not any(path.exists() for path in director_cache.segment_cache_files(
+        cache_directory, 3))
+    for segment in (4, 5):
+        assert all(path.is_file() for path in director_cache.segment_cache_files(
+            cache_directory, segment)), f"第 {segment} 段的缓存被误删"
+    # 派生件一张都不删（包括第 3 段自己的 tailframe-03.md 与 frame-02-last.png）。
+    assert result.derived_deleted == ()
+    assert all(path.is_file() for path in director_dir.iterdir())
+
+
+def test_cascade_default_still_invalidates_the_whole_downstream(tmp_path):
+    """默认（不传选项）与今天逐字一致：第 3..5 段作废、缓存与派生件照删（AC 2）。"""
+    from minimax_h3_prompt.director import cascade, ledger
+
+    directory, cache_directory = _passed_five(tmp_path)
+    director_dir = directory / "director"
+    director_dir.mkdir(parents=True, exist_ok=True)
+    stale = director_dir / "tailframe-05.md"
+    stale.write_text("旧词\n", encoding="utf-8")
+
+    result = cascade.cascade_rerun(
+        directory, from_segment=3, total_segments=5, cache_directory=cache_directory)
+
+    assert result.follow_downstream is True
+    assert result.invalidated == (3, 4, 5)
+    assert sorted(ledger.passed_director_rows(directory)) == [1, 2]
+    assert not stale.exists(), "默认模式必须照旧删掉下游派生件"
+    assert len(result.deleted) == 3 * 13
+
+
+@pytest.mark.parametrize("follow_downstream", [True, False],
+                         ids=["downstream", "segment-only"])
+def test_both_modes_share_the_boundary_check(tmp_path, follow_downstream):
+    """越界校验两路共用同一判据：两种模式对同一批坏段号都报错，且一个文件都不删。"""
+    from minimax_h3_prompt.director import cascade, ledger
+
+    directory, cache_directory = _passed_five(tmp_path)
+
+    for bad in (0, -1, 6, True, "3"):
+        with pytest.raises(ValueError, match="段号"):
+            cascade.cascade_rerun(
+                directory, from_segment=bad, total_segments=5,
+                cache_directory=cache_directory,
+                follow_downstream=follow_downstream)
+        with pytest.raises(ValueError, match="段号"):
+            cascade.cascade_derived_artifacts(
+                tmp_path, from_segment=bad, total_segments=5,
+                follow_downstream=follow_downstream)
+
+    assert sorted(ledger.passed_director_rows(directory)) == [1, 2, 3, 4, 5]
+    assert all(path.is_file() for segment in range(1, 6)
+               for path in director_cache.segment_cache_files(cache_directory, segment))
+
+
+def test_cascade_notice_without_downstream_names_only_the_rerun_segment(tmp_path):
+    """不追随下游的出站：只说「从第 3 段起重跑」，并点名第 4、5 段没动。"""
+    from minimax_h3_prompt.director import cascade
+
+    directory, cache_directory = _passed_five(tmp_path)
+    result = cascade.cascade_rerun(
+        directory, from_segment=3, total_segments=5,
+        cache_directory=cache_directory, follow_downstream=False)
+
+    notice = cascade.render_cascade_notice(result)
+
+    assert "从第 3 段起重跑" in notice
+    assert "第 3-5 段" not in notice
+    assert "第 4-5 段" in notice, "后面的段没动要说出来"
+    assert "第 1-2 段" in notice
+
+
+# ---------------------------------------------------------------------------
 # 向导接线（ui/wizard.py）：陪跑首尾各问一次「要重跑哪一段」（用户裁定 2026-10-29）
 # ---------------------------------------------------------------------------
 #

@@ -14,6 +14,12 @@
 
 - 不作废 N 的通过行：陪跑按账跳过它，用户输入的「重跑第 N 段」被静默吞掉；
 - 不删 N 的缓存：陪跑下一次回车时读到**旧**帧文件，照样判通过（更坏——假绿）。
+
+**「不追随下游」选项**（``follow_downstream=False``，#384）：i2v 多段的执行段从**自己的**
+段首帧起跑、段间零依赖（ADR 0043 决定 3），重跑第 k 段不改变第 k+1..N 段的输入——
+把下游一并作废只会让用户为整条尾巴重付。该模式下只作废/删本段，且**不删尾帧派生件**
+（它们锚在上一段的末帧上，重跑本段不会让它们过期；i2v 硬切段本来也不产尾帧词）。
+默认 ``True`` 保持旧口径，fl2v 的连续段级联逐字不变。
 """
 from __future__ import annotations
 
@@ -29,6 +35,9 @@ class CascadeResult:
 
     分两栏：「缓存」是插件的段缓存（在 ComfyUI output 下），「派生件」是项目侧由旧末帧
     写出的尾帧文档与末帧导出图（在会话目录下）。两处根不同，删失败时能直接看出是哪边。
+
+    ``follow_downstream`` 记这次走的是哪条口径（#384）——出站文案要靠它决定是念
+    「第 N..末段」还是只念本段；默认 ``True`` 与旧级联一致。
     """
 
     from_segment: int
@@ -36,6 +45,7 @@ class CascadeResult:
     invalidated: tuple[int, ...]
     deleted: tuple[Path, ...]
     derived_deleted: tuple[Path, ...] = ()
+    follow_downstream: bool = True
 
 
 def _validate_range(from_segment: int, total_segments: int) -> None:
@@ -50,17 +60,24 @@ def _validate_range(from_segment: int, total_segments: int) -> None:
             "（越界会删到段表之外的段，或让整条时间线看起来像没跑过）")
 
 
-def affected_segments(from_segment: int, total_segments: int) -> tuple[int, ...]:
-    """这次级联波及的段号：第 N..末段（纯函数）。
+def affected_segments(from_segment: int, total_segments: int, *,
+                      follow_downstream: bool = True) -> tuple[int, ...]:
+    """这次级联波及的段号：默认第 N..末段；``follow_downstream=False`` 时只有本段（纯函数）。
 
     作废与删除必须走**同一个区间**：两处各写一份 range，将来改一处就会长出
     「作废了但没删」这类半失效状态，而它看起来一切正常。
+
+    不追随下游只作废本段（#384）：i2v 多段的执行段段间零依赖（ADR 0043 决定 3），
+    上游/下游的通过行与缓存都是**下一次重跑的有效输入**，不该跟着作废。
     """
+    if not follow_downstream:
+        return (from_segment,)
     return tuple(range(from_segment, total_segments + 1))
 
 
 def cascade_derived_artifacts(directory: str | Path, *, from_segment: int,
-                              total_segments: int) -> tuple[Path, ...]:
+                              total_segments: int,
+                              follow_downstream: bool = True) -> tuple[Path, ...]:
     """这次级联要一起删的**项目侧派生件**（纯函数：只算路径，不碰磁盘）。
 
     两类，都是「由旧末帧派生出来的东西」：
@@ -74,10 +91,17 @@ def cascade_derived_artifacts(directory: str | Path, *, from_segment: int,
 
     文件名一律经 ``tailframe.tailframe_path`` / ``last_frame_png_path`` 取：编号口径
     只住一处，级联与写词的落点必须永远指同一个文件。
+
+    不追随下游时返回空（#384）：这些派生件锚在**上一段**的末帧上，上一段不动它们就
+    不过期；i2v 硬切段本身也不产尾帧变换词（ADR 0043 决定 4）。删了反而是让用户
+    为一份仍有效的词重付。
     """
     from .tailframe import last_frame_png_path, tailframe_path
 
+    # 越界判据两路共用同一处（#384 AC 4）：选项不改变什么算合法段号。
     _validate_range(from_segment, total_segments)
+    if not follow_downstream:
+        return ()
     documents = [tailframe_path(directory, segment)
                  for segment in affected_segments(from_segment, total_segments)]
     # 末帧图从「第 N-1 段」起（N=1 时没有第 0 段，从第 1 段起），到末段的前一段为止。
@@ -89,7 +113,8 @@ def cascade_derived_artifacts(directory: str | Path, *, from_segment: int,
 
 def cascade_rerun(directory: str | Path, *, from_segment: int, total_segments: int,
                   cache_directory: str | Path | None = None,
-                  reason: str | None = None) -> CascadeResult:
+                  reason: str | None = None,
+                  follow_downstream: bool = True) -> CascadeResult:
     """从第 ``from_segment`` 段起重跑：作废通过行 ＋ 删该段及其后的缓存与派生件。
 
     ``directory`` 是会话目录（账与派生件在那里），``cache_directory`` 是插件缓存目录
@@ -110,15 +135,20 @@ def cascade_rerun(directory: str | Path, *, from_segment: int, total_segments: i
     派生件（尾帧文档＋末帧导出图）与段缓存走**同一个区间**（第 N..末段；末帧图从第
     N-1 段起）：它们都是按旧末帧算出来的东西，缓存重跑而派生件留着，等于给下一段喂
     旧锚点。
+
+    ``follow_downstream=False``（#384，i2v 硬切段）只作废/删第 N 段自己的缓存与通过行，
+    不碰派生件：段间零依赖（ADR 0043 决定 3），下游仍是有效输入。
     """
     _validate_range(from_segment, total_segments)
-    affected = affected_segments(from_segment, total_segments)
+    affected = affected_segments(
+        from_segment, total_segments, follow_downstream=follow_downstream)
     cache_targets = (
         [path for segment in affected
          for path in cache.segment_cache_files(cache_directory, segment)]
         if cache_directory is not None else [])
     derived_targets = cascade_derived_artifacts(
-        directory, from_segment=from_segment, total_segments=total_segments)
+        directory, from_segment=from_segment, total_segments=total_segments,
+        follow_downstream=follow_downstream)
 
     # 两个根各校验一遍，都在**删第一个文件之前**完成（见 docstring 第二段）。
     if cache_directory is not None:
@@ -139,7 +169,8 @@ def cascade_rerun(directory: str | Path, *, from_segment: int, total_segments: i
 
     return CascadeResult(
         from_segment=from_segment, total_segments=total_segments,
-        invalidated=invalidated, deleted=deleted, derived_deleted=derived_deleted)
+        invalidated=invalidated, deleted=deleted, derived_deleted=derived_deleted,
+        follow_downstream=follow_downstream)
 
 
 def render_cascade_notice(result: CascadeResult) -> str:
@@ -151,7 +182,10 @@ def render_cascade_notice(result: CascadeResult) -> str:
     不说明白，用户改完项目里的文件再重跑，会得到一段「提示词没变」的旧视频。
     """
     first, total = result.from_segment, result.total_segments
-    span = f"第 {first} 段" if first == total else f"第 {first}-{total} 段"
+    # 不追随下游时只有本段被作废，再念「第 N-末段」会让用户以为尾巴也被重跑了（#384）。
+    span = (f"第 {first} 段"
+            if not result.follow_downstream or first == total
+            else f"第 {first}-{total} 段")
     invalidated = ("、".join(f"第 {segment} 段" for segment in result.invalidated)
                    if result.invalidated else "无（这几段本来就没通过）")
     lines = [
@@ -168,6 +202,12 @@ def render_cascade_notice(result: CascadeResult) -> str:
     if first > 1:
         earlier = "第 1 段" if first == 2 else f"第 1-{first - 1} 段"
         lines.append(f"  {earlier}的通过行与缓存没动（它们仍是这次重跑的输入）。")
+    if not result.follow_downstream and first < total:
+        # 后面的段同样没动：不说出来，用户会以为它们也要重跑、不敢直接回导演台。
+        later = (f"第 {first + 1} 段" if first + 1 == total
+                 else f"第 {first + 1}-{total} 段")
+        lines.append(f"  {later}的通过行与缓存没动"
+                     "（i2v 硬切段互不依赖：重跑本段不级联）。")
     lines.extend([
         f"  · 不改词重跑：回到导演台，用 runSelection 只勾第 {first} 段点运行，"
         "跑完在陪跑里贴本段成片视频路径。",
