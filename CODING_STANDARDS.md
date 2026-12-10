@@ -55,7 +55,6 @@
 | 断言钉**静态产物**（表格、提示词文案、清单）时，要实测「改坏即红」——对调两档、删一个字——并把实跑写进报告；咬不住的断言不算守卫 | 2026-11-08 #199 复审：给图表守卫对调两档仍绿、i2v 用例用产线不可达的 5 段表 |
 | 会真建 LLM 客户端的用例一律打桩（暗读 `.env` 真 key 的用例只在本机能过）。**已由 `tests/conftest.py` 的 `no_real_network` 强制：漏打桩即红，确需联网标 `@pytest.mark.allow_network`** | auto memory `h3-ticket-workflow` |
 | 加新环节后要跑**受影响的旧用例文件**并看耗时：接线变更会让旧用例开始走新路真发网络请求（信号＝CPU 时间远低于墙钟） | auto memory `wiring-change-makes-old-tests-hit-network`（#56：80s→145s） |
-| **改变报错时点＝改变测试契约**：把校验从「首次使用时」提前到「构造期」（或反之）时，按符号搜既有用例对「哪一步报错」的断言，随票一并更新并在票面证据点名被改的用例 | 2026-12-10 spec #388：`#390` 提前构造期校验，两条旧用例只在 `full` 暴露（fast 已补它们，见 `scripts/check.sh` 的 `FAST_TESTS`） |
 | 给向导加新问答别动用例输入表**末尾**（会被上游队列菜单吃掉、把流程挪一步）；在 `fake_prompt` 里只对那道新题作答 | auto memory `wizard-new-step-breaks-old-tests`（#57：2.25s→249s） |
 | 工作树内跑测试先设 `PYTHONPATH=<工作树>\src` 再用主仓 `.venv`，否则测的是主树 | `AGENTS.md`「票据工作流」 |
 | 已知的环境性失败一句话带过并点名失败项，不反复归因；已知项不再当新发现陈述 | 全局 `~/.claude/AGENTS.md`「测试基线的报告纪律」 |
@@ -65,7 +64,7 @@
 
 | 判据 | 真源 |
 | --- | --- |
-| 改 `prompts/*.md` 优先**追加到列表末尾**（行号引用会集体漂且一处都不报错）；必须插中间就逐处挪指针 | auto memory `line-number-citations-drift`（#36 实测 15 处） |
+| 改 `src/minimax_h3_prompt/prompts/*.md` 优先**追加到列表末尾**（行号引用会集体漂且一处都不报错）；必须插中间就逐处挪指针 | auto memory `line-number-citations-drift`（#36 实测 15 处） |
 | 改实现时**同一次提交内**修掉说反话的 docstring / 注释；代码与活文档里的提示词指针**一律不带行号**（真源行号会漂且不报错）；活文档用小节标题锚点，指向本仓模块写「模块名.符号名」，只有插件源码才用行号（插件不归本仓编辑，行号即版本合约）；`docs/research/` 与 `docs/adr/` 是历史记录除外 | 2026-11-01 code-review 实测：`frames.py` docstring 与 `optional_images_for` 相反、`refdefs.py:18` 过度声明、`image_routing.py` 引 `moss.md:11`；`tests/test_doc_pointer_shape.py`（retro 2026-11-03 迁移 26 处；retro 2026-11-10 扩到本仓模块名，咬住活文档） |
 | 给模型读的 `.md` 里**不写 HTML 注释**（`load_role_prompt` 逐字读全文，注释会进系统提示词） | 同上 |
 | `CONTEXT.md` 词条＝`**术语**:` + 正文 + `_Avoid_:`，标题行与正文不许错配 | `tests/test_context_glossary.py` |

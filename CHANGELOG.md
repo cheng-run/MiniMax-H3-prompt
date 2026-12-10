@@ -154,8 +154,9 @@
 - **配置报错时点进快档，workbench.md 补读取口径**（retro 2026-12-10，spec #388）：
   `#390` 把导演台/数值校验提前到 `Config()` 构造期后，两条既有用例仍断言「构造后
   调用才炸」，实现期 `fast` 全绿、收尾 `full` 才红，白跑一轮 11 分钟全量——两条
-  用例（合计 0.17s）已进 `scripts/check.sh` 的 `FAST_TESTS`；`CODING_STANDARDS.md`
-  补「改变报错时点＝改变测试契约」一行，`AGENTS.md` 给实现简报加「一口气做完再
+  用例（合计 0.17s）已进 `scripts/check.sh` 的 `FAST_TESTS`；规则「改变报错时点＝
+  改变测试契约」当日先落 `CODING_STANDARDS.md`，同日 `/evolve` 升全局并删掉项目那行
+  （单一真源），`AGENTS.md` 给实现简报加「一口气做完再
   回报，中途只报阻塞」，`docs/agents/workbench.md` 顶部补按 `##` 节名定位的读取口径
   （约 50KB，别再整读）。
 - **画质／听感结论必须写明 steps 档位与分辨率**（#336，父 spec #332）：规则落进
