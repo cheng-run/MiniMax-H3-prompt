@@ -54,19 +54,35 @@ def frame_meta_path(prompt_path: str | Path) -> Path:
 def write_frame_meta(prompt_path: str | Path,
                      payload: Mapping[str, object]) -> Path:
     """写 sidecar；内容按 JSON 原样落盘（调用方决定字段，本模块不猜）。"""
-    path = frame_meta_path(prompt_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    return write_frame_meta_at(
+        frame_meta_path(prompt_path), payload)
+
+
+def write_frame_meta_at(path: str | Path,
+                        payload: Mapping[str, object]) -> Path:
+    """把 sidecar 写到**指定路径**，不再派生 ``.meta.json`` 后缀。
+
+    #381 的逐段首帧读图结果落在会话目录内（不许往用户交图的那个目录写 sidecar），
+    它的文件名与"被描述文件"没有可推导的关系——调用方给完整路径，本函数只负责
+    JSON 编码与建目录。与 ``write_frame_meta`` 共用同一份落盘形态。
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         json.dumps(dict(payload), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8")
-    return path
+    return target
 
 
 def read_frame_meta(prompt_path: str | Path) -> dict | None:
     """读 sidecar；缺失或损坏返回 ``None``（旧产物没有它，不能因此读崩）。"""
-    path = frame_meta_path(prompt_path)
+    return read_frame_meta_at(frame_meta_path(prompt_path))
+
+
+def read_frame_meta_at(path: str | Path) -> dict | None:
+    """读**指定路径**的 sidecar；缺失或损坏返回 ``None``（与 ``read_frame_meta`` 同契约）。"""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

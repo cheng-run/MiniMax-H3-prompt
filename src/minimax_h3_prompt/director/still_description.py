@@ -15,14 +15,19 @@ sidecar 相反——它必须抛错，让调用方停在收集/规划/写段之�
 的段词往下走；而且失败时**不落盘**，不留半份 sidecar。
 
 **图从哪来不归这里管**：落点目录与扩展名偏好是打包的契约（``director.pack`` 的
-``film_end_still`` / ``start_still``），各用途自己取好路径再交进来。
+``film_end_still`` / ``start_still``），各用途自己取好路径再交进来。``sidecar_path``
+只改 sidecar 的落点（#381 的逐段首帧图来自用户任意目录，描述落在会话目录内，
+不往用户图目录写），命中契约仍是上面那三条。
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .frame_meta import read_frame_meta, sha256_file, write_frame_meta
+from .frame_meta import (
+    read_frame_meta, read_frame_meta_at, sha256_file, write_frame_meta,
+    write_frame_meta_at,
+)
 
 
 def _match_cached(meta: dict | None, fingerprint: str | None,
@@ -44,18 +49,39 @@ def _match_cached(meta: dict | None, fingerprint: str | None,
     return description.strip()
 
 
-def read_cached_description(image: Path, *, kind: str) -> str | None:
+def _read_meta(image: Path, sidecar_path: str | Path | None) -> dict | None:
+    """sidecar 的宿主：默认是图旁边；给了 ``sidecar_path`` 就按完整路径读。
+
+    #381 的逐段首帧图是用户从任意目录交来的图，sidecar 不许往用户图目录写——
+    调用方给一条**会话目录内**的完整 sidecar 路径，本模块的命中契约不因落点变化。
+    """
+    if sidecar_path is not None:
+        return read_frame_meta_at(sidecar_path)
+    return read_frame_meta(image)
+
+
+def _write_meta(image: Path, sidecar_path: str | Path | None,
+                payload: dict) -> Path:
+    if sidecar_path is not None:
+        return write_frame_meta_at(sidecar_path, payload)
+    return write_frame_meta(image, payload)
+
+
+def read_cached_description(image: Path, *, kind: str,
+                            sidecar_path: str | Path | None = None) -> str | None:
     """只读 sidecar 并判命中；**绝不读图、绝不写盘**。
 
     离线导出脚本（``scripts/director_request_dump.py``）用它：真实写段会在缓存
     失效时当场调视觉模型并写会话目录，那是导出不该做的事（付费、改现场），所以
     导出只问「盘上那份还在不在」，并复用同一份命中契约。
     """
-    return _match_cached(read_frame_meta(image), sha256_file(image), kind)
+    return _match_cached(_read_meta(image, sidecar_path),
+                         sha256_file(image), kind)
 
 
 def _read_and_cache(image: Path, fingerprint: str | None, *,
-                    kind: str, failure_label: str) -> str:
+                    kind: str, failure_label: str,
+                    sidecar_path: str | Path | None = None) -> str:
     """读一次图并落 sidecar；失败抛 ``RuntimeError`` 且**不落盘**。"""
     # 延迟导入：本模块被 planning / prompts 在入口期 import，读图客户端只在真的要
     # 读图时才拉起（配置解析与 langchain 的角色栈都不该为一次纯文本拼装付成本）。
@@ -72,7 +98,7 @@ def _read_and_cache(image: Path, fingerprint: str | None, *,
             f"{failure_label}（图：{image}）：视觉模型没有返回任何内容")
     # 这里**整份重置**而不是合并：图换了＝旧描述作废，sidecar 就该只剩这一张图的
     # 读图结果（与 ``merge_frame_meta`` 的累积语义相反，是显式选择；见 frame_meta）。
-    write_frame_meta(image, {
+    _write_meta(image, sidecar_path, {
         "kind": kind,
         "description": description,
         # 模型名从配置现取：事后能追溯这份描述是哪个视觉模型读的（换档后旧描述
@@ -85,15 +111,18 @@ def _read_and_cache(image: Path, fingerprint: str | None, *,
 
 
 def get_still_description(image: Path, *, kind: str,
-                          failure_label: str) -> str:
+                          failure_label: str,
+                          sidecar_path: str | Path | None = None) -> str:
     """取一张图的画面描述：命中 sidecar 就复用，否则读一次并覆盖。
 
     ``kind`` 是 sidecar 的用途标记，``failure_label`` 是失败消息开头那句「哪张图」。
-    两者都由用途模块给，本函数不认识任何具体用途。
+    两者都由用途模块给，本函数不认识任何具体用途。``sidecar_path`` 是 sidecar 的
+    **完整路径**（#381：落在会话目录内，不往用户图目录写）；不给就与图同目录。
     """
     fingerprint = sha256_file(image)
-    cached = _match_cached(read_frame_meta(image), fingerprint, kind)
+    cached = _match_cached(_read_meta(image, sidecar_path), fingerprint, kind)
     if cached is not None:
         return cached
     return _read_and_cache(image, fingerprint, kind=kind,
-                           failure_label=failure_label)
+                           failure_label=failure_label,
+                           sidecar_path=sidecar_path)
