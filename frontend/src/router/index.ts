@@ -17,6 +17,12 @@ const routes: RouteRecordRaw[] = [
     name: 'diagnostics',
     component: () => import('@/features/diagnostics/DiagnosticsView.vue'),
   },
+  // 设置页（#392 / spec #388）：与诊断同用懒加载，首屏不为它付代价。
+  {
+    path: '/settings',
+    name: 'settings',
+    component: () => import('@/features/settings/SettingsView.vue'),
+  },
   { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
 ]
 

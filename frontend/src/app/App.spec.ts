@@ -32,4 +32,23 @@ describe('App 应用壳', () => {
     const homeLink = wrapper.findAll('a').find((a) => a.attributes('href') === '/')
     expect(homeLink).toBeTruthy()
   })
+
+  it('顶栏新增设置项；在设置页时它高亮、诊断项不再高亮（#392）', async () => {
+    const { wrapper, router } = mountWithPlugins(App, { withRouter: true })
+    await router!.push('/settings')
+    // 懒加载的路由组件多一个微任务；再多等一轮宏任务让设置页的拉取落地。
+    await flushPromises()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await flushPromises()
+
+    const nav = wrapper.find('nav[aria-label="主导航"]')
+    const settings = nav.findAll('a').find((a) => a.text() === '设置')!
+    const diagnostics = nav.findAll('a').find((a) => a.text() === '诊断')!
+
+    expect(settings.attributes('href')).toBe('/settings')
+    expect(settings.classes()).toContain('is-current')
+    expect(settings.attributes('aria-current')).toBe('page')
+    expect(diagnostics.classes()).not.toContain('is-current')
+    expect(diagnostics.attributes('aria-current')).toBeUndefined()
+  })
 })

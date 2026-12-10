@@ -20,4 +20,12 @@ describe('路由', () => {
 
     expect(router.currentRoute.value.name).toBe('sessions')
   })
+
+  it('设置页路由解析为 settings（#392）', async () => {
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/settings')
+    await router.isReady()
+
+    expect(router.currentRoute.value.name).toBe('settings')
+  })
 })

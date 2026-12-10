@@ -12,6 +12,9 @@ const { choice, setChoice } = useTheme()
 // 是独立路由记录，「会话」不至于在打开会话后失去下划线（会以为自己不在会话区）。
 const onSessions = computed(() => route.path === '/' || route.path.startsWith('/sessions/'))
 const onDiagnostics = computed(() => route.path.startsWith('/diagnostics'))
+// 设置页目前只有 `/settings` 一个路径；仍按路径段判断，与上面两项同口径，
+// 以后若长出 `/settings/<子页>` 也不用回头改当前项判据。
+const onSettings = computed(() => route.path.startsWith('/settings'))
 
 // 主题轮转顺序固定：跟随系统 → 深 → 浅。三态一个按钮走完，不做下拉菜单。
 // 按钮显示的是**当前**选择；aria-label 同时给出下一档，动手前就知道会变成什么。
@@ -52,6 +55,13 @@ function cycleTheme(): void {
         :class="{ 'is-current': onDiagnostics }"
         :aria-current="onDiagnostics ? 'page' : undefined"
         >诊断</RouterLink
+      >
+      <RouterLink
+        to="/settings"
+        class="app-nav__link"
+        :class="{ 'is-current': onSettings }"
+        :aria-current="onSettings ? 'page' : undefined"
+        >设置</RouterLink
       >
     </nav>
 

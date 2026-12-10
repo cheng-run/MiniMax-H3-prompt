@@ -55,12 +55,51 @@ const minimalCanvasPresetsHandler = http.get('http://localhost/api/v1/canvas-pre
   }),
 )
 
-// MSW 服务器：默认只放行引导端点、空会话列表、健康资源、空澄清问题与最小画布档表，
-// 其余请求由测试用 server.use(...) 逐条注入。
+// 设置页（#392）：挂载 App 并导航到 /settings 的用例会拉一次四份配置。默认桩给
+// 「四份都在」的最小形态，让只关心壳或导航的用例不必各自声明；具体内容（缺失文件、
+// 保存冲突）由设置页用例自己 server.use 覆盖。
+const settingsHandler = http.get('http://localhost/api/v1/settings', () =>
+  HttpResponse.json({
+    files: [
+      {
+        name: 'agent',
+        path: 'D:/app/config/agent.yaml',
+        exists: true,
+        content: 'gateway:\n  base_url: http://127.0.0.1:8188\n',
+        version: 'sha-agent',
+      },
+      {
+        name: 'image',
+        path: 'D:/app/config/image.yaml',
+        exists: true,
+        content: 'providers:\n  z_image: comfyui\n',
+        version: 'sha-image',
+      },
+      {
+        name: 'workflow',
+        path: 'D:/app/config/workflow.yaml',
+        exists: true,
+        content: 'slots:\n  base: base.json\n',
+        version: 'sha-workflow',
+      },
+      {
+        name: 'library',
+        path: 'D:/app/config/library.yaml',
+        exists: true,
+        content: 'root: D:/素材库\n',
+        version: 'sha-library',
+      },
+    ],
+  }),
+)
+
+// MSW 服务器：默认只放行引导端点、空会话列表、健康资源、空澄清问题、最小画布档表
+// 与四份设置配置，其余请求由测试用 server.use(...) 逐条注入。
 export const server = setupServer(
   tokenHandler,
   emptySessionsHandler,
   healthHandler,
   emptyClarificationsHandler,
   minimalCanvasPresetsHandler,
+  settingsHandler,
 )

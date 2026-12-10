@@ -28,6 +28,11 @@ export type RefOut = components['schemas']['RefOut']
 export type CanvasPresets = components['schemas']['CanvasPresetsOut']
 export type CanvasRatioPreset = components['schemas']['RatioPresetOut']
 export type CanvasSize = components['schemas']['CanvasSizeOut']
+// 设置页（#392 / spec #388 设置端点）：四份非密钥配置的原文读写形状全部来自契约。
+export type SettingsFile = components['schemas']['SettingsFile']
+export type SettingsList = components['schemas']['SettingsList']
+export type SettingsPutResponse = components['schemas']['SettingsPutResponse']
+export type RollbackItem = components['schemas']['RollbackItem']
 
 /**
  * 统一 API 错误。组件只处理这一种错误，不各自识别 FastAPI 默认的 ``detail``。
@@ -221,6 +226,44 @@ export async function deleteSession(sessionId: string): Promise<void> {
   await apiClient.DELETE('/api/v1/sessions/{session_id}', {
     params: { path: { session_id: sessionId } },
   })
+}
+
+/**
+ * 读四份设置文件原文（#390 端点 / spec #388 设置页）。
+ *
+ * 页面只经契约里的 `name` 取块键与保存路径，不自己拼文件路径；顺序由服务端固定，
+ * 前端不重排——重排会让四块的位置随实现漂移。单份缺失也在列表里（exists=false、
+ * 空内容、空版本），页面据此显示「将新建此文件」。
+ */
+export async function listSettings(): Promise<SettingsList> {
+  const { data } = await apiClient.GET('/api/v1/settings')
+  if (data === undefined) {
+    throw new ApiError(0, null)
+  }
+  return data
+}
+
+/**
+ * 保存一份设置原文（#390 端点 / ADR 0044）。
+ *
+ * `version` 是读回时的 SHA-256 内容版本：与服务端现盘不一致会回 409 且一字不写，
+ * 页面据此提供「重新加载磁盘内容」。错误统一由 `ApiError` 抛出，组件按
+ * `err.status`（409 / 422 / 507）与 `err.problem?.detail` 分流——不在这里提前
+ * 分类，否则错误文案会在客户端与服务端各有一份口径。
+ */
+export async function saveSetting(
+  name: string,
+  content: string,
+  version: string,
+): Promise<SettingsPutResponse> {
+  const { data } = await apiClient.PUT('/api/v1/settings/{name}', {
+    params: { path: { name } },
+    body: { content, version },
+  })
+  if (data === undefined) {
+    throw new ApiError(0, null)
+  }
+  return data
 }
 
 /**
