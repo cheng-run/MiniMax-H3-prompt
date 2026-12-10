@@ -1686,3 +1686,82 @@ describe('SessionDetailView 页标题（2026-11-21 critique）', () => {
     expect(document.title).toBe('MiniMax H3 工作台')
   })
 })
+
+// i2v 多段（#386）：段首帧词审批与段图待办都**可能同时挂多条**。旧实现只取
+// 第一条（`find`），后面几段在界面上没有入口，服务端却允许逐段交图/审批。
+describe('SessionDetailView i2v 多段待办卡（#386）', () => {
+  it('同时挂出的段图待办与段首帧词审批卡全部渲染', async () => {
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(
+          makeDetail({
+            mode: 'director',
+            status: 'awaiting_human',
+            brief: {
+              ...makeDetail().brief,
+              mode: 'director',
+              director_mode: 'i2v',
+              duration: 14,
+            },
+            artifacts: [
+              {
+                artifact_id: 'sess-1/director/firstframe-02.md',
+                name: 'director/firstframe-02.md',
+                kind: 'director_first_frame_prompt',
+                bytes: 128,
+                created_at: '2026-12-10T00:00:00Z',
+              },
+            ],
+            action_items: [
+              {
+                item_id: 'item-ff-review-2',
+                kind: 'director_firstframe_review',
+                status: 'pending',
+                created_at: '2026-12-10T00:00:00Z',
+                resolved_at: '',
+                reason: '',
+                segment_index: 2,
+              },
+              {
+                item_id: 'item-seg-image-2',
+                kind: 'director_segment_image',
+                status: 'pending',
+                created_at: '2026-12-10T00:00:00Z',
+                resolved_at: '',
+                reason: '',
+                segment_index: 2,
+              },
+              {
+                item_id: 'item-seg-image-3',
+                kind: 'director_segment_image',
+                status: 'pending',
+                created_at: '2026-12-10T00:00:00Z',
+                resolved_at: '',
+                reason: '',
+                segment_index: 3,
+              },
+            ],
+          }),
+        ),
+      ),
+      http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>
+        HttpResponse.text('第 2 段首帧词：雨夜街口，中景。', {
+          headers: { 'Content-Type': 'text/plain' },
+        }),
+      ),
+    )
+    const { wrapper } = await mountDetail(makeStreamFetch())
+    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
+    await settle()
+
+    // 审批卡点名第 2 段（词正文经 content 端点读回）。
+    const reviewCards = wrapper.findAll('[data-director-firstframe-review]')
+    expect(reviewCards).toHaveLength(1)
+    expect(reviewCards[0].text()).toContain('第 2 段')
+    expect(reviewCards[0].text()).toContain('雨夜街口')
+    // 两条段图待办两条卡：第 3 段不能因为没有入口而卡死。
+    expect(wrapper.findAll('.segment-image-card')).toHaveLength(2)
+    // 「等待你操作」行同样点名段号。
+    expect(wrapper.text()).toContain('审批第 2 段段首帧词')
+  })
+})

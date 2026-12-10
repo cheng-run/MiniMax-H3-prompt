@@ -4,7 +4,13 @@ import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
-import { ApiError, cancelSessionJob, getSession, startSessionJob } from '@/api/client'
+import {
+  ApiError,
+  cancelSessionJob,
+  getSession,
+  startSessionJob,
+  type ArtifactInfo,
+} from '@/api/client'
 import Button from '@/components/ui/Button.vue'
 import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 import LoadingState from '@/components/ui/LoadingState.vue'
@@ -16,8 +22,10 @@ import ArtifactsTab from './ArtifactsTab.vue'
 import AssetExtraCard from './AssetExtraCard.vue'
 import AssetImageCard from './AssetImageCard.vue'
 import DeliveryTab from './DeliveryTab.vue'
+import DirectorFirstframeReviewCard from './DirectorFirstframeReviewCard.vue'
 import DirectorSegmentImageCard from './DirectorSegmentImageCard.vue'
 import DirectorStartImageCard from './DirectorStartImageCard.vue'
+import { directorFirstFramePromptName } from './artifactKinds'
 import { canvasFact, filmSizeFact } from './facts'
 import FrameSubmissionCard from './FrameSubmissionCard.vue'
 import FrameSubmissionReceipt from './FrameSubmissionReceipt.vue'
@@ -348,13 +356,32 @@ const pendingDirectorStartItem = computed(
       (item) => item.kind === 'director_start_image' && item.status === 'pending',
     ) ?? null,
 )
-// 切镜段的段首图（D8 §5.6 / #264）：逐段出现，不是开场首帧的别名。
-const pendingDirectorSegmentImageItem = computed(
+// i2v 多段的段首帧词审批（#386）：第 2..N 段的词一次挂出，因此**可能同时有多条**。
+// 只取第一条会让后面的段没有审批入口（服务端却允许逐段改），这里必须全部渲染。
+const pendingDirectorFirstframeReviews = computed(
   () =>
-    data.value?.action_items?.find(
-      (item) => item.kind === 'director_segment_image' && item.status === 'pending',
-    ) ?? null,
+    data.value?.action_items?.filter(
+      (item) => item.kind === 'director_firstframe_review' && item.status === 'pending',
+    ) ?? [],
 )
+// 切镜段的段首图（D8 §5.6 / #264）：逐段出现，不是开场首帧的别名。
+// i2v 打包前允许任意待交段的段图交回（#386），所以同样可能同时挂多条。
+const pendingDirectorSegmentImageItems = computed(
+  () =>
+    data.value?.action_items?.filter(
+      (item) => item.kind === 'director_segment_image' && item.status === 'pending',
+    ) ?? [],
+)
+
+// 审批卡要显示本段词正文。产物清单是唯一事实：没有登记就不渲染正文块，但卡仍留
+// approve/revise 两个出口（词文件缺失时服务端会给出明确 422）。
+function firstframePromptArtifactFor(index: number | null | undefined): ArtifactInfo | null {
+  if (!index) {
+    return null
+  }
+  const name = directorFirstFramePromptName(index)
+  return (data.value?.artifacts ?? []).find((artifact) => artifact.name === name) ?? null
+}
 const isCreated = computed(() => status.value === 'created')
 const canRetry = computed(
   () => status.value === 'failed' || status.value === 'cancelled' || status.value === 'interrupted',
@@ -676,12 +703,21 @@ const errorMessage = computed(() =>
           @submitted="invalidateSnapshot"
         />
         <DirectorSegmentImageCard
-          v-if="pendingDirectorSegmentImageItem"
+          v-for="item in pendingDirectorSegmentImageItems"
+          :key="item.item_id"
           :session-id="data.session_id"
-          :item="pendingDirectorSegmentImageItem"
+          :item="item"
           :assets="data.assets ?? []"
           @uploaded="invalidateSnapshot"
           @submitted="invalidateSnapshot"
+        />
+        <DirectorFirstframeReviewCard
+          v-for="item in pendingDirectorFirstframeReviews"
+          :key="item.item_id"
+          :session-id="data.session_id"
+          :item="item"
+          :artifact="firstframePromptArtifactFor(item.segment_index)"
+          @resolved="invalidateSnapshot()"
         />
         <ReviewTab
           :session-id="sessionId"
@@ -707,6 +743,7 @@ const errorMessage = computed(() =>
           :action-items="data.action_items ?? []"
           :artifacts="data.artifacts ?? []"
           :director-notes="data.director_notes ?? []"
+          :director-mode="data.brief.director_mode ?? ''"
           @refresh="invalidateSnapshot"
         />
       </section>

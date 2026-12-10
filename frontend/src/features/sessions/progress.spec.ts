@@ -773,6 +773,10 @@ describe('pendingAction', () => {
     const seg = [{ ...actions('segment_video')[0]!, segment_index: 3 }]
     expect(pendingAction(seg, [])?.text).toBe('提交第 3 段视频')
 
+    // i2v 多段的段首帧词审批（#386）：可能同时挂多条，说明必须点名段号。
+    const ff = [{ ...actions('director_firstframe_review')[0]!, segment_index: 2 }]
+    expect(pendingAction(ff, [])?.text).toBe('审批第 2 段段首帧词')
+
     const segImg = [{ ...actions('director_segment_image')[0]!, segment_index: 2 }]
     expect(pendingAction(segImg, [])?.text).toBe('提交第 2 段首帧图')
 
@@ -801,6 +805,7 @@ describe('pendingAction', () => {
       'asset_image',
       'asset_extra',
       'director_start_image',
+      'director_firstframe_review',
       'director_segment_image',
     ]) {
       expect(pendingAction(actions(kind), [])?.target).toBe('review')

@@ -77,6 +77,10 @@ ACTION_DIRECTOR_START_IMAGE = "director_start_image"
 # 第六个人工待办（D8 §5.6 / #264）：切镜段的段首帧不是开场首帧——它按段产出，用户在
 # 段循环里逐段挂。复用 ``asset_id`` 载荷与十种闭合事件，不新造第二种交图方式。
 ACTION_DIRECTOR_SEGMENT_IMAGE = "director_segment_image"
+# 第六个半（#386 / ADR 0043 的先图后词）：i2v 多段的段 2..N 首帧词**一次挂出**、按段
+# 审批。它不是交图待办——approve 只把该段推进到 ``director_segment_image``；revise
+# 带该段意见重出词。与段图分开一个 kind 才回答得了「这里有 N 段词等你审」。
+ACTION_DIRECTOR_FIRSTFRAME_REVIEW = "director_firstframe_review"
 # 第七个人工待办（D8 §12 / #266）：全部段通过后的交付归档。它是这条路线**唯一**的
 # 交付闸门——成片与最终包都由用户在导演台导出、再作为本会话素材交回，项目不拼片。
 # 载荷带两个必填素材 id（成片 mp4 与最终包 zip），同样是 ``action_item.created``。
@@ -401,6 +405,7 @@ __all__ = [
     "ACTION_ASSET_EXTRA",
     "ACTION_ASSET_IMAGE",
     "ACTION_DIRECTOR_DELIVERY",
+    "ACTION_DIRECTOR_FIRSTFRAME_REVIEW",
     "ACTION_DIRECTOR_SEGMENT_IMAGE",
     "ACTION_DIRECTOR_START_IMAGE",
     "ACTION_FRAME_SUBMISSION",

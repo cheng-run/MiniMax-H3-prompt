@@ -64,6 +64,7 @@ function mountTab(
     actionItems?: ActionItemOut[]
     artifacts?: ArtifactInfo[]
     directorNotes?: string[]
+    directorMode?: string
   } = {},
 ) {
   return mount(SegmentsTab, {
@@ -318,6 +319,26 @@ describe('SegmentsTab 换一段（#258）', () => {
     // 级联换段没有待办可回：响应体是 null，不等于失败。
     expect(wrapper.emitted('refresh')).toHaveLength(1)
     expect(wrapper.text()).toContain('正在准备本段按需词')
+  })
+
+  it('i2v 多段重跑说明只作废本段（#386）：不沿用 fl2v 的级联口吻', async () => {
+    server.use(http.post(reopenUrl, () => HttpResponse.json(null)))
+
+    const wrapper = mountTab({
+      mode: 'director',
+      directorMode: 'i2v',
+      segments: [makeSegment({ status: 'passed', segment_type: 'hard_cut' })],
+    })
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '换一段')!
+      .trigger('click')
+    await settle()
+
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+    // 文案必须与后端 `affected_segments(follow_downstream=False)` 同口径：只废本段。
+    expect(wrapper.text()).toContain('只会作废本段')
+    expect(wrapper.text()).not.toContain('正在准备本段按需词')
   })
 
   it('reopen 被拒时原样呈现服务端原因', async () => {
@@ -635,6 +656,30 @@ describe('SegmentsTab 导演台段表（#262）', () => {
     expect(wrapper.find('[data-director-notes]').text()).toContain('差 6 帧')
     // 导演台没有「换一段」（那是 D8-5 的级联；本票不开这条边）。
     expect(wrapper.findAll('button').some((button) => button.text().includes('换一段'))).toBe(false)
+  })
+
+  it('i2v 多段的硬切段显示「硬切」（#380 / #386）', () => {
+    const wrapper = mountTab({
+      mode: 'director',
+      directorMode: 'i2v',
+      segments: [
+        directorSegment({ status: 'passed' }),
+        directorSegment({
+          index: 2,
+          segment_type: 'hard_cut',
+          guided: false,
+          start_frame: 107,
+          end_frame: 214,
+          declared_frames: 107,
+          export_frames: 107,
+          give_images: ['first'],
+        }),
+      ],
+    })
+
+    const cards = wrapper.findAll('[data-segment-index]')
+    expect(cards[1].find('[data-director-grid]').text()).toContain('硬切')
+    expect(cards[1].find('[data-director-grid]').text()).toContain('首帧')
   })
 
   it('r2v 段内素材子集只读回显重编号后的 Picture 号与语义名', () => {

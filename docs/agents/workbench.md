@@ -344,6 +344,23 @@
 - **base 的读图路径一字不变**（#258 AC）：桥接帧、尾帧剥取、`end_hook` 判据都还在
   base 分支里；`_needs_segment_loop` 对 base 仍只认 `>10` 秒。
 
+### i2v 多段的先图后词（#386 / ADR 0043）
+
+i2v 规划出 N≥2 段时，第 2..N 段是 `hard_cut`、各自需要一张起点图；**第 1 段之外
+的段词要等各自的图交回并读图后才写**（单段 N=1 走原阶段 2 路径，一字不变）。
+
+| 步骤 | 类型 | 产物/状态 |
+|---|---|---|
+| 批量段首帧词 | job `director_firstframe`（节点 `director_firstframe_batch`） | 阶段 2 只写第 1 段后一次为第 2..N 段产 `director/firstframe-NN.md`（已有跳过，不重付）；任一段失败整批报错并点名段号 |
+| 审批段首帧词 | 待办 `director_firstframe_review`（**可能同时挂多条**） | approve＝挂本段 `director_segment_image`，不调模型；revise＝只收 `layer=frame` 的意见，专用作业重出**本段**词后重开同一段审批 |
+| 交段图 | 待办 `director_segment_image` | 打包前允许任意待交段交图；图落 `director/assets/NN/start.*` 并把复制后的路径记进本段首帧词 sidecar |
+| 读图 + 写硬切段词 | job `advance`（续跑回阶段 2） | 全部段图齐了才写第 2..N 段词（`segment_start_descriptions` 缺项在组装口点名 `ValueError`），随后打包 |
+
+- **重跑只作废本段**：i2v 走 `cascade.affected_segments(..., follow_downstream=False)`，
+  第 k+1..N 段的通过行与缓存原样保留；fl2v 仍按原级联口径（第 N..末段）。
+  前端段卡的「正在准备」文案按 `brief.director_mode` 区分，两处必须同口径。
+- 审批与交图都**不级联**：改第 k 段的首帧词只废这一段的图与下游词，别的段不动。
+
 验收命令（手动，不进 CI；配置来源断言在起被测程序之前）：
 
 ```bash
@@ -365,7 +382,7 @@ CI 侧由桩管线覆盖三段闭环（`tests/test_api_fake_pipeline_segments.py
 
 | 事 | 行为 |
 |---|---|
-| 作废区间 | 第 N..末段（`cascade.affected_segments`，**含第 N 段**——不作废 N 的通过行，陪跑会跳过它；不删 N 的缓存，重跑读到旧帧直接判通过）。只对「现在算通过」的段追加 `event=invalidate`，旧行原样保留 |
+| 作废区间 | 默认第 N..末段（`cascade.affected_segments`，**含第 N 段**——不作废 N 的通过行，陪跑会跳过它；不删 N 的缓存，重跑读到旧帧直接判通过）。**i2v 多段不追随下游**（#384 / #386）：只作废第 N 段，N+1..末段保持通过。只对「现在算通过」的段追加 `event=invalidate`，旧行原样保留 |
 | 删什么 | 插件段缓存里 `seg_XXXX.*` 整套（`cache.segment_cache_files`）+ 项目侧派生件：`director/tailframe-NN.md`（N..末段）、`director/frame-KK-last.png`（N-1..末段-1）。根目录与非 `seg_XXXX.*` 文件永不删 |
 | 快照 | 第 N..末段 → `pending`，清 `video_asset_id` / `semantic_warning`；第 1..N-1 段一行不动。下游段挂在待办里的旧锚点产物（`segment_video` / `director_segment_image`）一并收掉，由段 job 从第 N 段重挂 |
 | 之后 | 端点返回 **`null`**（没有立刻可返回的待办）：先起一个 `segment` job，走 #264 的按盘判据——被级联删掉的 `tailframe-NN.md` 重写，再挂 `segment_video`。前端提示「正在准备本段按需词」，刷新由快照/SSE 驱动 |

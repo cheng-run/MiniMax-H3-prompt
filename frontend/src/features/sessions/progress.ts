@@ -537,6 +537,12 @@ const PENDING_KINDS: Record<string, PendingKindSpec> = {
   // 补交口（#284）：循环之后的阻塞决定点，两句答案都在卡片上。
   asset_extra: { text: () => '确认要不要补交素材视频/音频', target: 'review' },
   director_start_image: { text: () => '提交开场首帧', target: 'review' },
+  // i2v 多段的段首帧词审批（#386）：可能同时挂着多条，文案必须点名是哪一段。
+  director_firstframe_review: {
+    text: (item) =>
+      item.segment_index ? `审批第 ${item.segment_index} 段段首帧词` : '审批段首帧词',
+    target: 'review',
+  },
   director_segment_image: {
     text: (item) => (item.segment_index ? `提交第 ${item.segment_index} 段首帧图` : '提交段首帧图'),
     target: 'review',

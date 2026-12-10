@@ -179,6 +179,9 @@ JOB_KIND_ASSET_REWORD = "asset_reword"
 # 占磁盘的一步。单独一个 kind 才回答得了「任务列表里跑了三分钟的那条是什么」。
 JOB_KIND_PACK = "pack"
 DIRECTOR_PACK_NODE = "director_pack"
+# 段首帧词按段重出（#386）：一次模型调用，必须在后台作业里跑。单独一个 kind 才
+# 回答得了「任务列表里那条几十秒的是什么」——审批本身不调模型，重出才调。
+JOB_KIND_DIRECTOR_FIRSTFRAME = "director_firstframe"
 # 交付归档（D8 §12 / #266）：唯一会复制成片并现算包摘要的 job。单独一个 kind 才回答
 # 得了「会话为什么在收尾阶段又跑了几十秒」——它是长 I/O，不是一次段校验。
 JOB_KIND_DELIVERY = "delivery"
@@ -276,6 +279,11 @@ _BRANCH_DIRECTOR_START_IMAGE = step_machine.ACTION_DIRECTOR_START_IMAGE
 # 第六个去向（D8 §5.6 / #264）：切镜段的段首图。与开场首帧同形——交图之后起 job
 # 继续本段（写尾帧词或挂 segment_video），没有闸门入口（词先自动产出，再挂待办）。
 _BRANCH_DIRECTOR_SEGMENT_IMAGE = step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
+# 第六个半去向（#386）：i2v 多段的段首帧词审批。approve 只挂段图待办（闸门），
+# revise 走专用重出作业（``director_firstframe``）；与段图待办分家，理由见
+# ``step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW``。
+_BRANCH_DIRECTOR_FIRSTFRAME_REVIEW = (
+    step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
 # 第七个去向（D8 §12 / #266）：交付归档。它有自己的同步校验（包段数/成片宽高），
 # 过了才起 job；与其他交图分支不同，这一支的 job kind 是 ``delivery``。
 _BRANCH_DIRECTOR_DELIVERY = step_machine.ACTION_DIRECTOR_DELIVERY
@@ -1007,26 +1015,44 @@ class JobRunner:
 
                 assert job is not None
                 # 破坏性部分：作废账行 + 删缓存 + 删旧末帧派生件，与 CLI 同源。
-                self._cascade_director_segments(
+                # 快照跟着 ``invalidated`` 走：i2v 只回滚本段（#384），fl2v/r2v 仍是
+                # 第 N..末段。
+                cascade_result = self._cascade_director_segments(
                     self.store.session_directory(session_id), detail.brief,
                     index, len(rows))
+                # 快照要回滚的是**波及区间**，不是 ``invalidated``（那只是「账上真有
+                # 通过行」的子集：第 N+1 段可能还在等视频／从没通过，账上没有它的行，
+                # 但它同样是旧锚点算出来的，必须回到 pending）。区间问 ``cascade``
+                # 的同一个纯函数，两个口径不会分家。
+                from ..director import cascade
+
+                affected = set(cascade.affected_segments(
+                    index, len(rows),
+                    follow_downstream=cascade_result.follow_downstream))
                 for row in rows:
-                    if int(row["index"]) < int(index):
+                    if int(row["index"]) not in affected:
                         continue
                     row["status"] = SEGMENT_STATUS_PENDING
                     row["video_asset_id"] = ""
                     row["semantic_warning"] = ""
-                # 第 N 段之后的待办是**旧锚点**算出来的：清掉，让段 job 从第 N 段
+                # 受影响段的待办是**旧锚点**算出来的：清掉，让段 job 从第 N 段
                 # 重新判「缺哪份按需词 / 该挂哪种待办」。留着会让界面同时挂着两段的表单。
                 # 交付待办（#266）一并收掉：它建立在「全部段通过」之上，段被打回后那个
                 # 前提不成立了——留着的后果是重跑完最后一段又挂一个，界面出现两个交付入口。
+                def _cascades(existing: Any) -> bool:
+                    # 级联口径的区间下界（fl2v/r2v 的第 N..末段）。
+                    return (existing.segment_index is not None
+                            and int(existing.segment_index) >= int(index))
+
                 def _drop(existing: Any) -> bool:
                     if existing.status != "pending":
                         return False
                     if existing.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
                         return True
-                    return (existing.segment_index is not None
-                            and int(existing.segment_index) >= int(index))
+                    # 区间再与 ``affected`` 取交：i2v 只有本段（#384 不追随下游），
+                    # fl2v/r2v 两者等价（affected 就是 >= index 的那一段）。
+                    return (_cascades(existing)
+                            and int(existing.segment_index) in affected)
 
                 items = [
                     existing.model_dump(mode="json")
@@ -1187,20 +1213,30 @@ class JobRunner:
 
     def _cascade_director_segments(
         self, directory: Path, brief: Any, index: int, total: int,
-    ) -> None:
-        """导演台换段的破坏性部分：与 CLI 同一份 ``cascade_rerun``（#265）。
+    ) -> Any:
+        """导演台换段的破坏性部分：与 CLI 同一份 ``cascade_rerun``（#265 / #384）。
 
         ``cascade_rerun`` 自己会先全量校验再删；这里只把路径越界翻成稳定错误码。
         段号已在快照里校验过（1..总数），所以剩下的 ``ValueError`` 只可能来自路径。
+
+        ``i2v`` 传 ``follow_downstream=False``（#384 / ADR 0043 决定 3）：硬切段各自从
+        自己的段首帧起跑、段间零依赖，重跑第 k 段不该让第 k+1..N 段重付。fl2v/r2v 仍
+        走默认级联——它们的下游段锚在上一段末帧上，不追随就会拿旧锚点假绿。
+
+        交回 ``CascadeResult``：快照里哪些行该回到 ``pending`` 必须与账本作废的区间
+        同一个来源（``invalidated``），否则 i2v 会在账上只作废本段、界面上仍把下游
+        抹回 pending（或者反过来）。
         """
         from ..director import cascade
 
         cache_directory = self._director_cache_directory(brief)
+        follow_downstream = (str(brief.director_mode) != "i2v")
         try:
-            cascade.cascade_rerun(
+            return cascade.cascade_rerun(
                 directory, from_segment=index, total_segments=total,
                 cache_directory=cache_directory,
-                reason=f"用户换第 {index} 段（工作台）")
+                reason=f"用户换第 {index} 段（工作台）",
+                follow_downstream=follow_downstream)
         except ValueError as exc:
             raise CacheOutOfRoot(f"级联重跑被拒，没有删除任何文件：{exc}") from exc
 
@@ -1252,10 +1288,23 @@ class JobRunner:
                 await asyncio.to_thread(
                     self._frame_hint_preview, session_id, frames)
                 if branch == _BRANCH_FRAMES and frames else "")
-            # 两道「只挂待办、不起任务」的闸门：base 的帧闸门与导演台的开场首帧。
-            # 两者都不产生可等待的执行，所以 job 为 None，会话停在 awaiting_human。
-            gate_branch = branch in (
-                _BRANCH_FRAME_GATE, _BRANCH_DIRECTOR_START_GATE)
+            # 三道「只挂待办、不起任务」的闸门：base 的帧闸门、导演台的开场首帧与
+            # i2v 多段的段首帧词审批（approve）。三者都不产生可等待的执行，所以 job
+            # 为 None，会话停在 awaiting_human。#386 的审批只有 approve 是闸门；revise
+            # 要调一次模型重出词，仍走后台作业。
+            firstframe_review = (branch == _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW)
+            firstframe_redo = (firstframe_review
+                               and decision == step_machine.DECISION_REVISE)
+            # 审批通过挂的是**该段**的段图待办：事件在 mutate 之前就要构造，段号只能
+            # 在这里只读预演一次（权威段号仍由锁内的 ``_decide`` 从待办上取）。
+            review_segment = (
+                await asyncio.to_thread(
+                    self._action_item_segment_index, session_id, item_id)
+                if firstframe_review else None)
+            gate_branch = (
+                branch in (_BRANCH_FRAME_GATE, _BRANCH_DIRECTOR_START_GATE)
+                or (firstframe_review
+                    and decision == step_machine.DECISION_APPROVE))
             # 放弃一件（#282）与交图走同一个分支，但**下一步**不同：交图要跑校对，
             # 放弃之后要接下一件、或者直接进阶段 2。两处都在这里先按磁盘快照预判，
             # 只为选任务 kind 与事件文案；权威落盘仍在锁内的 ``_decide``。
@@ -1297,6 +1346,9 @@ class JobRunner:
                 kind = JOB_KIND_ASSET_LOOP
             elif branch == _BRANCH_DIRECTOR_DELIVERY:
                 kind = JOB_KIND_DELIVERY
+            elif firstframe_redo:
+                # #386：按段落意见重出段首帧词——一次模型调用，必须在后台跑。
+                kind = JOB_KIND_DIRECTOR_FIRSTFRAME
             else:
                 kind = "advance"
             # 闸门分支通过审查不产生任务；其余去向照旧。``job`` 为 None 时下面所有
@@ -1704,16 +1756,34 @@ class JobRunner:
                         raise RouteMismatch(
                             "只有导演台会话有逐段首帧图槽。")
                     ordered = sorted(current.segments, key=lambda item: item.index)
-                    current_seg = next(
+                    target_seg = next(
                         (item for item in ordered
-                         if item.status != SEGMENT_STATUS_PASSED), None)
-                    if current_seg is None or int(current_seg.index) != int(number):
+                         if int(item.index) == int(number)), None)
+                    if target_seg is None:
+                        raise FrameInvalid(f"会话里没有第 {number} 段。")
+                    from ..director.pack import START_STEM, zip_path_for
+
+                    directory = self.store.session_directory(session_id)
+                    packed = zip_path_for(directory).is_file()
+                    if packed:
+                        # 打包后的段循环仍是「轮到的这一段才给图」：每段恰好一个
+                        # 段图待办，交错提交会把图挂到别的段上。
+                        current_seg = next(
+                            (item for item in ordered
+                             if item.status != SEGMENT_STATUS_PASSED), None)
+                        if (current_seg is None
+                                or int(current_seg.index) != int(number)):
+                            raise FrameInvalid(
+                                f"第 {number} 段不是当前段：段首图只能交给轮到的这一段。")
+                    elif str(target_seg.status) != SEGMENT_STATUS_PENDING:
+                        # 打包前的先图后词阶段（#386）：段 2..N 的审批可以交错进行，
+                        # 所以不要求「当前段」；但只给还没通过的 pending 段交图。
                         raise FrameInvalid(
-                            f"第 {number} 段不是当前段：段首图只能交给轮到的这一段。")
+                            f"第 {number} 段当前是 {target_seg.status}，不能再交段首图。")
                     from ..director.frames import (
                         FIRST_SEGMENT_TYPE, needs_first_frame_image)
 
-                    segment_type = str(current_seg.segment_type or "")
+                    segment_type = str(target_seg.segment_type or "")
                     if (not segment_type
                             or segment_type == FIRST_SEGMENT_TYPE
                             or not needs_first_frame_image(
@@ -1723,15 +1793,79 @@ class JobRunner:
                             "开场首帧走 director_start_image，其余段按给图契约判。")
                     image_path = self.store.resolve_image_asset(
                         session_id, submitted_image)
-                    # 路径记进本段首帧词的 sidecar（#158）：尾帧词要拿它当参考，续跑
-                    # 那一轮也要靠它知道这一段该是什么画幅。
+                    # 图要落进导演包认的 ``assets/NN/start.*``：打包器 i2v 逐段只读
+                    # 这个落点，只把路径记进 sidecar 会让「交过图」与「包里有图」
+                    # 两件事分家（#383 / #386）。同一 stem 的其他扩展名由它清掉。
                     from ..director.firstframe import record_first_frame_image
+                    from ..ui.wizard_director import store_director_still
 
+                    stored = store_director_still(
+                        image_path, directory, START_STEM, segment=int(number))
+                    # 路径记进本段首帧词的 sidecar（#158）：尾帧词要拿它当参考，续跑
+                    # 那一轮也要靠它知道这一段该是什么画幅。记**复制后的落点**——
+                    # 读图（#381）与打包读的是同一张。
                     record_first_frame_image(
-                        self.store.session_directory(session_id), int(number),
-                        image_path)
+                        directory, int(number), stored)
                     recorded_decision = (
                         step_machine.DECISION_SUBMIT_SEGMENT_IMAGE)
+                elif target.kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
+                    # i2v 多段的段首帧词审批（#386）。approve＝词通过，挂该段的
+                    # ``director_segment_image``（不调模型）；revise＝把本段意见记进
+                    # 按段台账，由专用作业重出词后**重新挂本待办**再审。
+                    number = target.segment_index
+                    if number is None:
+                        raise FrameInvalid(
+                            "这条 director_firstframe_review 待办缺段号，无法核对。")
+                    from ..director.firstframe import (
+                        FIRSTFRAME_REVISION_LAYER,
+                        add_firstframe_revision,
+                        firstframe_path,
+                    )
+
+                    directory = self.store.session_directory(session_id)
+                    if not firstframe_path(directory, int(number)).is_file():
+                        raise FrameInvalid(
+                            f"第 {number} 段的段首帧词文件不见了："
+                            "先推进一次补齐，再审批。")
+                    if decision == step_machine.DECISION_APPROVE:
+                        if revisions:
+                            raise FrameInvalid(
+                                "段首帧词通过不接受 revisions：要改请选 revise。")
+                        if frames is not None or video_asset_id is not None:
+                            raise FrameInvalid(
+                                "段首帧词审批不接受 frames/video_asset_id。")
+                        if (asset_id is not None or start_asset_id is not None
+                                or end_asset_id is not None):
+                            raise FrameInvalid(
+                                "段首帧词审批不交图：approve 之后会挂出本段段图待办。")
+                        new_item = ActionItemOut(
+                            item_id=created_item_id,
+                            kind=step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE,
+                            status="pending", created_at=now,
+                            segment_index=int(number))
+                        recorded_decision = step_machine.DECISION_APPROVE
+                    elif decision == step_machine.DECISION_REVISE:
+                        if not revisions:
+                            raise FrameInvalid("段首帧词修订至少要给一条意见。")
+                        if frames is not None or video_asset_id is not None:
+                            raise FrameInvalid(
+                                "段首帧词修订不接受 frames/video_asset_id。")
+                        if (asset_id is not None or start_asset_id is not None
+                                or end_asset_id is not None):
+                            raise FrameInvalid(
+                                "段首帧词修订不接受图片素材：先把词改对，再生成图。")
+                        for revision in revisions:
+                            if revision["layer"] != FIRSTFRAME_REVISION_LAYER:
+                                raise FrameInvalid(
+                                    "段首帧词只开画面级修订（layer=frame）："
+                                    "设定问题请回阶段 1 重跑。")
+                            add_firstframe_revision(
+                                directory, int(number), revision["text"])
+                        holder["number"] = int(number)
+                        recorded_decision = step_machine.DECISION_REVISE
+                    else:
+                        raise FrameInvalid(
+                            "director_firstframe_review 待办需要 decision=approve 或 revise。")
                 elif target.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
                     # 交付归档（D8 §12 / #266）：成片 mp4 + 最终包 zip，两个都必填。
                     # 两条校验在**这里**同步跑（AC 要 422，不能等异步 job）：包段数
@@ -1815,9 +1949,12 @@ class JobRunner:
                 if "asset_ledger" in holder:
                     # 素材图回交：台账条目记下「刚交的那张待校对图」，与决议同一笔落盘。
                     changes["asset_ledger"] = holder["asset_ledger"]
-                if decision == step_machine.DECISION_REVISE:
+                if (decision == step_machine.DECISION_REVISE
+                        and not firstframe_review):
                     # 累积语义只住 user_revisions.py（begin_round + record_user_revision）；
-                    # 这里不另造轮次号，也不改清单形状。
+                    # 这里不另造轮次号，也不改清单形状。段首帧词是**按段**台账（#381），
+                    # 已经在上面的分支里写进 firstframe-revisions.json，不能再往阶段 1
+                    # 的整片修订清单里塞一份（键不同、生命周期也不同）。
                     from ..user_revisions import record_user_revision
 
                     if stage_state is None:
@@ -1897,13 +2034,22 @@ class JobRunner:
                 events.insert(0, EventDraft(
                     "job.started", {"kind": job.kind}, job_id=job.job_id))
             if gate_branch:
+                # 新待办的 kind 必须与实际创建的那条一致：三道闸门各挂不同的卡，
+                # 事件里写错 kind 会让重放把一条段图待办补成开场首帧。
+                created_kind = (
+                    step_machine.ACTION_FRAME_SUBMISSION
+                    if branch == _BRANCH_FRAME_GATE
+                    else step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
+                    if firstframe_review
+                    else step_machine.ACTION_DIRECTOR_START_IMAGE)
+                created_payload: dict[str, Any] = {
+                    "item_id": created_item_id, "kind": created_kind}
+                if firstframe_review and review_segment is not None:
+                    # 重放要靠段号把卡片放回第 N 段；缺了它，快照落后时那条段图
+                    # 待办会变成「当前轮到的段」，用户可能把图交给错的段。
+                    created_payload["segment_index"] = int(review_segment)
                 events.append(EventDraft(
-                    "action_item.created",
-                    {"item_id": created_item_id,
-                     "kind": (step_machine.ACTION_FRAME_SUBMISSION
-                              if branch == _BRANCH_FRAME_GATE
-                              else step_machine.ACTION_DIRECTOR_START_IMAGE)},
-                    job_id=None))
+                    "action_item.created", created_payload, job_id=None))
 
             await asyncio.to_thread(
                 self.store.mutate, session_id, _decide, events=events)
@@ -1927,6 +2073,11 @@ class JobRunner:
             elif restore:
                 # 恢复原文与改词同形：自己的执行入口、件号来自锁内 ``_decide``。
                 coroutine = self._run_asset_restore(
+                    session_id, job.job_id, event, int(holder["number"]))
+            elif firstframe_redo:
+                # 段首帧词按段重出（#386）：与改词同形——自己的执行入口，段号由锁内
+                # ``_decide`` 写进 holder；不挤进 ``_resume_step`` 的按盘判据。
+                coroutine = self._run_director_firstframe_redo(
                     session_id, job.job_id, event, int(holder["number"]))
             elif branch in (_BRANCH_SEGMENT_VIDEO, _BRANCH_ASSET_LOOP,
                           _BRANCH_ASSET_EXTRA,
@@ -1977,6 +2128,8 @@ class JobRunner:
             return _BRANCH_DIRECTOR_START_IMAGE
         if kind == step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE:
             return _BRANCH_DIRECTOR_SEGMENT_IMAGE
+        if kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
+            return _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW
         if kind == step_machine.ACTION_DIRECTOR_DELIVERY:
             return _BRANCH_DIRECTOR_DELIVERY
         if (kind == step_machine.ACTION_STAGE1_REVIEW
@@ -1991,6 +2144,25 @@ class JobRunner:
                 return (_BRANCH_DIRECTOR_START_GATE
                         if session.brief.is_director else _BRANCH_FRAME_GATE)
         return _BRANCH_REVIEW
+
+    def _action_item_segment_index(
+        self, session_id: str, item_id: str,
+    ) -> int | None:
+        """锁外只读预演：这条待办属于第几段（#386 的审批事件要带段号）。
+
+        只用于**构造事件载荷**；权威段号仍由锁内的 ``_decide`` 从刚读到的那条待办上
+        取。待办建好后 kind 与段号都不再改写，所以这里读到的一定是同一个值。
+        读不到会话/待办返回 ``None``，事件就只带 kind（不让一次预演出错把决议打红）。
+        """
+        session = load_session(self.store.session_directory(session_id))
+        if session is None:
+            return None
+        target = next(
+            (item for item in session.action_items
+             if str(item.get("item_id")) == item_id), None)
+        if target is None or target.get("segment_index") is None:
+            return None
+        return int(target["segment_index"])
 
     def _frame_hint_preview(
         self, session_id: str, frames: Mapping[str, str] | None,
@@ -3276,9 +3448,22 @@ class JobRunner:
                 # ``write_asset_budget`` 本身不写文件。续跑不重写预算——那是规划期
                 # 的产物，重写会用「现在的台账」覆盖「当初定案的那份」。
                 write_asset_budget(directory, context.budget)
+        hard_cuts = self._director_hard_cut_segments(plan)
+        descriptions: dict[int, str] | None = None
+        if hard_cuts:
+            # 先图后词的顺序是契约（ADR 0043）：段 2..N 的**首帧词**先批量产出、挂
+            # 审批待办；段图齐了、读完图，才拿逐段起点描述去写它们的段词。
+            self._write_director_firstframe_batch(
+                session_id, job_id, cancel_event, session, plan, directory)
+            descriptions = self._director_segment_start_descriptions(
+                session_id, plan, directory)
         written = self._write_director_project(
             session_id, job_id, cancel_event, session, state, mode,
-            directory, plan, context)
+            directory, plan, context,
+            # 描述齐了才允许写硬切段词；还没齐就只写第 1 段，等用户在各自图交回后
+            # 由下一次阶段 2 job 续写（N=1 时 hard_cuts 为空，走原路径）。
+            opening_only=bool(hard_cuts) and descriptions is None,
+            segment_start_descriptions=descriptions)
         for item in written:
             self.store.register_artifact(
                 session_id, director_segment_prompt_name(item.index), job_id=job_id)
@@ -3474,18 +3659,28 @@ class JobRunner:
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, session: Any, state: dict[str, Any],
         mode: str, directory: Path, plan: Any,
-        context: _DirectorWriteContext | None,
+        context: _DirectorWriteContext | None, *,
+        opening_only: bool = False,
+        segment_start_descriptions: dict[int, str] | None = None,
     ) -> list[Any]:
         """写缺的段词（已在盘上的一段都不碰）并交回本轮写出的清单。
 
         ``context`` 为 ``None`` ＝ 本轮是续跑（没有重新规划）：此时按**本会话**的
         盘上事实现建上下文，绝不读任何实例级残留。
+
+        ``opening_only`` 只服务 i2v 多段的阶段 2 首轮（#386）：段 2..N 的段首帧图
+        还没交，硬切段词缺「本段起点画面」事实，写不了也不该写。这里只写第 1 段；
+        用户在各自图交回、读完图后，下一次阶段 2 再把缺的硬切段一次补齐。
+
+        ``segment_start_descriptions`` 是硬切段的逐段起点描述（#382）；只在图都齐了
+        之后由调用方传进来，缺项由写段入口点名报错，这里不兜底猜。
         """
         from ..director.prompts import segment_path, write_director_segments
 
         missing = [
             segment for segment in plan.segments
-            if not segment_path(directory, segment.index).is_file()
+            if (not opening_only or segment.index == 1)
+            and not segment_path(directory, segment.index).is_file()
         ]
         if not missing:
             return []
@@ -3519,6 +3714,21 @@ class JobRunner:
                 llm = StubChatModel(director_segment_reply())
             else:
                 llm = build_chat_model()
+            if opening_only:
+                # i2v 多段首轮只写第 1 段（#386）。不能走
+                # ``write_director_segments``——它按整表逐段写，硬切段缺起点描述会
+                # 点名报错；也不能传「只含第 1 段的子 plan」——表头与开场句都读
+                # ``len(plan.segments)``，子 plan 会把「Segment 1/2」写成「1/1」、
+                # 把「用户提供的首帧图」写成「全片只有这一段」。
+                written = self._write_director_opening_segment(
+                    plan, missing[0], context, directory)
+                # 从这里直接收尾：余下的整表路径不该把第 1 段再写一次（已落盘）。
+                if cancel_event.is_set():
+                    raise JobCancelled(DIRECTOR_WRITE_NODE)
+                self._emit_progress(
+                    session_id, job_id, DIRECTOR_WRITE_NODE, "done",
+                    stage=step_machine.STEP_STAGE2)
+                return written
             written = write_director_segments(
                 plan, llm=llm, session_dir=directory,
                 shot_table=context.shot_table,
@@ -3530,6 +3740,8 @@ class JobRunner:
                 # 各自的那一份），首写与续写同源、互不串味。
                 start_frame=context.start_frame,
                 start_frame_description=context.start_frame_description,
+                # #382：硬切段只认映射里本段自己的起点描述；缺项由组装口点名。
+                segment_start_descriptions=segment_start_descriptions,
                 # #298：两个上下文块从**同一份**写段上下文取值，首写与续跑同源。
                 revision_context=context.revision_context,
                 visual_decision=context.visual_decision,
@@ -3542,6 +3754,184 @@ class JobRunner:
             session_id, job_id, DIRECTOR_WRITE_NODE, "done",
             stage=step_machine.STEP_STAGE2)
         return written
+
+    @staticmethod
+    def _director_hard_cut_segments(plan: Any) -> list[Any]:
+        """i2v 多段的硬切段（段 2..N）：只有这些段要先图后词（ADR 0043）。
+
+        判据问给图契约（``needs_first_frame_image``），不写段类型字面量：段表若把
+        第 2 段写成别的类型，i2v 的规划校验早已拒绝，这里不应「猜一个类型」。
+        """
+        from ..director.frames import needs_first_frame_image
+
+        if plan.mode != "i2v":
+            # fl2v 的 camera_cut/ending 也有首帧槽，但它们是段循环里逐段产词、逐段
+            # 交图的连续段，不是「一次挂出 N 段词等审批」的硬切段；先图后词只属于
+            # i2v 多段（ADR 0043）。按段类型判不够——camera_cut 在两种模式下都合法。
+            return []
+        return [
+            segment for segment in plan.segments
+            if segment.index > 1
+            and needs_first_frame_image(segment.type, plan.mode)
+        ]
+
+    def _write_director_firstframe_batch(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, session: Any, plan: Any,
+        directory: Path,
+    ) -> list[int]:
+        """批量补齐段 2..N 的段首帧词（#386）：盘上已有就跳过，失败点名段号即中止。
+
+        为什么失败要中止整个阶段 2，而不是像 CLI 批量入口那样「记 failed 继续」：
+        工作台的下一步是**挂审批待办**——缺词的段没有可审的东西，继续挂出来的是一张
+        指向空文件的卡。CLI 不阻塞其余段的词（ADR 0043 零依赖），工作台这里宁可整次
+        失败、让用户重推（重推只补缺，不重付已写出的段）。
+        """
+        from ..director.firstframe import firstframe_path, write_firstframe_prompts
+
+        segments = self._director_hard_cut_segments(plan)
+        if not segments:
+            return []
+        node = "director_firstframe_batch"
+        self._emit_progress(
+            session_id, job_id, node, "started",
+            stage=step_machine.STEP_STAGE2)
+        self._write_active_job(session_id, job_id, node)
+        written: list[int] = []
+        if self.fake_pipeline:
+            from . import fake_pipeline
+
+            for segment in segments:
+                path = firstframe_path(directory, segment.index)
+                if path.is_file():
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_text(
+                    path,
+                    fake_pipeline.director_firstframe_prompt(segment).rstrip() + "\n")
+                written.append(segment.index)
+        else:
+            from ..image_config import load_frame_image_model
+
+            results = write_firstframe_prompts(
+                plan, llm=build_chat_model(),
+                shot_table=str(session.stage_state.get("shot_table") or ""),
+                brief=session.brief, session_dir=directory,
+                model=load_frame_image_model(), state=session.stage_state)
+            failures = [
+                str(result.error or f"第 {result.position} 段段首帧词没有产出")
+                for result in results if result.status == "failed"]
+            if failures:
+                raise RuntimeError("；".join(failures))
+            written = [
+                result.position for result in results
+                if result.status == "written"]
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+        for number in written:
+            self.store.register_artifact(
+                session_id, director_first_frame_prompt_name(number), job_id=job_id)
+        self._emit_progress(
+            session_id, job_id, node, "done",
+            stage=step_machine.STEP_STAGE2)
+        return written
+
+    def _director_segment_start_descriptions(
+        self, session_id: str, plan: Any, directory: Path,
+    ) -> dict[int, str] | None:
+        """硬切段的逐段起点画面描述（#382）：**每一段**的段图都交回并读到了才返回。
+
+        任何一段缺图就返回 ``None``——调用方据此只写第 1 段，等用户在各自图交回后
+        再续写。返回时每段一项；读图失败（模型/图片坏了）照常抛错，阶段 2 job 失败，
+        绝不带着「起点靠猜」的硬切段词往下走。
+        """
+        from ..director.firstframe import get_segment_first_frame_description
+        from ..director.pack import start_still
+
+        segments = self._director_hard_cut_segments(plan)
+        if not segments:
+            return None
+        descriptions: dict[int, str] = {}
+        for segment in segments:
+            still = start_still(directory, segment.index)
+            if still is None:
+                return None
+            if self.fake_pipeline:
+                from . import fake_pipeline
+
+                descriptions[segment.index] = (
+                    fake_pipeline.director_firstframe_still_description(segment))
+                continue
+            description = get_segment_first_frame_description(
+                directory, segment.index, image_path=still)
+            if description is None or not str(description).strip():
+                return None
+            descriptions[segment.index] = str(description)
+        return descriptions
+
+    def _write_director_opening_segment(
+        self, plan: Any, segment: Any, context: _DirectorWriteContext,
+        directory: Path,
+    ) -> list[Any]:
+        """只写第 1 段（i2v 多段首轮，#386）：走与批量写段同一套校验与硬失败。
+
+        为什么不用 ``write_director_segment``（公开单段入口）：它不收开场首帧图的两个
+        事实（``start_frame`` / ``start_frame_description``，#322），第 1 段的
+        「开场首帧画面」块会静默消失。为什么不能传「只含第 1 段的子 plan」：表头与
+        开场句读 ``len(plan.segments)``，子 plan 会把「Segment 1/2」写成「1/1」、
+        把「用户提供的首帧图」写成「全片只有这一段」。所以这里复用批量入口的
+        组装与有界重写（``build_segment_request`` + ``_write_validated``），只把
+        落盘循环缩到这一段；缺陷（单段公开入口缺首帧事实）已写进 #386 报告。
+        """
+        from ..director.prompts import (
+            DIRECTOR_SEGMENT_WRITER_ROLE,
+            DirectorSegmentRejectedError,
+            _resolve_visual_decision,
+            _write_validated,
+            build_segment_request,
+            rejected_segment_path,
+            segment_path,
+            write_segment_assets,
+        )
+
+        sections = (
+            context.sections.as_mapping() if context.sections is not None else None)
+        # 「字符串或按段工厂」的求值口径只有 ``director/prompts`` 那一处，别在这里
+        # 复写一份 callable 判据（块首镜头号按段变化，写错一份就整块注错段）。
+        visual = _resolve_visual_decision(context.visual_decision, segment)
+        request = build_segment_request(
+            plan, segment, shot_table=context.shot_table, sections=sections,
+            film_end=context.film_end,
+            film_end_description=context.film_end_description,
+            start_frame=context.start_frame,
+            start_frame_description=context.start_frame_description,
+            revision_context=context.revision_context,
+            visual_decision=visual)
+        result = _write_validated(
+            plan, segment, llm=build_chat_model(), base_request=request,
+            sections=sections, role=DIRECTOR_SEGMENT_WRITER_ROLE,
+            label=f"第 {segment.index} 段导演台写段",
+            registry=context.registry, budget=context.budget,
+            previous_text="")
+        if result is None:
+            raise RuntimeError(
+                f"第 {segment.index} 段导演台写段调用失败："
+                "失败原因见上一行警告；已落盘的段可续跑复用")
+        text, issues, record = result
+        errors = tuple(issue for issue in issues if issue.severity == "error")
+        if errors:
+            rejected = rejected_segment_path(directory, segment.index)
+            rejected.parent.mkdir(parents=True, exist_ok=True)
+            rejected.write_text(text.rstrip() + "\n", encoding="utf-8")
+            raise DirectorSegmentRejectedError(segment.index, errors, rejected)
+        path = segment_path(directory, segment.index)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.rstrip() + "\n", encoding="utf-8")
+        if record is not None:
+            write_segment_assets(directory, {segment.index: record})
+        from types import SimpleNamespace
+
+        return [SimpleNamespace(index=segment.index, path=path)]
 
     def _summarize_stage2_prompt(self, session_id: str, job_id: str, prompt: str,
                                  cancel_event: threading.Event) -> None:
@@ -5409,6 +5799,137 @@ class JobRunner:
             stage=step_machine.STEP_SEGMENTING)
         return {"number": number, "skipped": False}
 
+    async def _run_director_firstframe_redo(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> None:
+        """段首帧词按段重出的后台执行（#386）：自己的执行入口，不走 ``_resume_step``。
+
+        失败照常落成 job.failed（会话 failed）；下一次 advance 会回到阶段 2，闸门看到
+        最近一次决议是 revise，会重新挂一条审批待办并写明「重出没有完成」——用户不会
+        停在一张已决议、没有出路的卡上。
+        """
+        try:
+            result = await asyncio.to_thread(
+                self._execute_director_firstframe_redo,
+                session_id, job_id, cancel_event, number)
+        except JobCancelled as exc:
+            await asyncio.to_thread(
+                self._finish_cancelled, session_id, job_id, exc.node)
+        except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
+            logger.exception("段首帧词重出失败：%s / %s", session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id, error_code(exc), str(exc))
+        else:
+            await asyncio.to_thread(
+                self._finish_director_firstframe_redo,
+                session_id, job_id, result)
+        finally:
+            await asyncio.to_thread(self._cleanup, session_id, job_id)
+
+    def _execute_director_firstframe_redo(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> dict[str, Any]:
+        """按本段累积意见重出段首帧词，落盘并重新登记（#386）。
+
+        真实路径走 #381 的 ``redo_firstframe_prompt``（读按段意见、推进轮次、写重出
+        留痕）；桩路径不建模型，固定正文后附上本段意见清单——工作台用例要能观察到
+        「改的是这一段」，轮次台账的语义仍由 #381 的单测钉住。
+        """
+        from ..director.firstframe import (
+            firstframe_path,
+            firstframe_revisions_for,
+            redo_firstframe_prompt,
+        )
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        _plan, segment = self._director_plan_segment(directory, number)
+        path = firstframe_path(directory, number)
+        if not path.is_file():
+            raise RuntimeError(
+                f"第 {number} 段的段首帧词文件不见了：没有可修订的底稿")
+        node = f"director_firstframe-{number:02d}"
+        self._emit_progress(
+            session_id, job_id, node, "started",
+            stage=step_machine.STEP_STAGE2)
+        self._write_active_job(session_id, job_id, node)
+        if self.fake_pipeline:
+            from . import fake_pipeline
+
+            text = fake_pipeline.director_firstframe_prompt(segment)
+            revisions = [
+                str(entry.get("text") or "").strip()
+                for entry in firstframe_revisions_for(directory, number)]
+            revisions = [entry for entry in revisions if entry]
+            if revisions:
+                text = text.rstrip() + "\n\n本段修订：" + "；".join(revisions)
+            atomic_write_text(path, text.rstrip() + "\n")
+        else:
+            from ..image_config import load_frame_image_model
+
+            written = redo_firstframe_prompt(
+                segment, llm=build_chat_model(),
+                shot_table=str(session.stage_state.get("shot_table") or ""),
+                brief=session.brief, session_dir=directory,
+                model=load_frame_image_model(), state=session.stage_state)
+            if not written:
+                raise RuntimeError(
+                    f"第 {number} 段段首帧词重出没有产出"
+                    "（调用失败或回复里没有正文）")
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+        self.store.register_artifact(
+            session_id, director_first_frame_prompt_name(number), job_id=job_id)
+        self._emit_progress(
+            session_id, job_id, node, "done",
+            stage=step_machine.STEP_STAGE2)
+        return {"number": number}
+
+    def _finish_director_firstframe_redo(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> None:
+        """重出成功：重开该段的段首帧词审批待办（#386）。
+
+        同一段最多一条待审：先收掉该段同 kind 的未决旧项再挂新的。会话回
+        awaiting_human——审批是一个人的动作，不需要再跑 job。
+        """
+        number = int(result["number"])
+        item = ActionItemOut(
+            item_id=uuid.uuid4().hex,
+            kind=step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+            status="pending", created_at=_now(), segment_index=number,
+            reason="已按本段意见重出段首帧词，请再审。")
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            kept = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not (existing.kind
+                        == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW
+                        and existing.status == "pending"
+                        and existing.segment_index == number)]
+            kept.append(item.model_dump(mode="json"))
+            return {
+                "status": step_machine.STATUS_AWAITING_HUMAN,
+                "jobs": self._succeed_job(
+                    detail, job_id, detail_text="已按本段意见重出段首帧词"),
+                "action_items": kept,
+            }
+
+        self.store.mutate(session_id, _apply, events=[
+            EventDraft("job.succeeded",
+                       {"next": step_machine.STATUS_AWAITING_HUMAN}, job_id=job_id),
+            EventDraft(
+                "action_item.created",
+                {"item_id": item.item_id, "kind": item.kind,
+                 "segment_index": number, "reason": item.reason},
+                job_id=job_id),
+        ])
+
     def _director_start_image(
         self, directory: Path, plan: Any, segment: Any,
     ) -> Path:
@@ -5874,6 +6395,15 @@ class JobRunner:
         next_job: JobSummary | None = None
         director = bool(result.get("director"))
         if director:
+            # i2v 多段（#386）：段 2..N 的词审批与段图还没走完时**不能打包**——
+            # 打包器要求每段都有 assets/NN/start，且段词要拿本段首帧读图结果。
+            # 闸门先把缺的待办一次挂出、会话停在 awaiting_human；全部齐了才返回
+            # None、照旧接打包（N=1 没有硬切段，这条恒为 None，原路径不变）。
+            gate_items = self._director_firstframe_gate(session_id)
+            if gate_items is not None:
+                self._finish_director_stage2_gate(
+                    session_id, job_id, result, gate_items)
+                return None
             # 导演台阶段 2 的成功不等于交付：立刻接上**打包**（#263）。与长片的
             # 「阶段 2 后接分段规划」同一形态——新任务摘要与旧任务的 ``succeeded``
             # 在同一次落盘里写出，读者看不到「已成功却没人接」的中间态。
@@ -5913,6 +6443,142 @@ class JobRunner:
                 "job.started", {"kind": next_job.kind}, job_id=next_job.job_id))
         self.store.mutate(session_id, _apply, events=events)
         return next_job
+
+    def _director_firstframe_gate(
+        self, session_id: str,
+    ) -> list[ActionItemOut] | None:
+        """i2v 多段阶段 2 的「先图后词」闸门：还缺什么待办，返回什么；齐了返回 None。
+
+        判据全在盘上（段首帧词、段图、读图后写出的段词）与快照的审批记录：
+        - 没有审批记录的硬切段 → 挂 ``director_firstframe_review``；
+        - 已 approve 但段图还没交 → 挂（或已在等的）``director_segment_image``；
+        - 审批仍 pending → 等；
+        - 最近一次是 revise（重出作业失败/被取消）→ 重新挂审批，不让会话死在一张
+          已决议的卡上。
+
+        返回 ``None`` 表示闸门全部放行（可以打包）；返回``[]`` 表示仍需等待但这次
+        没有新待办要挂。两者语义不同，调用方不能把它当同一个真假值用。
+        """
+        from ..director.firstframe import firstframe_path
+        from ..director.pack import start_still
+        from ..director.planning import plan_path, read_plan_json
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        try:
+            plan = read_plan_json(plan_path(directory))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"导演台段表读不回来，无法推进先图后词：{exc}") from exc
+        segments = self._director_hard_cut_segments(plan)
+        if not segments:
+            return None
+        latest_review: dict[int, dict[str, Any]] = {}
+        pending_images: set[int] = set()
+        for item in session.action_items:
+            kind = str(item.get("kind") or "")
+            number = item.get("segment_index")
+            if number is None:
+                continue
+            number = int(number)
+            if kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
+                # 同一段可能被重出多次：列表按创建顺序追加，后者才是最近一次。
+                latest_review[number] = dict(item)
+            elif (kind == step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
+                  and str(item.get("status")) == "pending"):
+                pending_images.add(number)
+        items: list[ActionItemOut] = []
+        blocking = False
+        for segment in segments:
+            if not firstframe_path(directory, segment.index).is_file():
+                raise RuntimeError(
+                    f"第 {segment.index} 段的段首帧词还没写出："
+                    "先推进一次补齐，再进入审批/打包")
+            review = latest_review.get(segment.index)
+            image_present = start_still(directory, segment.index) is not None
+            if review is None:
+                blocking = True
+                items.append(ActionItemOut(
+                    item_id=uuid.uuid4().hex,
+                    kind=step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+                    status="pending", created_at=_now(),
+                    segment_index=segment.index))
+                continue
+            if str(review.get("status")) == "pending":
+                blocking = True
+                continue
+            if str(review.get("decision")) == step_machine.DECISION_APPROVE:
+                if not image_present:
+                    blocking = True
+                    if segment.index not in pending_images:
+                        items.append(ActionItemOut(
+                            item_id=uuid.uuid4().hex,
+                            kind=step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE,
+                            status="pending", created_at=_now(),
+                            segment_index=segment.index))
+                continue
+            # 最近一次是 revise：重出没落地（作业失败/取消）。再挂一次审批——用户
+            # 可以再审一次或重新提意见，会话不能停在一张已决议、没有出路的卡上。
+            blocking = True
+            items.append(ActionItemOut(
+                item_id=uuid.uuid4().hex,
+                kind=step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+                status="pending", created_at=_now(),
+                segment_index=segment.index,
+                reason="上一次按意见重出没有完成；请再审一次，或重新提意见后重出。"))
+        if not blocking:
+            return None
+        return items
+
+    def _finish_director_stage2_gate(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+        items: list[ActionItemOut],
+    ) -> None:
+        """阶段 2 收尾但不打包：挂出缺的审批/段图待办，会话停在 awaiting_human。
+
+        同一段可能在上一次失败后留下一条 pending 审批（例如重出失败重推）——先收掉
+        同 kind 未决旧项，再挂这次的新项，保证「每段最多一条待审的段首帧词」。
+        """
+        created_events = [
+            EventDraft(
+                "action_item.created",
+                {"item_id": item.item_id, "kind": item.kind,
+                 "segment_index": item.segment_index},
+                job_id=job_id)
+            for item in items]
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            # 只替换**这次要重挂的段**的旧未决审批：其它段可能还在等用户审，
+            # 一次阶段 2 续跑（例如交完第 2 段图）不该把第 3 段的审批卡抹掉。
+            replaced = {
+                int(item.segment_index) for item in items
+                if item.kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW
+                and item.segment_index is not None}
+            kept = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not (existing.kind
+                        == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW
+                        and existing.status == "pending"
+                        and existing.segment_index in replaced)]
+            kept.extend(item.model_dump(mode="json") for item in items)
+            return {
+                "status": step_machine.STATUS_AWAITING_HUMAN,
+                "stage_state": result["state"],
+                "brief": result["brief"],
+                "variant_downgraded": result["variant_downgraded"],
+                "jobs": self._succeed_job(detail, job_id),
+                "segments": result["segments"],
+                "action_items": kept,
+            }
+
+        events = [
+            EventDraft("job.succeeded",
+                       {"next": step_machine.STATUS_AWAITING_HUMAN}, job_id=job_id),
+            *created_events,
+        ]
+        self.store.mutate(session_id, _apply, events=events)
 
     def _finish_segment_planning(self, session_id: str, job_id: str,
                                  segments: list[dict[str, Any]]) -> JobSummary | None:

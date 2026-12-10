@@ -96,6 +96,7 @@ const NODE_LABELS: Record<string, string> = {
   segment_plan: '分段规划',
   segment_assemble: '拼接',
   director_plan: '段规划',
+  director_firstframe_batch: '批量段首帧词',
   director_segment_write: '段写词',
   director_pack: '打包',
   director_delivery: '交付归档',

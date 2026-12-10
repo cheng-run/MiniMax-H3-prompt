@@ -25,6 +25,8 @@ const props = defineProps<{
   // 导演台的总长落位说明（D8 §6.1 / #262）：目标帧不可达时点名「目标 / 实际 / 差」。
   // 服务端从 director/plan.json 现读派生，base/ref 恒为空表。
   directorNotes?: string[]
+  // 导演台生成模式（#386）：i2v 多段重跑只作废本段，段落文案要按模式区分。
+  directorMode?: string
 }>()
 
 const passedCount = computed(
@@ -117,6 +119,7 @@ function startFrameFor(index: number): ArtifactInfo | null {
           :start-frame-artifact="startFrameFor(segment.index)"
           :can-resubmit="canResubmit"
           :is-director="isDirector"
+          :director-mode="directorMode ?? ''"
           @refresh="emit('refresh')"
         />
       </li>

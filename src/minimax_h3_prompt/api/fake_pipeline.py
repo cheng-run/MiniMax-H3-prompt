@@ -507,6 +507,24 @@ def director_plan(mode: str, total_s: float) -> Any:
             give_images=give_images_for(segment_type, mode),
         )
 
+    if mode == "i2v" and float(total_s) > 24:
+        # 三段形态（#386 的 N≥3 分支）：只用来验证「一段交图后其余段的审批卡仍在」，
+        # 不追求时长精确——段表校验在规划期已经通过，这里只造形状。
+        i2v_triple = (
+            _segment(1, "opening", 0, 107, 107),
+            _segment(2, "hard_cut", 107, 107, 107),
+            _segment(3, "hard_cut", 214, 107, 107),
+        )
+        return DirectorPlan(mode=mode, total_frames=321, segments=i2v_triple)
+    if mode == "i2v" and float(total_s) > 10:
+        # #386：i2v 多段必须先走「先图后词」——段 1 开场 + 段 2 硬切，两段各 107 帧
+        # （17×6+5，无引导导出＝声明）。单段分支保持原样：短 i2v 用例（4 秒）走的是
+        # 「阶段 2 直接进视频待办」的旧路径，多造段会让那些用例多等两轮审批。
+        i2v_pair = (
+            _segment(1, "opening", 0, 107, 107),
+            _segment(2, "hard_cut", 107, 107, 107),
+        )
+        return DirectorPlan(mode=mode, total_frames=214, segments=i2v_pair)
     if mode == "fl2v" and float(total_s) > 10:
         segments = (
             _segment(1, "opening", 0, 107, 107),
@@ -542,6 +560,17 @@ def director_firstframe_prompt(segment: Any) -> str:
     """
     return (
         f"第 {segment.index} 段段首帧（桩管线）：雨夜老城街口，撑黑伞的成年女性，"
+        "中景，冷蓝霓虹侧逆光，写实电影感")
+
+
+def director_firstframe_still_description(segment: Any) -> str:
+    """桩段首帧读图结果（#386）：真实路径读用户交回的图，桩给固定的画面事实。
+
+    读取结果只喂给写段请求的「本段起点画面」块（#382）；桩不建视觉模型、也不打开
+    文件，正文仍走真实写段落盘路径。
+    """
+    return (
+        f"第 {segment.index} 段首帧图（桩管线）：雨夜老城街口，撑黑伞的成年女性，"
         "中景，冷蓝霓虹侧逆光，写实电影感")
 
 

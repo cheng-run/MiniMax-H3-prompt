@@ -45,6 +45,10 @@ const props = defineProps<{
   // 导演台换段是**级联**：服务端作废第 N..末段并删缓存，随后起段任务重生成按需词，
   // 这次没有待办可立刻返回。前端据此给一句「在准备」而不是等一个不存在的待办。
   isDirector: boolean
+  // 导演台生成模式（#386）：i2v 多段的重跑**只作废本段**，fl2v 仍是级联。文案要
+  // 与后端 `cascade.affected_segments(follow_downstream=...)` 的判据同步，否则界面
+  // 会告诉用户「后面全废了」，而实际后面的通过行还在。
+  directorMode?: string
 }>()
 
 const emit = defineEmits<{ refresh: [] }>()
@@ -65,6 +69,8 @@ function statusLabel(status: string): string {
 // 页面上只读展示。没有 ``segment_type`` 的段（base/ref）整块不渲染。
 const SEGMENT_TYPE_LABELS: Record<string, string> = {
   opening: '开场',
+  // i2v 多段（#380 / ADR 0043）：第 2..N 段是硬切段，每段各带首帧图。
+  hard_cut: '硬切',
   continue: '续接',
   camera_same: '运镜（同机位）',
   camera_cut: '切镜',
@@ -100,6 +106,12 @@ const reopenError = ref<string | null>(null)
 // 导演台换段没有立刻返回的待办：段任务在后台重生成按需词，然后才挂视频待办。
 // 待办出现（或段进入等视频）就收起这句提示，刷新本身仍由快照/SSE 驱动。
 const preparing = ref(false)
+// i2v 多段的重跑不级联（#384 / #386）：第 k 段重出只作废自己，后面的段保持通过。
+const preparingHint = computed(() =>
+  props.directorMode === 'i2v'
+    ? '正在重出本段按需词…只会作废本段，其余段仍算通过。完成后会挂出本段视频待办。'
+    : '正在准备本段按需词…完成后会挂出本段视频待办。',
+)
 
 async function reopen(): Promise<void> {
   if (reopening.value) {
@@ -291,9 +303,7 @@ async function submitVideo(): Promise<void> {
       </Button>
     </header>
     <ErrorNotice v-if="reopenError" :message="reopenError" />
-    <p v-if="preparing" role="status" class="muted">
-      正在准备本段按需词…完成后会挂出本段视频待办。
-    </p>
+    <p v-if="preparing" role="status" class="muted">{{ preparingHint }}</p>
     <!-- 导演台的帧执行契约（#262）：声明帧 → 导出帧两个数都给；引导与给图清单都从
          段类型派生，界面没有任何修改入口。 -->
     <dl v-if="segment.segment_type" class="segment__grid" data-director-grid>
