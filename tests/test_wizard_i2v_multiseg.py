@@ -10,7 +10,9 @@
 3. 段 2..N 的段首帧词批量产出、逐段可提意见重出，交图后**当场读图并打印**（AC3）；
 4. 每段词都在该段图读完**之后**才写，写序仍是 1..N（AC4）；
 5. 重跑只作废本段（``follow_downstream=False``），续跑从最后一个通过段继续（AC5）；
-6. 两段 i2v 的 fake 管线端到端（含一次重跑）（AC6）。
+6. 两段 i2v 的 fake 管线端到端（含一次重跑）（AC6）；
+7. #387 在同一环上补钉：写段请求带阶段 1 累积修订、打包时间线每段挂自己的
+   段首帧图（`genImage` 指向 `asset_groups/NN/start.png`）。
 
 视觉调用、模型调用一律打桩；视频用 ``test_director_companion`` 的 FFV1 造法真造，
 因为贴回判定走的就是那条解码路径。
@@ -78,7 +80,15 @@ def _session(tmp_path, *, duration: float = _DURATION) -> SessionState:
         director_node_id="42", director_cache_name="",
         director_continuity_mode="guide",
     )
-    state = {"shot_table": _SHOT_TABLE}
+    # 阶段 1 累积的用户修订（ADR 0043 决定 5）：每段写段请求都必须带上它。
+    # 文案刻意避开「路灯」——那是 `_patch_firstframe_agent` 用来切换重出稿的触发词，
+    # 混进来会让「只改第 2 段首帧词」的断言读到错误的版本。
+    state = {
+        "shot_table": _SHOT_TABLE,
+        "user_revisions": [
+            {"round": 1, "layer": "frame", "text": "把窗外的雨改成雪"}],
+        "frame_round": 1,
+    }
     _png(directory / "director" / "assets" / "01" / "start.png")
     return SessionState(
         directory=directory, brief=brief, stage_state=state,
@@ -300,6 +310,17 @@ def test_two_segment_i2v_flow_reads_images_then_writes_and_reruns_without_cascad
     assert "第 2 段起点：暖黄路灯下的街头。" not in first_request, \
         "第 1 段请求混进了第 2 段的起点画面"
     assert "第 2 段起点：暖黄路灯下的街头。" in second_request
+    # #387：阶段 1 的累积修订要进**每一段**的写段请求（ADR 0043 决定 5）。
+    assert "把窗外的雨改成雪" in first_request, "累积修订没有进第 1 段的写段请求"
+    assert "把窗外的雨改成雪" in second_request, "累积修订没有进第 2 段的写段请求"
+    # 打包出的时间线每段各挂自己的段首帧图（同一个工作目录里有图 01 与图 02，
+    # 挂错会让插件从错误的起点跑第 2 段）。
+    from minimax_h3_prompt.director.pack import pack_dir_for
+    timeline = json.loads(
+        (pack_dir_for(session.directory) / "timeline.json").read_text(encoding="utf-8"))
+    assert [row["genImage"]["imageFile"] for row in timeline["segments"]] == [
+        "asset_groups/01/start.png", "asset_groups/02/start.png"], \
+        "i2v 每段必须挂自己那张段首帧图（ADR 0043）"
     # AC5 重跑只作废本段：只问第 1 段重贴视频，第 2 段被跳过、不被再次提问。
     assert sum("第 2/2 段" in question for question in video_asks) == 1
     assert "第 2/2 段已通过验收，跳过" in out

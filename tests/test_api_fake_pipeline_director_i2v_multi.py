@@ -8,7 +8,8 @@
 2. 段首帧词可逐段 approve（挂段图待办）或 revise（按段重出后再审）；
 3. 交图复用 ``director_segment_image``，图落 ``director/assets/NN/start.*`` 并读图，
    全部段图齐了才写第 2..N 段词、才打包；
-4. 段视频待办/判帧/续跑沿用原段循环；i2v 重跑第 1 段**只作废本段**，第 2 段仍算通过。
+4. 段视频待办/判帧/续跑沿用原段循环；i2v 重跑第 1 段**只作废本段**，第 2 段仍算通过；
+5. 打包出的 ``timeline.json`` 每段 ``genImage`` 指向自己的段首帧图（#387 的端到端补钉）。
 """
 from __future__ import annotations
 
@@ -27,7 +28,11 @@ from minimax_h3_prompt.director.firstframe import (
     firstframe_path,
     firstframe_revisions_path,
 )
-from minimax_h3_prompt.director.pack import DirectorPackSettings, zip_path_for
+from minimax_h3_prompt.director.pack import (
+    DirectorPackSettings,
+    pack_dir_for,
+    zip_path_for,
+)
 from minimax_h3_prompt.director.planning import plan_path, read_plan_json
 from minimax_h3_prompt.director.prompts import segment_path
 from minimax_h3_prompt.graph import pipeline
@@ -209,6 +214,21 @@ def test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment(
         assert segment_path(directory, 2).is_file()
         assert zip_path_for(directory).is_file()
         assert any(item["kind"] == "director_pack" for item in detail["artifacts"])
+        # #387：端到端环里再钉一次「每段 genImage 指向自己的图」。两张上传图内容
+        # 不同（_png(1) / _png(2)），第 2 段若挂到第 1 张上，插件会从错误的起点
+        # 跑完整段——单元层已有断言，这里证明工作台真实打包路径没绕过它。
+        timeline = json.loads(
+            (pack_dir_for(directory) / "timeline.json").read_text(encoding="utf-8"))
+        assert [row["genImage"]["imageFile"] for row in timeline["segments"]] == [
+            "asset_groups/01/start.png", "asset_groups/02/start.png"]
+        assert [row["imageFile"] for row in timeline["segments"]] == [
+            "asset_groups/01/start.png", "asset_groups/02/start.png"]
+        assert [row["continuityFromPrev"] for row in timeline["segments"]] == [
+            False, False], "i2v 段间硬切：每段都关段间引导"
+        assert (pack_dir_for(directory) / "asset_groups" / "01" / "start.png"
+                ).read_bytes() == _png(1)
+        assert (pack_dir_for(directory) / "asset_groups" / "02" / "start.png"
+                ).read_bytes() == _png(2)
         videos = _pending(detail, "segment_video")
         assert len(videos) == 1 and videos[0]["segment_index"] == 1
 

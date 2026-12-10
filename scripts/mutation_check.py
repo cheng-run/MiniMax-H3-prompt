@@ -2581,6 +2581,41 @@ MUTATIONS: tuple[Mutation, ...] = (
         "回退开场描述则每段都与自己的首帧图矛盾（#382 / ADR 0043 决定 5）",
     ),
     Mutation(
+        "director_i2v_allows_guidance_segment_types",
+        "src/minimax_h3_prompt/director/frames.py",
+        '    "i2v": ("opening", "hard_cut"),',
+        '    "i2v": ("opening", "hard_cut", "continue"),',
+        ("tests/test_director_i2v_contract.py::"
+         "test_i2v_has_no_segment_cap_and_no_whole_film_cap",),
+        "i2v 段类型不收窄＝引导型段（continue/camera/ending）混进允许清单，规划与"
+        "读回都放行它们，模型按「接上一段终点」写词，插件却因带首帧强制关引导，"
+        "整段静默变硬切（ADR 0043 决定 4；2026-10-30 真实跑现场的反面）",
+    ),
+    Mutation(
+        "director_i2v_rerun_cascades_to_downstream",
+        "src/minimax_h3_prompt/api/jobs.py",
+        '        follow_downstream = (str(brief.director_mode) != "i2v")\n',
+        "        follow_downstream = True\n",
+        ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
+         "test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment",),
+        "i2v 重跑一段仍作废下游＝用户只换第 1 段却要把第 2..N 段全部重跑重付；"
+        "硬切段段间零依赖（ADR 0043 决定 3 / #384）",
+    ),
+    Mutation(
+        "director_firstframe_revisions_leak_across_segments",
+        "src/minimax_h3_prompt/director/firstframe.py",
+        "    return [dict(entry) for entry in _segment_entries(store, position)\n"
+        "            if not entry.get(\"revoked\")]",
+        "    return [dict(entry) for group in store[\"segments\"].values() for entry in group\n"
+        "            if not entry.get(\"revoked\")]",
+        ("tests/test_director_firstframe_multi.py::"
+         "test_revisions_are_stored_per_segment_and_only_open_frame_level",
+         "tests/test_director_firstframe_multi.py::"
+         "test_redo_feeds_that_segments_opinions_into_the_request_and_logs_it"),
+        "按段修订台账串段＝重出第 2 段的首帧词会吃进第 3 段甚至其它段的意见，"
+        "用户改一条、别的段跟着变（ADR 0043 决定 6 / US15）",
+    ),
+    Mutation(
         "director_api_start_frame_fact_not_passed",
         "src/minimax_h3_prompt/api/jobs.py",
         "                start_frame=facts.start_frame,\n"
