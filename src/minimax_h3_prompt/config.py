@@ -148,6 +148,17 @@ _KNOWN_MODEL_FIELDS: dict[str, frozenset[str]] = {
 # base_url 的 host 现取）。写死一个常量，避免任何地方再把它当可配项读。
 VISION_PROTOCOL_LABEL = "openai-compatible"
 
+# 设置端点（#390 / ADR 0044 决定 4）强制回滚的落点字段：页面改不动这三个路径，
+# 保存后一律以原值为准。键集合住在语义层（这里），路由层只按字段名做行级手术，
+# 不许在端点再抄第二份名单——名单改一处时两处口径漂移，守卫会静默失效。
+EXCLUDED_FIELDS: tuple[tuple[str, str], ...] = (
+    ("defaults", "sessions_root"),
+    ("pipeline", "output_path"),
+    ("pipeline", "stages_path"),
+)
+_EXCLUDED_FIELD_NAMES: frozenset[str] = frozenset(
+    f"{section}.{key}" for section, key in EXCLUDED_FIELDS)
+
 
 def _reject_unknown(where: str, raw: dict, known: frozenset[str]) -> None:
     """未知键报错并给最接近的候选（``provder`` → ``provider``）。"""
@@ -198,6 +209,75 @@ def validate_schema(raw: object) -> None:
         _reject_unknown(f"models.{name}", block, known)
 
 
+def _validate_director_section(raw: dict[str, Any]) -> None:
+    """导演台节的数值/枚举判据（#390 抽出共用）。
+
+    判据原本只活在 :meth:`Config.director_settings` 的读取里；设置端点校验候选
+    文本时没有单例可 ask，故按它现用的同一口径（整数类型、32 对齐画布、
+    ``match|max``）从这里复用同一批校验函数。抽出共用是为了消灭第二份判据
+    （「同一契约只许一处口径」）——端点只调这里，不在路由层另判一次。
+    """
+    section = raw.get("director")
+    if section is None:
+        return
+    if not isinstance(section, dict):
+        raise ConfigError(
+            f"config/agent.yaml 的 director 节必须是映射，实际 {type(section).__name__}")
+    for key in ("width", "height", "ref_max_size"):
+        if key in section and section[key] is not None:
+            value = section[key]
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConfigError(
+                    f"config/agent.yaml 的 director.{key} 必须是整数，实际 {value!r}")
+    width = section.get("width", _DIRECTOR_DEFAULTS["width"])
+    height = section.get("height", _DIRECTOR_DEFAULTS["height"])
+    if isinstance(width, int) and not isinstance(width, bool) \
+            and isinstance(height, int) and not isinstance(height, bool):
+        from .director.pack import validate_canvas
+
+        validate_canvas(width, height)
+    ref_size = section.get("ref_image_size")
+    if ref_size is not None:
+        from .director.pack import validate_ref_image_size
+
+        validate_ref_image_size(str(ref_size))
+    tolerance = section.get("frame_tolerance")
+    if tolerance is not None and (
+            isinstance(tolerance, bool) or not isinstance(tolerance, int)
+            or tolerance < 0):
+        raise ConfigError(
+            "config/agent.yaml 的 director.frame_tolerance 必须是非负整数，"
+            f"实际 {tolerance!r}")
+
+
+def validate_agent_semantics(raw: object) -> None:
+    """``agent.yaml`` 候选文本的构造期语义校验（#390 / ADR 0044 决定 2）。
+
+    ``validate_schema`` 只查键集合与节形状；构造期还有两道判死留在
+    :meth:`Config.__init__` 里（``logging.retention_days`` 类型、导演台数值口径）。
+    设置端点必须与正常启动同一份判据，故把构造期判据抽到这里与
+    :meth:`Config.__init__` 共用——校验不过回 422 点名字段、不写一字。
+    报错文案只点名字段与实际类型，绝不回显值（密钥样字符串不许进问题详情）。
+    """
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise ConfigError(f"config/agent.yaml 顶层必须是映射，实际 {type(raw).__name__}")
+    validate_schema(raw)
+    log_section = raw.get("logging") or {}
+    if not isinstance(log_section, dict):
+        raise ConfigError(
+            f"config/agent.yaml 的 logging 节必须是映射，实际 {type(log_section).__name__}")
+    retention = log_section.get("retention_days")
+    if retention is not None and (
+            isinstance(retention, bool) or not isinstance(retention, int)
+            or retention < 1):
+        raise ConfigError(
+            "config/agent.yaml 的 logging.retention_days 必须是正整数"
+            f"，实际类型 {type(retention).__name__}")
+    _validate_director_section(raw)
+
+
 class Config:
     """应用级配置。字段只读（兼容既有运行时对 save_stages 的测试修改）。"""
 
@@ -208,7 +288,10 @@ class Config:
         load_dotenv(paths.env_file_path())
 
         self.raw = _load_yaml(CONFIG_PATH)
-        validate_schema(self.raw)
+        # 构造期语义判据与设置端点候选校验共用一份逻辑（#390）：validate_agent_semantics
+        # 内部已含 validate_schema（未知键/节形状）。retention_days 的实际取值在下方
+        # 仍判一次并保留原值——它是字段赋值前的判死，不是二次校验（缺省取默认 7）。
+        validate_agent_semantics(self.raw)
         pipeline = self.raw.get("pipeline", {}) or {}
         defaults = self.raw.get("defaults", {}) or {}
 
@@ -318,6 +401,9 @@ class Config:
             ref_max_size=_read_int("ref_max_size", _DIRECTOR_DEFAULTS["ref_max_size"]),
             ref_image_size=str(raw.get("ref_image_size", _DIRECTOR_DEFAULTS["ref_image_size"])),
         )
+        # 画布/ref_image_size 判据与设置端点候选校验共用同一批校验函数（#390 抽到
+        # _validate_director_section）：这里仍走打包器口（validate_canvas 本身也是
+        # 同一函数），判据不许两处各写一份。
         validate_canvas(settings.width, settings.height)
         validate_ref_image_size(settings.ref_image_size)
         return settings

@@ -465,6 +465,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Settings
+         * @description 四份配置读回原文：固定顺序、单份缺失不影响其余三份（#390 AC）。
+         */
+        get: operations["get_settings_api_v1_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Settings
+         * @description 白名单四份之一的校验后写入：版本保护、排除字段回滚、覆盖备份、原子写。
+         *
+         *     检查顺序（越权假设，见模块 docstring）：404 → 413 → 409 → 422（回滚结构
+         *     问题同样 422）→ 507 备份失败。版本比对、校验、回滚、备份、写入全程在同一把
+         *     同文件进程内锁内串行化——锁外先查后写的窗口正是「同版本双发双成功」的来源。
+         */
+        put: operations["put_settings_api_v1_settings__name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1000,6 +1044,22 @@ export interface components {
             text: string;
         };
         /**
+         * RollbackItem
+         * @description 排除字段回滚点名：字段 ``section.key`` 与动作（restored/inserted/removed）。
+         *
+         *     ``restored`` = 原行被改值后改回原值；``inserted`` = 行/节被删后按原值补回；
+         *     ``removed`` = 原文件无此字段而提交新增时移除。逐项点名的口径在 #390 AC。
+         */
+        RollbackItem: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "restored" | "inserted" | "removed";
+            /** Field */
+            field: string;
+        };
+        /**
          * SegmentAssetOut
          * @description 本段实际要喂进 ComfyUI 的那几张参考图（D7 §10 / #258）。
          *
@@ -1224,6 +1284,59 @@ export interface components {
             updated_at: string;
             /** Variant */
             variant: string;
+        };
+        /**
+         * SettingsFile
+         * @description 一份设置文件的读回形态：名字、绝对路径、存在状态、全文、SHA-256 版本。
+         */
+        SettingsFile: {
+            /** Content */
+            content: string;
+            /** Exists */
+            exists: boolean;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Version */
+            version: string;
+        };
+        /**
+         * SettingsList
+         * @description ``GET /api/v1/settings`` 响应：固定顺序四份。
+         */
+        SettingsList: {
+            /** Files */
+            files: components["schemas"]["SettingsFile"][];
+        };
+        /**
+         * SettingsPutRequest
+         * @description ``PUT`` 请求：正文与读回时的版本（缺失文件新建时版本为 ``""``）。
+         */
+        SettingsPutRequest: {
+            /** Content */
+            content: string;
+            /**
+             * Version
+             * @default
+             */
+            version: string;
+        };
+        /**
+         * SettingsPutResponse
+         * @description ``PUT`` 成功响应：最终落盘路径、新版本、最终内容与回滚清单。
+         */
+        SettingsPutResponse: {
+            /** Content */
+            content: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Rollbacks */
+            rollbacks?: components["schemas"]["RollbackItem"][];
+            /** Version */
+            version: string;
         };
         /** VideoOutputIn */
         VideoOutputIn: {
@@ -3343,6 +3456,196 @@ export interface operations {
             };
             /** @description 服务器内部错误（problem+json） */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_settings_api_v1_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsList"];
+                };
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 白名单外文件名（problem+json） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 版本冲突：现盘哈希与请求版本不一致（problem+json） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 正文超过 64 KiB（problem+json） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 内容校验不过（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 备份写失败，已中止保存（problem+json） */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    put_settings_api_v1_settings__name__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsPutResponse"];
+                };
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 白名单外文件名（problem+json） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 版本冲突：现盘哈希与请求版本不一致（problem+json） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 正文超过 64 KiB（problem+json） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 内容校验不过（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 备份写失败，已中止保存（problem+json） */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };

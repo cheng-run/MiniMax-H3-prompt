@@ -3231,6 +3231,43 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_layer_guard_reports_a_second_definition",),
         "字面量双写放行＝两个入口对同一档名各认一份，改一份漏一份结论分叉（#379）",
     ),
+    # ------------------------------------------------------------------
+    # #390 设置端点：四条变异各钉一条行为（删版本校验/跳过校验口/放开回滚/删备份保留）
+    # ------------------------------------------------------------------
+    Mutation(
+        "settings_version_check_removed",
+        "src/minimax_h3_prompt/api/routes/settings.py",
+        "        if payload.version != expected_version:\n",
+        "        if False:  # 变异：删掉版本校验（#390）\n",
+        ("tests/test_api_settings.py::test_version_conflict_is_409_and_file_untouched",),
+        "删掉版本校验＝过期草稿静默覆盖外部编辑器的手改（#390 AC：版本冲突回 409）",
+    ),
+    Mutation(
+        "settings_image_validation_skipped",
+        "src/minimax_h3_prompt/api/routes/settings.py",
+        "            loader(tmp_path)\n",
+        "            pass  # 变异：跳过生图读取口校验（#390）\n",
+        ("tests/test_api_settings.py::test_image_invalid_model_value_is_422",),
+        "跳过生图校验口＝坏档位值落盘，下次启动读取才炸（#390 AC：422 不落盘）",
+    ),
+    Mutation(
+        "settings_excluded_rollback_skipped",
+        "src/minimax_h3_prompt/api/routes/settings.py",
+        "            final_text, rollbacks = _rollback_excluded_fields(\n"
+        "                original_for_rollback, payload.content)\n",
+        "            final_text, rollbacks = payload.content, []  # 变异：放开回滚（#390）\n",
+        ("tests/test_api_settings.py::"
+         "test_rollback_changed_value_restores_original_token",),
+        "放开排除字段回滚＝用户在页面上把会话根改到别处静默生效（ADR 0044 决定 4）",
+    ),
+    Mutation(
+        "settings_backup_retention_removed",
+        "src/minimax_h3_prompt/api/routes/settings.py",
+        "    for stale in existing[:-BACKUP_LIMIT] if len(existing) > BACKUP_LIMIT else []:\n",
+        "    for stale in []:  # 变异：删掉备份保留淘汰（#390）\n",
+        ("tests/test_api_settings.py::test_backups_keep_only_latest_five",),
+        "删掉备份保留＝同目录备份无限堆积（#390 AC：每份只留最近 5 份）",
+    ),
 )
 
 

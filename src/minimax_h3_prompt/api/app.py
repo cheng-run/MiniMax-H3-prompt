@@ -32,6 +32,7 @@ from .routes.diagnostics import router as diagnostics_router
 from .routes.health import router as health_router
 from .routes.media import router as media_router
 from .routes.sessions import router as sessions_router
+from .routes.settings import router as settings_router
 from .spa import DEFAULT_DIST, install_spa
 
 logger = logging.getLogger(__name__)
@@ -117,6 +118,10 @@ def create_app(
     app.include_router(clarification_router)
     # 画布比例档（#364）：同样不吞斜杠，注册顺序不影响匹配。
     app.include_router(canvas_router)
+    # 设置读写（#390）：路径独立于会话资源（``/settings`` 与 ``/settings/{name}``），
+    # ``{session_id:path}`` 在 sessions 路由器内才出现，顺序不影响匹配；
+    # 排在 sessions 之前只是让「非会话端点」聚在一起（与 diagnostics 并列）。
+    app.include_router(settings_router)
     # 顺序是契约（#222 §9）：``{session_id:path}`` 会吞掉斜杠，``/sessions/{id}/assets``
     # 必须先于 ``GET /sessions/{session_id:path}`` 注册，否则详情路由会把 ``assets``
     # 当作会话标识的一部分。assets 路由器整只排在 sessions 之前，这条顺序不靠人记。
