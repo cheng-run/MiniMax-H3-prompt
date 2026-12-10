@@ -52,17 +52,21 @@ def test_unclassified_errors_report_their_class_name():
 
 
 def test_config_layer_raises_config_error(tmp_path, monkeypatch):
-    """配置层真接线：画布非 32 对齐 → ConfigError（且仍是 ValueError）。"""
+    """配置层真接线：画布非 32 对齐 → ConfigError（且仍是 ValueError）。
+
+    时点在**构造期**（#390 起 ``Config.__init__`` 走 ``validate_agent_semantics``，
+    设置端点复用同一份判据）：坏画布在 ``Config()`` 就响亮报错，不再等到首次
+    ``director_settings()`` 才炸——错误面提前，判据本身不变。
+    """
     yaml_path = tmp_path / "agent.yaml"
     yaml_path.write_text("director:\n  width: 700\n  height: 1280\n", encoding="utf-8")
     monkeypatch.setattr(config_module, "CONFIG_PATH", yaml_path)
     monkeypatch.setattr(config_module, "load_dotenv", lambda *a, **k: None)
 
-    cfg = config_module.Config()
     with pytest.raises(ConfigError):
-        cfg.director_settings()
+        config_module.Config()
     with pytest.raises(ValueError):
-        cfg.director_settings()
+        config_module.Config()
 
 
 def test_brief_parser_raises_user_input_error():

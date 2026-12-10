@@ -576,11 +576,14 @@ def test_frame_tolerance_defaults_to_the_companion_constant(monkeypatch):
 
 
 def test_bad_frame_tolerance_is_refused(monkeypatch):
-    """非整数/负数一律报错：容差是判据的一部分，配错了应当在这一步响亮报错。"""
+    """非整数/负数一律报错：容差是判据的一部分，配错了应当响亮报错。
+
+    报错时点在**构造期**（#390 起构造期校验与设置端点共用同一份判据），
+    不再等到首次 ``director_frame_tolerance()``。
+    """
     for bad in (True, "5", -1):
-        cfg = _config_with(monkeypatch, {"frame_tolerance": bad})
         with pytest.raises(ValueError, match="frame_tolerance"):
-            cfg.director_frame_tolerance()
+            _config_with(monkeypatch, {"frame_tolerance": bad})
 
 
 def test_bad_comfy_output_root_is_refused(monkeypatch):
