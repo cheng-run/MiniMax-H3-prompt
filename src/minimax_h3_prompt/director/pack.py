@@ -572,19 +572,23 @@ def opening_start_still_missing(session_dir: str | Path, mode: str) -> Path | No
     return directory / DIRECTOR_DIRNAME / ASSETS_DIRNAME / "01"
 
 
-def _require_start_still(session_dir: Path, position: int) -> Path:
-    """开场首帧缺了**点名段号**：i2v 段没有源图会被插件**直接拒绝**。
+def _require_start_still(session_dir: Path, position: int, *,
+                         label: str = "开场首帧") -> Path:
+    """段首帧缺了**点名段号**：i2v 段没有源图会被插件**直接拒绝**。
 
     依据是插件的 ``_build_gen_source_clips``（``gen_timeline.py:304-310``）：i2v 属于
     ``GEN_IMAGE_KEYS``，每段都必须有 ``genImage``/段级 ``imageFile``，缺了在建计划阶段
     就抛 ``Segment #N has no source image``——不是「静默变文生视频」（旧注释写错了：
     那个降级只发生在编辑型的其它路径上）。打包前拦下，用户才不会导入后看英文报错。
+
+    ``label`` 只为把话说准：第 1 段是「开场首帧」，i2v 多段的第 2..N 段是「本段首帧」
+    （ADR 0043 的硬切段）——同一条闸门，两种叫法。
     """
     found = _find_still(session_dir, position, START_STEM)
     if found is None:
         expected = session_dir / DIRECTOR_DIRNAME / ASSETS_DIRNAME / f"{position:02d}"
         raise ValueError(
-            f"第 {position} 段缺开场首帧：应放在 {expected}"
+            f"第 {position} 段缺{label}：应放在 {expected}"
             f"/{START_STEM}.png（接受 {'/'.join(_ASSET_EXTS)}）——"
             "缺首图的 i2v 包导入后会被插件拒绝"
             "（Segment #N has no source image），整段跑不起来")
@@ -709,8 +713,10 @@ def _plan_media(session_dir: Path,
     三条来源，**不许互相顶替**：
 
     - ``r2v``：台账里每张已登记图 × **每一段**（全局登记号 = 段内局部槽号）；
-    - ``i2v`` / ``fl2v``：只有**开场段**的 ``assets/NN/start``（fl2v 可选 ``end``）；
-    - 运镜/收尾段的终点画面**不进包**：#107 出尾帧变换提示词，用户在导演台里挂。
+    - ``i2v``：**每一段**的 ``assets/NN/start``（ADR 0043 / #383：多段硬切、每段
+      自带段首帧；第 1 段是开场首帧，第 2..N 段是硬切段的首帧）；
+    - ``fl2v``：只有**开场段**的 ``assets/NN/start``（可选 ``end``）；运镜/收尾段的
+      终点画面**不进包**：#107 出尾帧变换提示词，用户在导演台里挂。
 
     第二个返回值是出站清单里那句**预算校验说明**（#189）：r2v 没有预算文件时固定
     写「本会话无预算，未做预算校验」——「没校验」与「校验通过」不许混成同一句话。
@@ -741,20 +747,36 @@ def _plan_media(session_dir: Path,
                 PackedMedia(source=path, pack_rel=f"{folder}/Picture{slot}{ext}")
                 for slot, (path, ext) in slots))
         return planned, note
-    if plan.mode in ("i2v", "fl2v"):
+    if plan.mode == "i2v":
+        # ADR 0043 / #383：i2v 放开为多段后，段与段之间是**硬切**、没有段间引导，
+        # 所以每一段都要靠**自己**的段首帧图起跑（第 1 段 opening 用阶段 1 收集的开场
+        # 首帧；第 2..N 段 hard_cut 用各自的首帧）。插件逐段读段内 ``genImage``
+        # （``gen_timeline.py:304-310``），只挂开场段会让第 2 段起在建计划阶段被拒
+        # （``Segment #N has no source image``）——这里必须逐段挂，不能沿用单段时的
+        # 「只挂首段」。
+        for segment in plan.segments:
+            folder = f"asset_groups/{segment.index:02d}"
+            start_path = _require_start_still(
+                session_dir, segment.index,
+                label="开场首帧" if segment.index == 1 else "本段首帧")
+            empty[segment.index] = SegmentMedia(
+                start=PackedMedia(
+                    source=start_path,
+                    pack_rel=f"{folder}/{START_STEM}{start_path.suffix.lower()}"))
+        return empty, None
+    if plan.mode == "fl2v":
         opening = plan.segments[0]  # 首段必是开场（frames.validate_segment_types 保证）
         folder = f"asset_groups/{opening.index:02d}"
         start_path = _require_start_still(session_dir, opening.index)
         end_path = None
-        if plan.mode == "fl2v":
-            # 段目录里显式给的 ``assets/NN/end`` 优先（用户就是要这一段落到那张图）。
-            end_path = _find_still(session_dir, opening.index, END_STEM)
-            if end_path is None and len(plan.segments) == 1:
-                # **单段 fl2v**：整片就是这一段，全片尾帧就是它的终点画面——参考首尾帧
-                # 路线「末段落尾帧」的口径（``segment_prompts.py:666``）。多段时全片尾帧
-                # 属于**最后一段**，挂到开场段会让第 1 段在几秒里跑完整片（2026-10-30
-                # 实跑现场：4×5 秒的片子，第 1 段被要求从雾中远景直接到隧道深处）。
-                end_path = film_end_still(session_dir)
+        # 段目录里显式给的 ``assets/NN/end`` 优先（用户就是要这一段落到那张图）。
+        end_path = _find_still(session_dir, opening.index, END_STEM)
+        if end_path is None and len(plan.segments) == 1:
+            # **单段 fl2v**：整片就是这一段，全片尾帧就是它的终点画面——参考首尾帧
+            # 路线「末段落尾帧」的口径（``segment_prompts.py:666``）。多段时全片尾帧
+            # 属于**最后一段**，挂到开场段会让第 1 段在几秒里跑完整片（2026-10-30
+            # 实跑现场：4×5 秒的片子，第 1 段被要求从雾中远景直接到隧道深处）。
+            end_path = film_end_still(session_dir)
         empty[opening.index] = SegmentMedia(
             start=PackedMedia(source=start_path,
                               pack_rel=f"{folder}/{START_STEM}{start_path.suffix.lower()}"),

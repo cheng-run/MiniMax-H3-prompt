@@ -2553,6 +2553,22 @@ MUTATIONS: tuple[Mutation, ...] = (
         "的形态：报告是用户判断「能不能导入」的唯一依据",
     ),
     Mutation(
+        "director_i2v_mounts_only_the_opening_segment",
+        "src/minimax_h3_prompt/director/pack.py",
+        "        for segment in plan.segments:\n"
+        "            folder = f\"asset_groups/{segment.index:02d}\"\n"
+        "            start_path = _require_start_still(\n"
+        "                session_dir, segment.index,",
+        "        for segment in plan.segments[:1]:\n"
+        "            folder = f\"asset_groups/{segment.index:02d}\"\n"
+        "            start_path = _require_start_still(\n"
+        "                session_dir, segment.index,",
+        ("tests/test_director_pack.py::"
+         "test_i2v_multi_segment_mounts_each_segments_own_start_image",),
+        "i2v 只给开场段挂图＝第 2 段起没有源图，插件建计划阶段就拒整段"
+        "（Segment #N has no source image）——#383 修的正是这个单段遗留形态",
+    ),
+    Mutation(
         "director_api_start_frame_fact_not_passed",
         "src/minimax_h3_prompt/api/jobs.py",
         "                start_frame=facts.start_frame,\n"

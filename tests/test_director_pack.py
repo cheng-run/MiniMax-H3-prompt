@@ -48,6 +48,15 @@ _I2V_PLAN_JSON = """{"segments": [
 ]}"""
 _I2V_TOTAL_S = 5.875
 
+# i2v 多段（ADR 0043 / #383）：第 1 段开场、第 2 段硬切。两段各 6 秒，落在 4–15 秒规划
+# 窗口内；段间无引导、各自从自己的段首帧图起跑。
+_I2V_MULTI_PLAN_JSON = """{"segments": [
+  {"start_s": 0, "end_s": 6, "type": "opening", "summary": "开场", "end_hook": "门口"},
+  {"start_s": 6, "end_s": 12, "type": "hard_cut", "summary": "切到室内",
+   "end_hook": "坐下"}
+]}"""
+_I2V_MULTI_TOTAL_S = 12.0
+
 
 def _plan(mode: str = "t2v"):
     if mode == "i2v":
@@ -603,6 +612,134 @@ def test_i2v_writes_gen_image_and_image_file_for_its_only_segment(tmp_path):
     assert opening["imageFile"] == "asset_groups/01/start.png"
     assert opening["startImage"] is None and opening["endImage"] is None
     assert (job.pack_dir / "asset_groups" / "01" / "start.png").is_file()
+
+
+def test_i2v_multi_segment_mounts_each_segments_own_start_image(tmp_path):
+    """#383 AC1：i2v 每段挂 ``assets/NN/start``，写 ``genImage``/``imageFile``、
+    关引导、不给尾帧。
+
+    两张图内容不同，才能证明每段挂的是**自己那一张**（同图复制两次也会让「挂上了」
+    的断言变绿，但第 2 段画面就错了）。i2v 每段必须自带源图、带首帧就强制关引导是
+    插件事实（ADR 0043；``executor_core.py:851-856``），所以段间只有硬切。
+    """
+    from minimax_h3_prompt.director.pack import prepare_director_pack
+
+    plan = parse_director_plan(_I2V_MULTI_PLAN_JSON, _I2V_MULTI_TOTAL_S, mode="i2v")
+    session_dir = _session(tmp_path, plan)
+    first = _write_asset(session_dir / "director" / "assets" / "01" / "start.png")
+    second = _write_asset(session_dir / "director" / "assets" / "02" / "start.png")
+    first.write_bytes(b"\x89PNG\r\n\x1a\nfirst")
+    second.write_bytes(b"\x89PNG\r\n\x1a\nsecond")
+
+    job, report = prepare_director_pack(session_dir, plan, settings=_settings())
+    timeline = _pack_timeline(job)
+
+    assert len(timeline["segments"]) == 2, "i2v 多段：两段都要进包"
+    # 项目段类型**不进插件包**（ADR 0043 决定 4），只派生任务类型与引导开关；硬切
+    # 语义在这里就是 taskType=i2v + continuityFromPrev=false + 每段自带首帧。
+    assert [row["taskType"] for row in timeline["segments"]] == ["i2v", "i2v"]
+    assert [row["continuityFromPrev"] for row in timeline["segments"]] == [False, False], \
+        "硬切段与开场段都无段间引导：i2v 带首帧图时插件强制关引导"
+    for position, row in enumerate(timeline["segments"], 1):
+        assert row["genImage"]["imageFile"] == f"asset_groups/{position:02d}/start.png"
+        assert row["genImage"]["fileName"] == "start.png"
+        assert row["imageFile"] == f"asset_groups/{position:02d}/start.png"
+        assert row["startImage"] is None, "i2v 认 genImage，不写 startImage"
+        assert row["endImage"] is None, "硬切段只给本段首帧，不给尾帧"
+    assert (job.pack_dir / "asset_groups" / "01" / "start.png").read_bytes() == \
+        b"\x89PNG\r\n\x1a\nfirst", "第 1 段挂的不是自己那张图"
+    assert (job.pack_dir / "asset_groups" / "02" / "start.png").read_bytes() == \
+        b"\x89PNG\r\n\x1a\nsecond", "第 2 段挂的不是自己那张图"
+    assert "段2 硬切" in report and "asset_groups/02/start.png" in report
+
+
+def test_i2v_multi_segment_missing_start_names_the_segment_and_expected_path(tmp_path):
+    """#383 AC2：缺第 k 段图时点名段号与期望落点，且**一个文件都不写**。
+
+    第 2 段是硬切段，但漏图同样是打包期错误：缺图的 i2v 段会被插件在建计划阶段
+    拒绝（``Segment #N has no source image``），不能等导入后才发现。
+    """
+    from minimax_h3_prompt.director.pack import prepare_director_pack
+
+    plan = parse_director_plan(_I2V_MULTI_PLAN_JSON, _I2V_MULTI_TOTAL_S, mode="i2v")
+    session_dir = _session(tmp_path, plan)
+    _write_asset(session_dir / "director" / "assets" / "01" / "start.png")
+
+    with pytest.raises(ValueError) as caught:
+        prepare_director_pack(session_dir, plan, settings=_settings())
+
+    message = str(caught.value)
+    assert "第 2 段" in message, message
+    assert "assets" in message and "02" in message and "start" in message, message
+    assert not (session_dir / "director" / "pack").exists(), "校验没过就不许落盘"
+
+
+def test_i2v_pack_rejects_a_second_segment_that_is_not_hard_cut(tmp_path):
+    """#383 AC4：打包器自己的段类型闸门对 i2v 多段生效（不依赖规划器先拦）。
+
+    段表**绕过规划器**直接构造：第 2 段写成 ``continue`` 是「起点接上一段终点」的
+    声明，i2v 带首帧图时插件会强制关引导、静默硬切——正是要在打包前点名拒绝的。
+    """
+    from minimax_h3_prompt.director.frames import DirectorPlan, DirectorSegment
+    from minimax_h3_prompt.director.pack import prepare_director_pack
+
+    opening = DirectorSegment(index=1, type="opening", guided=False, start_frame=0,
+                              end_frame=107, declared_frames=107, export_frames=107,
+                              summary="s", end_hook="h", give_images=("first",))
+    cont = DirectorSegment(index=2, type="continue", guided=True, start_frame=107,
+                           end_frame=248, declared_frames=141, export_frames=153,
+                           summary="s", end_hook="h", give_images=())
+    plan = DirectorPlan(mode="i2v", total_frames=260, segments=(opening, cont))
+    session_dir = _session(tmp_path, plan)
+
+    with pytest.raises(ValueError, match="第 2 段.*hard_cut"):
+        prepare_director_pack(session_dir, plan, settings=_settings())
+    assert not (session_dir / "director" / "pack").exists()
+
+
+def test_other_modes_keep_their_media_layout_after_i2v_multisegment_support(tmp_path):
+    """#383 AC3：i2v 逐段挂图**不许**串到 t2v/fl2v/r2v。
+
+    这条与改动前后的全文快照互为印证（快照证明逐字节；这里把「不串线」钉成常驻断言）：
+    t2v 一个媒体都不带；fl2v 只有开场段有首/尾帧；r2v 每段只有参考图、没有首帧。
+    若 i2v 的新分支误用了 ``plan.mode in (...)`` 的旧形态，三种模式会在这里当场变红。
+    """
+    from minimax_h3_prompt.director.pack import prepare_director_pack
+
+    t2v_plan = _plan("t2v")
+    t2v_session = _session(tmp_path / "t2v", t2v_plan)
+    _write_asset(t2v_session / "director" / "assets" / "01" / "start.png")
+    t2v_job, _ = prepare_director_pack(t2v_session, t2v_plan, settings=_settings())
+    for row in _pack_timeline(t2v_job)["segments"]:
+        assert row["genImage"] == {"imageFile": "", "fileName": ""}
+        assert row["imageFile"] == "" and row["endImage"] is None
+    assert [name for name in _zip_names(t2v_job)
+            if name.startswith("asset_groups/") and not name.endswith("group.json")] == []
+
+    fl2v_plan = _plan("fl2v")
+    fl2v_session = _session(tmp_path / "fl2v", fl2v_plan)
+    _write_asset(fl2v_session / "director" / "assets" / "01" / "start.png")
+    _write_asset(fl2v_session / "director" / "assets" / "01" / "end.png")
+    fl2v_job, _ = prepare_director_pack(fl2v_session, fl2v_plan, settings=_settings())
+    fl2v_rows = _pack_timeline(fl2v_job)["segments"]
+    assert fl2v_rows[0]["genImage"]["imageFile"] == "asset_groups/01/start.png"
+    assert fl2v_rows[0]["endImage"]["imageFile"] == "asset_groups/01/end.png"
+    for row in fl2v_rows[1:]:
+        assert row["genImage"] == {"imageFile": "", "fileName": ""}
+        assert row["imageFile"] == "" and row["endImage"] is None
+
+    r2v_plan = _plan("r2v")
+    r2v_session = _session(tmp_path / "r2v", r2v_plan)
+    records = []
+    for number in range(1, 4):
+        _write_asset(r2v_session / "assets" / f"图{number}.png")
+        records.append(_picture_record(f"图{number}", number, f"assets/图{number}.png"))
+    _write_ledger(r2v_session, records)
+    r2v_job, _ = prepare_director_pack(r2v_session, r2v_plan, settings=_settings())
+    for row in _pack_timeline(r2v_job)["segments"]:
+        assert [ref["index"] for ref in row["refs"]] == [0, 1, 2]
+        assert row["genImage"] == {"imageFile": "", "fileName": ""}
+        assert row["imageFile"] == "" and row["endImage"] is None
 
 
 def test_fl2v_writes_shots_and_segments_with_first_and_last_fields(tmp_path):
