@@ -1346,6 +1346,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         "去掉会话锁＝进度写与取消写互相覆盖、revision 丢更新（#217 复审）",
     ),
     Mutation(
+        "session_delete_running_guard_off",
+        "src/minimax_h3_prompt/workbench_store.py",
+        "            if not legacy and session.status == \"running\":",
+        "            if False:  # 变异：放行运行中会话删除",
+        ("tests/test_api_session_delete.py::"
+         "test_delete_running_session_is_409_and_keeps_the_directory",
+         "tests/test_api_session_delete.py::"
+         "test_delete_and_advance_only_one_wins_when_advance_starts_first"),
+        "删掉运行中拦截＝正在跑的会话目录被整删、任务写回已删目录（#389 AC1）",
+    ),
+    Mutation(
         "auth_host_check_off",
         "src/minimax_h3_prompt/api/auth.py",
         "        if host is None or _host_header_hostname(host) not in LOOPBACK_HOSTNAMES:",

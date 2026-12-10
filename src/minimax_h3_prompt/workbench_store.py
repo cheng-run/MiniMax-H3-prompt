@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import stat
 import threading
 import zipfile
@@ -2893,6 +2894,49 @@ class WorkbenchSessionStore:
     def session_directory(self, session_id: str) -> Path:
         """会话目录（执行器要在旁边写 ``active-job.json``）。"""
         return self._resolve(session_id)
+
+    def delete_session(self, session_id: str) -> None:
+        """整目录删一个会话（#389 / spec #388 会话删除，ADR 0032「目录即会话」的自然延伸）。
+
+        判据顺序刻意如此：先经 ``_resolve`` 落到会话根之内的目录，再经加载口
+        ``_load`` 确认它真是会话（主题目录、无会话文件的目录、越界标识、加载口
+        读不到一律 404 ``session_not_found``，防删到根外或非会话目录）；legacy
+        历史会话没有工作台事件流、也没有可变的运行态，按只读状态同样可删——
+        删的是目录不是状态，legacy 的守卫只挡「起任务/改快照」，不挡「清理磁盘」。
+
+        运行中判定与任务启动写成 running 在**同一把存储层会话锁**内完成：
+        ``advance`` 的闸门判定与写 running 都在 ``mutate`` 的这把锁里（jobs.py），
+        本方法查状态与删目录也在这把锁里持锁完成，先查后删之间不会被新任务插入。
+        状态读的是 ``_replay_if_needed`` 补齐后的快照——崩在事件之后时快照落后于
+        事件流，盘上旧状态说「不在跑」而真相是 running，只读盘上字段会把正在跑的
+        会话目录删掉（ADR 0032 第 5 条的重放口径，与 ``get_session`` 同一条路）。
+        """
+        # 显式 acquire/release 而非 ``with lock``：``mutate`` 里
+        # ``lock = self._lock_for(session_id)`` 紧跟 ``with lock:`` 的两行组合被
+        # 既有变异 session_lock_off 当唯一锚点钉着；这里再写一份同字面会让锚点
+        # 在文件里出现两次而失效（2026-12-10 本票实测被锚点守卫当场拦下）。
+        lock = self._lock_for(session_id)
+        lock.acquire()
+        try:
+            try:
+                self._replay_if_needed(session_id)
+            except ValueError:
+                # 加载口的自校验（session_id 与目录不符 / 状态非法）读不到即可删的
+                # 会话，按「它根本不是一个可读会话」处理回 404，绝不凭目录存在就删。
+                raise SessionNotFound(f"会话不存在：{session_id}") from None
+            directory, session, _derived, legacy = self._load(session_id)
+            if not legacy and session.status == "running":
+                raise SessionBusy("会话有任务在跑，等它停下再删除。")
+            # 删整目录（含全部产物、素材、段账与事件流）；会话目录外的落点
+            # （长期素材库副本、导演台段缓存）物理上不在这个目录里，不跟删。
+            # 不写删除事件、不留登记、不设回收站（spec #388 明示，防误删靠前端确认）。
+            shutil.rmtree(directory)
+            # 锁条目随目录一并摘掉：否则字典按已删会话缓涨，且同名会话重建时
+            # 会拿到一把残留旧锁（虽可重入无害，但状态与盘面脱节）。
+            with self._locks_guard:
+                self._session_locks.pop(session_id, None)
+        finally:
+            lock.release()
 
     def write_text_artifact(self, session_id: str, name: str, text: str,
                             *, job_id: str | None = None) -> ArtifactInfo:

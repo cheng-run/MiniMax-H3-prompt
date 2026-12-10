@@ -183,7 +183,18 @@ export interface paths {
         get: operations["get_session_api_v1_sessions__session_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Session
+         * @description 删掉整个会话目录（#389 / spec #388 会话删除）。
+         *
+         *     注册在详情 GET 之后、与详情同路径：``{session_id:path}`` 同样吞斜杠，但方法
+         *     不同（DELETE），且 ``/jobs`` 等子路由只注册了 POST/GET，不会被本端点吞掉。
+         *     同步端点（普通 ``def``）走 FastAPI 线程池，可直接拿存储层线程锁——删除的
+         *     「查状态 + 删目录」与 ``advance`` 写 running 在同一把会话锁内，任一边先动手
+         *     另一边必失败，不另造路由器层锁（#389 并发 AC）。成功 204 空体；不写事件、
+         *     不留登记（spec 明示），鉴权继承中间件、不进豁免面。
+         */
+        delete: operations["delete_session_api_v1_sessions__session_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2239,6 +2250,80 @@ export interface operations {
                 };
             };
             /** @description 会话状态冲突（problem+json） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 请求参数校验失败（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_session_api_v1_sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 会话不存在，或标识越界/不是会话目录（problem+json） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 会话有任务在跑（session_busy，problem+json） */
             409: {
                 headers: {
                     [name: string]: unknown;

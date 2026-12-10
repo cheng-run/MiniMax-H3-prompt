@@ -1113,3 +1113,32 @@ async def reopen_asset(
 )
 def get_session(session_id: str, request: Request) -> SessionDetail:
     return _store(request).get_session(session_id)
+
+
+# 与素材删除端点（assets.py 的 _DELETE_RESPONSES）同形：204 空体，错误走 problem+json。
+_DELETE_SESSION_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **_SESSION_ERROR_RESPONSES,
+    404: {"model": ProblemDetail,
+          "description": "会话不存在，或标识越界/不是会话目录（problem+json）"},
+    409: {"model": ProblemDetail,
+          "description": "会话有任务在跑（session_busy，problem+json）"},
+}
+
+
+@router.delete(
+    "/sessions/{session_id:path}",
+    status_code=204,
+    responses=_DELETE_SESSION_RESPONSES,
+)
+def delete_session(session_id: str, request: Request) -> Response:
+    """删掉整个会话目录（#389 / spec #388 会话删除）。
+
+    注册在详情 GET 之后、与详情同路径：``{session_id:path}`` 同样吞斜杠，但方法
+    不同（DELETE），且 ``/jobs`` 等子路由只注册了 POST/GET，不会被本端点吞掉。
+    同步端点（普通 ``def``）走 FastAPI 线程池，可直接拿存储层线程锁——删除的
+    「查状态 + 删目录」与 ``advance`` 写 running 在同一把会话锁内，任一边先动手
+    另一边必失败，不另造路由器层锁（#389 并发 AC）。成功 204 空体；不写事件、
+    不留登记（spec 明示），鉴权继承中间件、不进豁免面。
+    """
+    _store(request).delete_session(session_id)
+    return Response(status_code=204)
