@@ -26,12 +26,13 @@ GRID_OFFSET = 5
 # 全部 ≡5 (mod 17)，相加恒 ≡10 → align 再补 12（ADR 0024）。
 KEEP_TAIL_FRAMES = 12
 
-# 五种段类型（spec「段类型与给图规则」）。顺序即出站展示顺序；**唯一声明**：
-# 引导开关、给图清单、plan.json 的合法性校验都从这里派生，别在调用点各写一份。
-SEGMENT_TYPES = ("opening", "continue", "camera_same", "camera_cut", "ending")
+# 六种段类型（spec「段类型与给图规则」＋ ADR 0043 的 hard_cut）。顺序即出站展示
+# 顺序；**唯一声明**：引导开关、给图清单、plan.json 的合法性校验都从这里派生，
+# 别在调用点各写一份。
+SEGMENT_TYPES = ("opening", "hard_cut", "continue", "camera_same", "camera_cut", "ending")
 
-# 各模式**允许**的段类型（ADR 0026，2026-10-30 修订版）：i2v 只允许开场，且整条段表
-# 只能一段（见下面的 ``_MODE_MAX_SEGMENTS``）。依据是插件执行分支，不是风格偏好：
+# 各模式**允许**的段类型（ADR 0026，ADR 0043 2026-12-10 改写）。依据是插件执行分支，
+# 不是风格偏好：
 #
 # 1. ``gen_timeline.py:304-310``：i2v 的**每一段**都必须自带源图——``GEN_IMAGE_KEYS``
 #    （``:22``）只收 i2v，而我们的包写 ``timelineMode="prompt_batch"``，插件在
@@ -41,21 +42,25 @@ SEGMENT_TYPES = ("opening", "continue", "camera_same", "camera_cut", "ending")
 #    is not None`` → ``use_motion_context`` 恒假。i2v 段必然有首帧图，于是**段间引导
 #    对 i2v 永久失效**。
 #
-# 两条合起来＝i2v 在插件里没有「续接」这个语义：多段只会得到 N 个互不相接的片段，接缝
-# 是硬切。``continue``/``ending`` 这类靠「起点就是上一段终点」成立的类型，在 i2v 下是
-# 做不到的声明；运镜/切镜同理属 fl2v（用户原话：「fl2v 是一个高级 i2v，因为有首尾帧
-# 可以运镜……你 i2v 来凑什么热闹」）。
-# 没登记的模式＝全部五型（t2v/r2v/fl2v 一个都不收窄）。
+# 两条合起来＝i2v 的段与段之间只有硬切、没有「续接」这个语义。ADR 0043 的裁定是
+# **把硬切做成段类型**而不是继续限死单段：i2v 按分镜切点拆 N 段，第 1 段 opening、
+# 第 2 段起 hard_cut，每段用自己的段首帧图起跑（#382/#383 接线）。``continue`` /
+# ``camera_same`` / ``camera_cut`` / ``ending`` 都靠「起点接上一段终点」或首尾帧
+# 运镜，在 i2v 下是做不到的声明；它们仍属 fl2v。
+# 没登记的模式（t2v/r2v/fl2v）＝除 i2v 专属类型外的全部段类型。从 ``SEGMENT_TYPES``
+# 派生而不是另写一份字面量：再加 i2v 专属类型时不会漏改。注意 ``hard_cut`` 只属于
+# i2v——它不在默认清单里，别的模式遇到它由 ``validate_segment_types`` 按名拒绝
+# （ADR 0043），而不是被当成开场或续接静默放行。
+_DEFAULT_SEGMENT_TYPES = tuple(
+    segment_type for segment_type in SEGMENT_TYPES if segment_type != "hard_cut")
 _SEGMENT_TYPES_BY_MODE: dict[str, tuple[str, ...]] = {
-    "i2v": ("opening",),
+    "i2v": ("opening", "hard_cut"),
 }
 
-# 各模式段表**最多几段**（未登记＝不限）。i2v 恒为 1：插件的 i2v 是「一张首帧 → 一段
-# 视频」，分段对它没有意义（依据见上一条）。单段制顺带让插件「每段都要有源图」这条
-# 契约在我们的产物里恒成立——包里只有一段，也就只有一张首帧，第 2 段不可能缺图。
-_MODE_MAX_SEGMENTS: dict[str, int] = {
-    "i2v": 1,
-}
+# 各模式段表**最多几段**（未登记＝不限）。ADR 0043 起 i2v 也不设上限：段数由体裁档
+# 与分镜切点决定。字典保留是因为这里问的是「模式有没有登记段数上限」——将来若出现
+# 真有硬上限的模式，仍然只在这一处登记。
+_MODE_MAX_SEGMENTS: dict[str, int] = {}
 
 # 单段模式的时长上限：全仓「单段视频 4–15 秒」的口径住 ``tools/preflight.py:32-33``。
 # 这里刻意不 import 它——preflight 会拉 cv2/numpy，而本模块是纯算术件。两个 15 由用例
@@ -71,26 +76,34 @@ def segment_types_for_mode(mode: str) -> tuple[str, ...]:
     """该模式允许的段类型清单；规划请求、解析与读回校验**都从这里取**。
 
     为什么要有这一层：清单若在解析处与请求处各写一份，改一处漏一处，模型照着旧清单
-    产出的段类型会在读回时才被判红——用户已经为那次规划付过钱。
+    产出的段类型会在读回时才被判红——用户已经为那次规划付过钱。未登记的模式取
+    ``_DEFAULT_SEGMENT_TYPES``（六型去掉 i2v 专属的 ``hard_cut``）。
     """
-    return _SEGMENT_TYPES_BY_MODE.get(mode, SEGMENT_TYPES)
+    return _SEGMENT_TYPES_BY_MODE.get(mode, _DEFAULT_SEGMENT_TYPES)
 
 
 def max_segments_for_mode(mode: str) -> int | None:
-    """该模式的段表最多几段；``None``＝不限（ADR 0026：i2v 单段）。"""
+    """该模式段表最多几段；``None``＝不限。
+
+    ADR 0043 起 i2v 也不限（按分镜切点拆 N 段）。这个入口保留，是为了让向导与规划层
+    问「本模式有没有段数上限」而不是各自写 ``mode == "i2v"``。
+    """
     return _MODE_MAX_SEGMENTS.get(mode)
 
 
 def max_total_seconds_for_mode(mode: str) -> float | None:
     """该模式整片最多多少**秒**；``None``＝不限。
 
-    单段模式（i2v）的整片就是那一段，所以整片上限＝单段上限。用秒而不是帧，是因为
-    这道闸要拦在用户刚答完总时长的时候——那时手上只有秒，还没有段表。
+    整片上限只从「段数上限 × 单段上限」派生：ADR 0043 起没有模式登记段数上限，所以
+    现在恒为 ``None``。保留派生式而不是直接写死 ``return None``——将来若出现真有硬
+    上限的模式，仍然只改 ``_MODE_MAX_SEGMENTS`` 一处。用秒而不是帧，是因为这道闸要
+    拦在用户刚答完总时长的时候——那时手上只有秒，还没有段表。
     """
     return SINGLE_SEGMENT_MAX_S if max_segments_for_mode(mode) == 1 else None
 
 SEGMENT_TYPE_LABELS = {
     "opening": "开场",
+    "hard_cut": "硬切",
     "continue": "续接",
     "camera_same": "运镜·同场景",
     "camera_cut": "运镜·切镜",
@@ -164,28 +177,48 @@ def segment_type_label(segment_type: str) -> str:
     return SEGMENT_TYPE_LABELS[segment_type]
 
 
+def mode_scope_error(segment_type: str, mode: str, position: int) -> str:
+    """「第 position 段的类型不在本模式允许清单里」的报错正文（**唯一一份**）。
+
+    规划解析、plan.json 读回与整表校验三处都会遇到同一条违规；各写一份文案，口径一
+    散就会出现一边放行一边拒绝（本仓「同一契约只许一处口径」）。报错还要写清依据：
+    i2v 的段间没有引导是插件事实（``executor_core.py:851-856``），不是风格偏好；
+    ``hard_cut`` 反过来只在 i2v 合法（ADR 0043）。
+    """
+    if mode == "i2v":
+        return (
+            f"第 {position} 段类型 {segment_type!r} 不属于 i2v 模式：i2v 的段间只有"
+            "硬切、没有段间引导（插件里 i2v 段带首帧图就强制关引导，"
+            "executor_core.py:851-856），所以只允许第 1 段 opening、第 2 段起 "
+            "hard_cut；continue/camera_same/camera_cut/ending 都要求「起点接上一段"
+            "终点」或首尾帧运镜，属 fl2v（ADR 0043）")
+    return (
+        f"第 {position} 段类型 {segment_type!r} 不属于 {mode} 模式：本模式只允许 "
+        f"{'/'.join(segment_types_for_mode(mode))}"
+        "（运镜与切镜段要首尾帧才能钉住起止点，属于 fl2v；硬切段 hard_cut 只在 "
+        "i2v 多段里可用——ADR 0043）")
+
+
 def validate_segment_types(types: Sequence[str], mode: str) -> None:
-    """校验整条段表类型序列：非空、段数不超本模式上限、类型属于**本模式允许清单**、
-    首段必须是开场。
+    """校验整条段表类型序列：非空、类型属于**本模式允许清单**、首段必须是开场。
 
-    首段约束不是风格要求：段间引导要求「段数 ≥ 2、段号 > 0、引用上段」三条同时成立
-    （CONTEXT 术语「段间引导」），首段写成引导型等于声明一件插件做不到的事，且插件
-    会**静默硬切**——正是本仓要抢在它前面报错的那类降级。
+    i2v 多段（ADR 0043）：第 1 段只能是 ``opening``，第 2 段起只能是 ``hard_cut``。
+    首段约束不是风格要求：段间引导要求「段数 ≥ 2、段号 > 0、引用上段」三条同时
+    成立（CONTEXT 术语「段间引导」），首段写成引导型等于声明一件插件做不到的事，
+    且插件会**静默硬切**——正是本仓要抢在它前面报错的那类降级。
 
-    ``mode`` 必填（ADR 0026）：i2v 下运镜/切镜段是**做不到的声明**，不静默改判成别的
-    类型（改判会擅改用户内容），也不留给打包时才发现。**段数上限**同理：i2v 单段，
-    多段在插件里必然缺源图（``gen_timeline.py:304-310``）或互不衔接
-    （``executor_core.py:851-856``），所以在这里拦，而不是让用户导入后看英文报错。
+    ``mode`` 必填（ADR 0026 / ADR 0043）：同一张段表在不同模式下合法性不同。不静默
+    改判成别的类型（改判会擅改用户内容），也不留给打包时才发现——那时用户已经为
+    规划付过钱。
     """
     if not types:
         raise ValueError("段表为空：导演台至少要有一段")
+    # 段数上限：ADR 0043 起没有模式登记上限（i2v 也按切点分段）。分支保留，将来真有
+    # 硬上限的模式仍只登记在 ``_MODE_MAX_SEGMENTS`` 一处。
     limit = max_segments_for_mode(mode)
     if limit is not None and len(types) > limit:
         raise ValueError(
-            f"{mode} 模式的段表最多 {limit} 段，实际 {len(types)} 段："
-            "插件的 i2v 是「一张首帧 → 一段视频」，每段都必须自带源图、且只要有首帧"
-            "就跳过段间引导（gen_timeline.py:304-310 / executor_core.py:851-856），"
-            "多段只会得到互不相接的片段。长片请走 fl2v（ADR 0026）")
+            f"{mode} 模式的段表最多 {limit} 段，实际 {len(types)} 段（ADR 0043）")
     allowed = segment_types_for_mode(mode)
     for index, segment_type in enumerate(types, 1):
         if segment_type not in SEGMENT_TYPES:
@@ -193,14 +226,17 @@ def validate_segment_types(types: Sequence[str], mode: str) -> None:
                 f"第 {index} 段类型非法：{segment_type!r}"
                 f"（应为 {'/'.join(SEGMENT_TYPES)} 之一）")
         if segment_type not in allowed:
+            raise ValueError(mode_scope_error(segment_type, mode, index))
+        if mode == "i2v" and index > 1 and segment_type != "hard_cut":
             raise ValueError(
-                f"第 {index} 段类型 {segment_type!r} 不属于 {mode} 模式："
-                f"本模式只允许 {'/'.join(allowed)}"
-                "（运镜与切镜段要首尾帧才能钉住起止点，属于 fl2v——ADR 0026）")
+                f"第 {index} 段类型 {segment_type!r} 在 i2v 下不合法：只有第 1 段是 "
+                "opening，第 2 段起必须是 hard_cut（硬切段：起点不在上一段终点、"
+                "只给本段首帧、关段间引导——ADR 0043）")
     if types[0] != FIRST_SEGMENT_TYPE:
         raise ValueError(
             f"第 1 段必须是 {FIRST_SEGMENT_TYPE}（开场），实际 {types[0]!r}："
-            "段间引导在段号 0 上不生效，引导型首段会被插件静默降级成硬切")
+            "段间引导在段号 0 上不生效，引导型首段会被插件静默降级成硬切；"
+            "i2v 的硬切段也只能从第 2 段起（ADR 0043）")
 
 
 def give_images_for(segment_type: str, mode: str) -> tuple[str, ...]:
@@ -210,8 +246,8 @@ def give_images_for(segment_type: str, mode: str) -> tuple[str, ...]:
     UI 里逐段挂。``t2v`` 在任何段类型下都给不出图——它的语义就是纯文字，需要终点
     画面锚点应选 ``fl2v``；``opening`` 段在其余模式里按模式分派。``fl2v`` 的尾帧是
     **可选**的，见 ``optional_images_for``。``r2v`` 没有帧槽（首/尾帧是 fl2v 的槽位），
-    它的画面来源只有参考素材，所以每段都**必填**参考素材、没有可选图。``i2v`` 段内
-    不要终点画面（见下方分支）。
+    它的画面来源只有参考素材，所以每段都**必填**参考素材、没有可选图。``i2v`` 的每一段
+    （开场与硬切段）都只要本段首帧、不要终点画面（见下方分支）。
     """
     if mode not in PLAN_MODES:
         raise ValueError(
@@ -228,20 +264,26 @@ def give_images_for(segment_type: str, mode: str) -> tuple[str, ...]:
     # 还会据此编出不存在的 Picture N。想用终点画面锚点，请选 fl2v。
     if mode == "t2v":
         return ()
+    # i2v 多段（ADR 0043）：段与段之间硬切、没有段间引导，所以**每一段**都要靠
+    # 自己的首帧图起跑——开场段与硬切段的给图清单都是 ``first``。其余类型在本模式下
+    # 不允许出现（``segment_types_for_mode`` 只放行这两型），这里不替不可达情形发明
+    # 规则（给不可达分支写规则就是下一个误读源）。
+    if mode == "i2v":
+        return (IMAGE_FIRST,) if segment_type in ("opening", "hard_cut") else ()
+    # hard_cut 只在 i2v 合法（由 ``validate_segment_types`` 按名拒绝）。给图契约在这里
+    # 返回空清单而不是抛错：``mode_has_image_slots`` / ``tailframe_segment_types`` 会
+    # 遍历全部段类型，对「本模式不认识的类型」抛错会让整型扫描凭空崩掉。
+    if segment_type == "hard_cut":
+        return ()
     if segment_type == "continue":
         return ()
-    # i2v 单段（ADR 0026 修订版）：唯一那段就是开场，给首帧；其余段类型在本模式下
-    # 根本不允许出现（``segment_types_for_mode`` 只放行 opening，段数上限又是 1），
-    # 所以这里不再给不可达情形发明规则——给不可达分支写规则就是下一个误读源。
-    if mode == "i2v":
-        return (IMAGE_FIRST,) if segment_type == "opening" else ()
     if segment_type == "camera_same":
         return (IMAGE_END,)
     if segment_type == "camera_cut":
         return (IMAGE_FIRST, IMAGE_END)
     if segment_type == "ending":
         return (IMAGE_END,)
-    # opening：走到这里只剩 fl2v 一种有图槽的模式。i2v 在上方已按单段返回、r2v 与
+    # opening：走到这里只剩 fl2v 一种有图槽的模式。i2v 在上方已按段类型返回、r2v 与
     # t2v 也早已提前返回，所以字典里不再列它们——留着就是不可达的死键，会让上面
     # 「不发明不可达规则」的说法变成空话。字典形态保留：将来若有新模式带图槽却漏了
     # 这里，KeyError 当场报红，不会静默沿用别人的给图规则。

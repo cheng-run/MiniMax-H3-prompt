@@ -106,17 +106,20 @@ def test_duration_sec_is_self_consistent_with_declared_frames():
 # 段类型与给图清单（设计 §3.1 的一张表）
 # ---------------------------------------------------------------------------
 
-def test_segment_types_and_labels_are_five_and_derive_guidance():
-    """五种段类型、中文显示与引导开关只在 frames.py 一处声明。
+def test_segment_types_and_labels_are_six_and_derive_guidance():
+    """六种段类型、中文显示与引导开关只在 frames.py 一处声明（#380 / ADR 0043）。
 
-    判定规则（spec「段类型与给图规则」）：起点是上一段终点 → 引导开；起点在别处 → 关。
+    ``hard_cut`` 是 i2v 多段的专属类型：段与段之间硬切，起点不在上一段终点、
+    也没有段间引导，所以它和 ``opening`` 一样是**无引导**段。
     """
-    assert SEGMENT_TYPES == ("opening", "continue", "camera_same", "camera_cut", "ending")
+    assert SEGMENT_TYPES == (
+        "opening", "hard_cut", "continue", "camera_same", "camera_cut", "ending")
     assert SEGMENT_TYPE_LABELS == {
-        "opening": "开场", "continue": "续接", "camera_same": "运镜·同场景",
-        "camera_cut": "运镜·切镜", "ending": "收尾定格",
+        "opening": "开场", "hard_cut": "硬切", "continue": "续接",
+        "camera_same": "运镜·同场景", "camera_cut": "运镜·切镜", "ending": "收尾定格",
     }
     assert is_guided("opening") is False
+    assert is_guided("hard_cut") is False, "硬切段没有段间引导（ADR 0043）"
     assert is_guided("camera_cut") is False
     assert is_guided("continue") is True
     assert is_guided("camera_same") is True
@@ -131,8 +134,10 @@ def test_invalid_or_missing_type_is_loud_and_first_segment_must_open():
     段 1 必须是 ``opening``：段间引导需要「上一段缓存」且段号 > 0 才生效（CONTEXT
     术语「段间引导」四个条件），首段写成引导型就是一句**做不到的声明**。
 
-    ``mode`` 必填（ADR 0026）：同一张段表在不同模式下合法性不同——i2v 只放行
-    ``opening`` 且只能一段（插件里 i2v 每段都要源图、有首帧就跳过引导）。
+    ``mode`` 必填（ADR 0026 / ADR 0043）：同一张段表在不同模式下合法性不同。
+    i2v 多段后只放行**第 1 段 opening、第 2 段起 hard_cut**——插件里 i2v 每段都要
+    源图、有首帧就跳过引导，``continue`` 这类「起点接上一段终点」的段在 i2v 下是
+    做不到的声明；``hard_cut`` 反过来只在 i2v 合法。
     """
     with pytest.raises(ValueError):
         validate_segment_types(["opening", "cut"], mode="t2v")
@@ -141,34 +146,53 @@ def test_invalid_or_missing_type_is_loud_and_first_segment_must_open():
     with pytest.raises(ValueError):
         validate_segment_types(["continue", "ending"], mode="t2v")
     validate_segment_types(["opening", "continue", "ending"], mode="t2v")
-    # i2v 单段：多段、非开场段、运镜段一律拒绝（ADR 0026 修订版）
-    with pytest.raises(ValueError, match="i2v"):
-        validate_segment_types(["opening", "continue"], mode="i2v")
-    with pytest.raises(ValueError, match="i2v"):
-        validate_segment_types(["opening", "camera_same"], mode="i2v")
+    # i2v 多段（ADR 0043）：开场 + 若干硬切段是唯一合法形态。
     validate_segment_types(["opening"], mode="i2v")
+    validate_segment_types(["opening", "hard_cut"], mode="i2v")
+    validate_segment_types(["opening", "hard_cut", "hard_cut"], mode="i2v")
+    # 引导型 / 运镜 / 收尾段在 i2v 下是做不到的声明，按名字拒绝。
+    for bad_type in ("continue", "camera_same", "camera_cut", "ending"):
+        with pytest.raises(ValueError, match="i2v"):
+            validate_segment_types(["opening", bad_type], mode="i2v")
+    # opening 只能出现在第 1 段：第 2 段起必须是 hard_cut。
+    with pytest.raises(ValueError, match="hard_cut"):
+        validate_segment_types(["opening", "opening"], mode="i2v")
+    # 硬切段也不能当首段（首段必须是开场）。
+    with pytest.raises(ValueError, match="opening"):
+        validate_segment_types(["hard_cut", "hard_cut"], mode="i2v")
+    # hard_cut 只在 i2v 合法：别的模式按名字拒绝，而不是静默当开场/续接。
+    for mode in ("t2v", "r2v", "fl2v"):
+        with pytest.raises(ValueError, match="hard_cut"):
+            validate_segment_types(["opening", "hard_cut"], mode=mode)
 
 
 def test_give_images_follow_type_and_mode():
     """给图清单从段类型派生；开场段再按模式分派（设计 §3.1 表）。
 
-    **t2v 在五种段类型下都给不出图**（#199／#200）：这个模式的语义就是纯文字，没有
+    **t2v 在每种段类型下都给不出图**（#199／#200）：这个模式的语义就是纯文字，没有
     任何图槽；需要终点画面锚点应选 fl2v。**r2v 每段都给参考素材**（2026-11-01 用户
     裁定）：它是这个模式唯一的画面来源，运镜段与收尾段也不例外——首/尾帧是 fl2v 的
     槽位，r2v 没有。fl2v 的段类型分派保持原样（续接段什么都不给、只靠段间引导；
     误判会让该段静默丢弃首帧）。
+
+    ``hard_cut``（#380 / ADR 0043）只在 i2v 下给本段首帧：i2v 多段之间没有段间
+    引导，每一段都必须靠自己的首帧起跑；别的模式里它不在允许清单内，给图契约仍
+    返回空清单——整型扫描会遍历全部段类型，不能凭空抛错。
     """
-    for segment_type in ("opening", "continue", "camera_same", "camera_cut", "ending"):
+    for segment_type in SEGMENT_TYPES:
         assert give_images_for(segment_type, "t2v") == (), segment_type
         assert give_images_for(segment_type, "r2v") == ("assets",), segment_type
     assert optional_images_for("opening", "r2v") == (), "r2v 没有可选首帧"
     assert give_images_for("opening", "i2v") == ("first",)
+    assert give_images_for("hard_cut", "i2v") == ("first",), \
+        "i2v 的硬切段也要本段首帧（段间没有引导可借）"
     assert give_images_for("opening", "fl2v") == ("first",)
-    # fl2v 的其余四种段类型逐项保留（t2v 归零不许把它们一起改掉）。
+    # fl2v 的其余段类型逐项保留（t2v 归零不许把它们一起改掉）。
     assert give_images_for("continue", "fl2v") == ()
     assert give_images_for("camera_same", "fl2v") == ("end",)
     assert give_images_for("camera_cut", "fl2v") == ("first", "end")
     assert give_images_for("ending", "fl2v") == ("end",)
+    assert give_images_for("hard_cut", "fl2v") == ()
     assert give_images_for("continue", "i2v") == ()
     assert give_images_for("opening", "r2v") == ("assets",)
     with pytest.raises(ValueError):
@@ -195,16 +219,16 @@ def test_mode_has_image_slots_is_derived_from_the_image_contract():
 
 
 def test_planner_give_image_column_matches_the_frames_contract():
-    """规划师表里的「给图」列必须与 ``give_images_for`` 一致（#147 AC4、#203）。
+    """规划师表里的「给图」列必须与 ``give_images_for`` 一致（#147 AC4、#203、#380）。
 
     判定规则以前只有一句「起点是上一段终点 → 引导开、只给尾帧」，把 ``continue``
     （实际不给任何图）也写成了有尾帧；规划师照着那句话判，续接段就会被当成有终点画面。
     这里按 token 反查每一行的字样：契约一改，静态表必须跟着改，否则本用例报红。
 
-    **#203 起按模式各查一档**：表里 fl2v 与 t2v 并排，t2v 全部段类型都要写「无图」。
-    断言取「给图」单元格而不是整行——两档并排后整行里另一档的字样会让断言假绿。
+    **#203 起按模式各查一档，i2v 多段后扩成三档**（ADR 0043）：表里 i2v / fl2v / t2v
+    并排，t2v 全部段类型都要写「无图」；i2v 的 ``opening`` 与 ``hard_cut`` 都只给首帧。
+    断言取「给图」单元格而不是整行——三档并排后整行里另一档的字样会让断言假绿。
     """
-    from minimax_h3_prompt.director.frames import SEGMENT_TYPES, give_images_for
     from minimax_h3_prompt.director.planning import load_instruction
 
     text = load_instruction()
@@ -215,11 +239,11 @@ def test_planner_give_image_column_matches_the_frames_contract():
         assert row is not None, f"规划师表里没有 {segment_type} 这一行"
         cells = row.split("|")
         assert len(cells) >= 5, f"{segment_type} 这一行不是表格行：{row}"
-        cell = cells[3]   # | type | 中文 | 给图（fl2v / t2v） | 用在什么时候 |
+        cell = cells[3]   # | type | 中文 | 给图（i2v / fl2v / t2v） | 用在什么时候 |
         slots = [part.strip() for part in cell.split("/")]
-        assert len(slots) == 2, (
-            f"{segment_type} 的给图格应写成「fl2v / t2v」两档：{cell}")
-        for slot, mode in zip(slots, ("fl2v", "t2v")):
+        assert len(slots) == 3, (
+            f"{segment_type} 的给图格应写成「i2v / fl2v / t2v」三档：{cell}")
+        for slot, mode in zip(slots, ("i2v", "fl2v", "t2v")):
             tokens = give_images_for(segment_type, mode)
             if not tokens:
                 assert "无图" in slot, f"{segment_type} 的 {mode} 档应写「无图」：{slot}"
@@ -635,14 +659,35 @@ def test_r2v_planning_request_states_reference_only_images():
 
 
 def test_planner_table_declares_its_giving_column_per_mode():
-    """静态给图表按模式表述（#154、#203）：r2v 仍以请求开头的模式说明为准。"""
+    """静态给图表按模式表述（#154、#203、#380）：r2v 仍以请求开头的模式说明为准。"""
     from minimax_h3_prompt.director.planning import load_instruction
 
     text = load_instruction()
-    assert "给图（fl2v / t2v）" in text, "静态给图表没按模式标注"
+    assert "给图（i2v / fl2v / t2v）" in text, "静态给图表没按三个模式标注"
     assert "t2v 在全部段类型下都不给图" in text, "没写 t2v 的无图口径"
     assert "需要终点画面锚点请选 fl2v" in text, "没写「要终点锚点请选 fl2v」的理由"
     assert "r2v 每段只给参考素材" in text, "没写 r2v 的参考素材口径"
+    assert "i2v 的每一段" in text and "首帧" in text, "没写 i2v 每段只给本段首帧"
+
+
+def test_planner_instruction_describes_i2v_hard_cut_segments():
+    """#380 / ADR 0043：规划师提示词必须把 i2v 从「恒 1 段」改成按切点分段。
+
+    旧句「i2v 恒为 1 段」与新契约直接冲突：模型照旧句会永远只给一段，多段能力
+    等于没接线。切点分段、短镜并入、段内可切、>15 秒告警建议 fl2v 四条是 ADR 0043
+    的可执行面，缺一条模型就会用别的策略凑（硬切长镜头 / 为 2 秒镜头单开一段）。
+    """
+    from minimax_h3_prompt.director.planning import load_instruction
+
+    text = load_instruction()
+    assert "i2v 恒为 1 段" not in text, "旧的「i2v 恒为 1 段」还在"
+    assert "hard_cut" in text and "硬切" in text, "没写硬切段类型"
+    assert "切点" in text and "并入" in text, "没写按切点分段、短镜并入"
+    assert "段内" in text, "没写一段内可以包含镜头切点"
+    assert "一镜到底" in text and "fl2v" in text, "没写长连续镜头的 fl2v 出路"
+    # 体裁档与 4–15 秒仍是硬约束（ADR 0043 明确保留）。
+    assert "短叙事" in text and "2–6 段" in text and "兜底" in text
+    assert "4–15 秒" in text
 
 
 def test_plan_director_segments_uses_its_own_role_for_cost_accounting():

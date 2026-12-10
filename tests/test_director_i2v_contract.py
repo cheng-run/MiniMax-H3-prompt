@@ -18,8 +18,11 @@ ComfyUI 里第一次运行就抛 ``ValueError: Segment #2 has no source image``�
   first_frame is not None`` → ``use_motion_context=False``。i2v 段必然有首帧图，
   于是**段间引导对 i2v 永久失效**——i2v 没有「续接」这个语义。
 
-所以导演台 i2v 只能是一条片一段（ADR 0026 2026-10-30 修订）。下面三条分别钉住：
-规划期拒绝多段、打包期拒绝多段（哪怕有人绕过规划直接构造段表）、插件契约没变。
+所以导演台 i2v 在 **ADR 0043（2026-12-10，#379）** 下改成「按切点拆 N 段、段与段
+之间硬切」：第 1 段 opening、第 2 段起 hard_cut，每段用自己的段首帧图起跑；段间
+没有引导，``continue`` / ``camera_same`` / ``camera_cut`` / ``ending`` 仍是做不到的
+声明。本文件钉住四件事：多段硬切表能通过规划、引导型段在规划/打包两处都被按名拒绝、
+单段 i2v（N=1）行为逐字节不变、插件契约没变。
 """
 from __future__ import annotations
 
@@ -34,14 +37,23 @@ _SINGLE_SEGMENT = """{"segments": [
    "end_hook": "人物停在窗前"}
 ]}"""
 
-# 10-30 真实跑的形态：开场 + 4 段续接，20 秒。旧实现能让它通过规划与打包，
-# 然后在 ComfyUI 里当场炸。
+# 10-30 真实跑的形态：开场 + 4 段续接，20 秒。多段 i2v 本身现在合法，但**引导型
+# 续接段**在 i2v 下仍是做不到的声明（段间没有引导可借），必须按名拒绝。
 _MULTI_SEGMENT = """{"segments": [
   {"start_s": 0, "end_s": 4, "type": "opening", "summary": "a", "end_hook": "h1"},
   {"start_s": 4, "end_s": 8, "type": "continue", "summary": "b", "end_hook": "h2"},
   {"start_s": 8, "end_s": 12, "type": "continue", "summary": "c", "end_hook": "h3"},
   {"start_s": 12, "end_s": 16, "type": "continue", "summary": "d", "end_hook": "h4"},
   {"start_s": 16, "end_s": 20, "type": "continue", "summary": "e", "end_hook": "h5"}
+]}"""
+
+# ADR 0043 的合法多段形态：开场 + 四段硬切，30 秒（整片远超旧的 15 秒上限）。
+_HARD_CUT_PLAN = """{"segments": [
+  {"start_s": 0, "end_s": 6, "type": "opening", "summary": "a", "end_hook": "h1"},
+  {"start_s": 6, "end_s": 12, "type": "hard_cut", "summary": "b", "end_hook": "h2"},
+  {"start_s": 12, "end_s": 18, "type": "hard_cut", "summary": "c", "end_hook": "h3"},
+  {"start_s": 18, "end_s": 24, "type": "hard_cut", "summary": "d", "end_hook": "h4"},
+  {"start_s": 24, "end_s": 30, "type": "hard_cut", "summary": "e", "end_hook": "h5"}
 ]}"""
 
 # 插件真身（本机路径）；CI 或别的机器上没有就跳过——但**不许**用它不存在当借口
@@ -71,11 +83,36 @@ def _settings():
                                 ref_image_size="max")
 
 
-def test_i2v_planning_refuses_more_than_one_segment():
-    """规划期就拒：i2v 是「一张首帧 → 一段视频」，多段在插件里互不衔接。
+def test_i2v_planning_accepts_multiple_hard_cut_segments():
+    """ADR 0043：i2v 按切点拆 N 段，第 2 段起 hard_cut；整片 30 秒不再被 15 秒拦。
+
+    每段仍受 4–15 秒窗口与 17k+5 网格约束；硬切段无引导，所以声明帧 = 导出帧，
+    且全部落在网格上（``total ≡ 5×无引导段数 (mod 17)`` → 720 取不到，取最近值）。
+    """
+    from minimax_h3_prompt.director.planning import parse_director_plan
+
+    plan = parse_director_plan(_HARD_CUT_PLAN, 30.0, mode="i2v")
+
+    assert [segment.type for segment in plan.segments] == [
+        "opening", "hard_cut", "hard_cut", "hard_cut", "hard_cut"]
+    assert all(segment.guided is False for segment in plan.segments), \
+        "硬切段没有段间引导，guided 必须为 False"
+    assert all(segment.give_images == ("first",) for segment in plan.segments), \
+        "i2v 的每一段（含硬切段）都只给本段首帧"
+    assert abs(plan.total_frames - 720) <= 8
+    for segment in plan.segments:
+        assert segment.declared_frames == segment.export_frames
+        assert segment.declared_frames % 17 == 5, "硬切段声明帧必须在 17k+5 上"
+    assert plan.segments[0].start_frame == 0
+    assert plan.segments[-1].end_frame == plan.total_frames
+
+
+def test_i2v_planning_refuses_guidance_segments_by_name():
+    """规划期就拒：i2v 的段间没有引导，``continue`` 这类段是做不到的声明。
 
     拒在规划期而不是打包期，是因为用户已经为段规划付过 LLM 的钱——让他拿到一张
-    「看着合法、打包才炸」的段表，正是 10-30 现场。
+    「看着合法、打包才炸」的段表，正是 10-30 现场。报错要点名模式（i2v）与依据，
+    不能只说「类型非法」。
     """
     from minimax_h3_prompt.director.planning import parse_director_plan
 
@@ -83,13 +120,32 @@ def test_i2v_planning_refuses_more_than_one_segment():
         parse_director_plan(_MULTI_SEGMENT, 20.0, mode="i2v")
 
 
+def test_i2v_has_no_segment_cap_and_no_whole_film_cap():
+    """ADR 0043：段数不限、整片时长不限；每段 4–15 秒的窗口约束仍在。
+
+    这两个函数是向导（#385）与规划层问「本模式有没有上限」的唯一入口；还返回
+    1 / 15 会让向导继续把多段 i2v 的时长截短。
+    """
+    from minimax_h3_prompt.director.frames import (
+        max_segments_for_mode,
+        max_total_seconds_for_mode,
+        segment_types_for_mode,
+    )
+
+    assert segment_types_for_mode("i2v") == ("opening", "hard_cut")
+    for mode in ("t2v", "r2v", "fl2v"):
+        assert "hard_cut" not in segment_types_for_mode(mode), mode
+    assert max_segments_for_mode("i2v") is None
+    assert max_total_seconds_for_mode("i2v") is None
+
+
 def test_i2v_pack_refuses_a_segment_without_a_source_image(tmp_path):
     """打包期兜底：手造句段表绕过规划时，也不许产出插件会拒绝的包。
 
-    判据来自插件 ``gen_timeline.py:304-310``：段内无 ``genImage``/``imageFile``
-    即抛 ``Segment #N has no source image``。我们的包一旦写出这种段，用户导入后
-    只会看到一句英文报错，段表却是「成功」的。
-    """
+    这张表带一个 ``continue`` 段——ADR 0043 下 i2v 多段只认 ``hard_cut``，类型校验
+    在媒体验证之前就拒绝它（判据来自插件 ``gen_timeline.py:304-310``：段内无
+    ``genImage``/``imageFile`` 即抛 ``Segment #N has no source image``）。打包期
+    自己挂每段首帧是 #383 的接缝，本票只钉「坏类型进不了包」。"""
     from minimax_h3_prompt.director.frames import DirectorPlan, DirectorSegment
     from minimax_h3_prompt.director.pack import prepare_director_pack
 
@@ -133,8 +189,9 @@ def test_single_segment_max_matches_preflight():
     """两处「单段 15 秒」必须同值：一处改了另一处不改，就会一边放行一边拒绝。
 
     ``frames.SINGLE_SEGMENT_MAX_S`` 与 ``tools/preflight.SEGMENT_MAX_S`` 是两个模块、
-    两种用途（前者拦 i2v 整片时长，后者验交回的段视频档位），刻意不互相 import
-    （frames 是纯算术件，preflight 拉 cv2）。这条用例就是它们之间唯一的钉合。
+    两种用途（前者是多段 i2v / 其它单段模式下单段的时长上限，后者验交回的段视频
+    档位），刻意不互相 import（frames 是纯算术件，preflight 拉 cv2）。这条用例就是
+    它们之间唯一的钉合。ADR 0043 后整片时长不再受它限制，但**每段**仍是 4–15 秒。
     """
     from minimax_h3_prompt.director.frames import SINGLE_SEGMENT_MAX_S
     from minimax_h3_prompt.tools.preflight import SEGMENT_MAX_S

@@ -39,9 +39,9 @@ from .frames import (
     is_guided,
     is_on_grid,
     land_exports,
-    max_segments_for_mode,
-    max_total_seconds_for_mode,
     mode_has_image_slots,
+    # 类型越界的报错正文只住 frames 一处：解析与读回共用，避免一边放行一边拒绝。
+    mode_scope_error,
     # 开场首帧块「该不该出现」的唯一判据（#322）：给图契约里有没有首帧槽。
     # 在规划层写 ``mode == "fl2v"`` 等于把给图规则抄第二份，多一个模式就漏一处。
     needs_first_frame_image,
@@ -53,8 +53,9 @@ from .frames import (
 )
 # 关键帧读图块与 JSON 抓取都**复用 base/ref 那一份**（同一段文本、同一套宽容度）：
 # 导演台只是第三条路线，不是另一套模型输出约定。``_extract_json`` 是私有名但语义
-# 稳定、无副作用，重抄一份会让两条路对模型输出的宽容度各自漂。
-from ..segment_planner import FRAME_CONTEXT_HEADER, _extract_json
+# 稳定、无副作用，重抄一份会让两条路对模型输出的宽容度各自漂。``shot_cut_starts``
+# 同理：镜头切点只许有一份抽取实现（spec #342），长连续镜头告警也走它。
+from ..segment_planner import FRAME_CONTEXT_HEADER, _extract_json, shot_cut_starts
 # 执行段 4–15 秒档：与 preflight 共用一份常量，别在规划层再抄一遍数字
 # （issue #46 AC6 定档；导演台路线此前没有校验，P7）。
 from ..tools.preflight import SEGMENT_MAX_S, SEGMENT_MIN_S
@@ -119,19 +120,53 @@ def _require_number(value: object, what: str) -> float:
     return float(value)
 
 
-def _require_mode_duration(mode: str, total_s: float) -> None:
-    """单段模式（i2v）的整片时长上限；超了**当场**报错，不把请求发给模型。
+def long_continuous_shot_warning(shot_table: str, total_s: float) -> str | None:
+    """整片一镜到底 / 单次连续镜头超过单段上限时的**可展示理由**；没有就返回 None。
 
-    这道闸必须在调模型之前（``plan_director_segments`` 也调它）：i2v 单段时整片＝那
-    一段，而一段的时长上限是全仓口径 4–15 秒（``frames.SINGLE_SEGMENT_MAX_S``）。
-    等模型答完再拦，用户为一次注定作废的规划付过钱（ADR 0026 修订版）。
+    为什么需要它（ADR 0043 / #380）：i2v 多段按分镜切点拆段、每段 4–15 秒；一段
+    连续超过 15 秒的镜头装不进任何一段，切开又会破坏连续运镜——这种剧本在 i2v 里
+    做不出来，只能改走 fl2v（首尾帧 + 段间引导）。判定是**启发式**（复用
+    ``shot_cut_starts`` 的切点抽取），所以 ADR 只要求告警 + 用户确认，不硬拒；
+    本票只提供纯检测函数，由 #385/#386 决定怎么把这句话问给用户。
+
+    输入是阶段 1 的**分镜表**与总时长——规划的两个入口手上都有这两样，不需要额外
+    读盘或调 LLM。分镜表里一个 ``[Shot N]`` 都认不出（或时间戳全部重合到取整后的
+    同一个起点）时无从判定，返回 None 而不是误报：这句告警是要给人看的一句话，
+    误报比不报更伤。
+
+    已知启发式边界：多镜头分镜表若**没有任何时间戳**，``shot_cut_starts`` 会把它们
+    并成一个从 0 起的起点，于是看起来像一镜到底——超过 15 秒时会产生一次误告警。
+    ADR 0043 接受这个代价（告警 + 用户确认，不是硬拒），且真实阶段 1 的分镜表带
+    ``At MM:SS.mmm`` 时间戳。
     """
-    limit_s = max_total_seconds_for_mode(mode)
-    if limit_s is not None and total_s > limit_s + _BOUNDARY_TOLERANCE:
-        raise ValueError(
-            f"{mode} 模式的整片时长 {total_s:g} 秒超过单段上限 {limit_s:g} 秒："
-            "该模式在插件里是「一张首帧 → 一段视频」（单段），这一段的时长就是整片"
-            "时长。要更长的片子请选 fl2v（ADR 0026）")
+    if isinstance(total_s, bool) or not isinstance(total_s, (int, float)) or total_s <= 0:
+        return None
+    starts = shot_cut_starts(shot_table, total_s)
+    if not starts:
+        return None
+    total = float(total_s)
+    boundaries = [*starts, total]
+    spans = list(zip(boundaries, boundaries[1:]))
+    overlong = [
+        (position, start, end)
+        for position, (start, end) in enumerate(spans, 1)
+        if (end - start) > SEGMENT_MAX_S + _BOUNDARY_TOLERANCE
+    ]
+    if not overlong:
+        return None
+    advice = (
+        f"i2v 多段只能在镜头切点处拆段、每段 {SEGMENT_MIN_S:g}–{SEGMENT_MAX_S:g} 秒，"
+        "这段连续运镜拆不开；建议改走 fl2v（首尾帧）：段间引导能把连续运镜接下去"
+        "（ADR 0043）")
+    if len(spans) == 1:
+        _, start, end = overlong[0]
+        return (
+            f"整片是一镜到底：{start:g}–{end:g} 秒只有一个连续镜头"
+            f"（{end - start:g} 秒），超过单段 {SEGMENT_MAX_S:g} 秒上限。" + advice)
+    details = "；".join(
+        f"第 {position} 个镜头 {start:g}–{end:g} 秒连续 {end - start:g} 秒"
+        for position, start, end in overlong)
+    return (f"分镜表里有连续镜头超过单段 {SEGMENT_MAX_S:g} 秒上限：{details}。" + advice)
 
 
 def _build_segments(mode: str, types: list[str], exports: list[int],
@@ -188,7 +223,8 @@ def parse_director_plan(text: str, total_s: float, *, mode: str) -> DirectorPlan
     total_s = _require_number(total_s, "视频总时长")
     if total_s <= 0:
         raise ValueError(f"视频总时长必须为正，实际 {total_s}")
-    _require_mode_duration(mode, total_s)
+    # ADR 0043 起整片时长不再设上限（i2v 也按切点拆多段）：只剩下面每段 4–15 秒的
+    # 窗口校验。原先的 ``_require_mode_duration`` 在这里拦 >15 秒的 i2v，已随多段撤除。
     total_frames = target_frames_for(total_s)
 
     data = _extract_json(text)
@@ -213,12 +249,10 @@ def parse_director_plan(text: str, total_s: float, *, mode: str) -> DirectorPlan
                 f"第 {position} 段类型非法：{segment_type!r}"
                 f"（应为 {'/'.join(SEGMENT_TYPES)} 之一；缺失同样算非法）")
         if segment_type not in allowed_types:
-            # ADR 0026：i2v 下判出运镜/切镜段是**做不到的声明**。不静默改判成
-            # continue——那会把一段本要换镜的内容写成连续镜头，擅改用户内容。
-            raise ValueError(
-                f"第 {position} 段类型 {segment_type!r} 不属于 {mode} 模式："
-                f"本模式只允许 {'/'.join(allowed_types)}"
-                "（运镜与切镜段要首尾帧才能钉住起止点，属于 fl2v）")
+            # ADR 0043：i2v 下判出引导/运镜/收尾段是**做不到的声明**。不静默改判成
+            # continue——那会把一段本要换镜的内容写成连续镜头，擅改用户内容。报错
+            # 正文与整表校验、读回共用 ``frames.mode_scope_error`` 一份。
+            raise ValueError(mode_scope_error(segment_type, mode, position))
         start = _require_number(item.get("start_s"), f"第 {position} 段 start_s")
         end = _require_number(item.get("end_s"), f"第 {position} 段 end_s")
         if end - start <= 0:
@@ -331,9 +365,7 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
     """
     _require_mode(mode)
     total_s = _require_number(total_s, "视频总时长")
-    # 时长上限必须在调模型之前拦：i2v 单段时整片＝那一段，等模型答完再拒，用户为一次
-    # 注定作废的规划付过钱（ADR 0026 修订版）。
-    _require_mode_duration(mode, total_s)
+    # 整片时长不再设上限（ADR 0043）：i2v 也能按切点拆多段，15 秒的整片闸已撤除。
     total_frames = target_frames_for(total_s)
     frame_block = (
         f"\n{FRAME_CONTEXT_HEADER}\n{frame_context}\n"
@@ -374,10 +406,16 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
             f"本模式每段都只给参考素材（≤{MAX_PICTURES} 张），**没有首帧/尾帧槽**；"
             "段类型只决定起点与是否引导，**不决定给图**（静态表里的首帧/尾帧是 fl2v 口径）。\n"
         )
-    if max_segments_for_mode(mode) == 1:
-        # 段数上限也要进请求：系统提示词不知道模式，不写在这里模型会照「多段叙事」的
-        # 习惯给五段，然后整份回复被判不合格——同样白付一次规划（ADR 0026 修订版）。
-        mode_scope += "本模式的段表只能有 1 段：整片就是一个镜头，不要拆分段。\n"
+    if mode == "i2v":
+        # ADR 0043：段数不再恒 1（按体裁档与分镜切点拆），但段与段之间只能是硬切。
+        # 系统提示词不知道模式，不写在这里模型会照 fl2v 的习惯判 continue/运镜段，
+        # 整份回复被判不合格——白付一次规划。
+        mode_scope += (
+            "本模式按分镜表的镜头切点拆执行段：第 1 段是 opening，第 2 段起一律 "
+            "hard_cut（硬切段）；段与段之间硬切、没有段间引导，每段都用自己的段首帧图。\n"
+            "短于 4 秒的镜头并入相邻段，不要为它单开一段；一段内可以包含镜头切点。\n"
+            "单次连续镜头超过 15 秒时，程序会告警并建议改走 fl2v——不要把它硬塞进 i2v。\n"
+        )
     request = (
         f"{load_instruction()}\n\n"
         f"视频总时长：{total_s:g} 秒（总帧 {total_frames} 帧，{FPS}fps）\n"
@@ -488,11 +526,10 @@ def read_plan_json(path: Path) -> DirectorPlan:
                 f"{where}未知段类型：{segment_type!r}"
                 f"（应为 {'/'.join(SEGMENT_TYPES)} 之一）")
         if segment_type not in segment_types_for_mode(mode):
-            # 读回也要按模式校验：旧表或手改过的表在续跑时同样不许带进 i2v 的运镜段
-            # （ADR 0026）。判据与规划期同源（``segment_types_for_mode``）。
-            raise ValueError(
-                f"{where}类型 {segment_type!r} 不属于 {mode} 模式："
-                f"本模式只允许 {'/'.join(segment_types_for_mode(mode))}")
+            # 读回也要按模式校验：旧表或手改过的表在续跑时同样不许带进 i2v 的引导段
+            # （ADR 0043）。判据与规划期同源（``segment_types_for_mode``），报错正文
+            # 也同源（``mode_scope_error``）。
+            raise ValueError(mode_scope_error(segment_type, mode, position))
         index = item.get("index")
         # bool 是 int 的子类：True == 1 会让首段的 index 校验静默放行，得单独挡。
         if isinstance(index, bool) or not isinstance(index, int) or index != position:
