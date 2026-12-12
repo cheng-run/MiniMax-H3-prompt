@@ -25,7 +25,8 @@ if TYPE_CHECKING:  # 只用于注解（运行时经函数级导入取，防环�
 def render_director_segment_briefing(plan, segment, session_dir: Path,
                                       *, single_shot: bool = False,
                                       cache_directory: Path | None = None,
-                                      cache_name: str = "") -> str:
+                                      cache_name: str = "",
+                                      cache_notice: str = "") -> str:
     """一段的执行说明：段号、两种计划帧、给图清单、段文件、**勾段方式与证据入口**。
 
     「用 runSelection 只勾第 N 段」这句是**硬要求**（设计 §3.7 最后一条）：插件对
@@ -120,6 +121,10 @@ def render_director_segment_briefing(plan, segment, session_dir: Path,
             lines.append(
                 f"节点性能组的 cache_name 也填：{cache_name}"
                 "（留空会让段缓存目录名与账行对不上）")
+    if cache_notice:
+        # 打包时段缓存核验删了本段（#396）：点名段号 + 原因，让用户知道这一段导出时
+        # 会缺席、要不要重跑补回。文案由核验件统一渲染（cache_verify），这里只落行。
+        lines.append(cache_notice)
     lines.append("跑完把本段成片视频路径贴回来（我按这条视频数帧判定）。")
     lines.append("=" * 60)
     return "\n".join(lines)

@@ -38,6 +38,7 @@ function segments(passed: number, total: number): ProgressInput['segments'] {
     prompt_artifact_id: '',
     video_asset_id: '',
     semantic_warning: '',
+    cache_notice: '',
   }))
 }
 

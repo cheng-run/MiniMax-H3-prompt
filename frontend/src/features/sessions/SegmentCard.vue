@@ -431,6 +431,13 @@ async function submitVideo(): Promise<void> {
       {{ segment.semantic_warning }}
     </p>
 
+    <!-- 打包时段缓存核验删了本段的留痕（#396）：段号与原因由服务端 cache_verify
+         统一渲染（与简报、打包报告同一句），这里只原样展示、不重写措辞——两份文案
+         各写一遍就是「为什么删」对不上的老形态。 -->
+    <p v-if="segment.cache_notice" class="segment__cache-notice" data-cache-notice role="status">
+      {{ segment.cache_notice }}
+    </p>
+
     <!-- 第三个人工待办（D6 §8）：本段唯一的 segment_video 待办。提交只发 resolve，
          之后由快照（SSE 失效信号）把段状态推进到 validating/passed。 -->
     <section v-if="item" class="submission" aria-label="提交本段视频">
@@ -535,6 +542,16 @@ async function submitVideo(): Promise<void> {
   padding: var(--space-2) var(--space-3);
   background: var(--color-plate-raised);
   border-bottom: 1px solid var(--color-signal);
+  white-space: pre-wrap;
+}
+/* 打包核验删除留痕（#396）：与语义提示同为「已发生的事实」而非闸门——文案由服务端
+   给全，这里只给它一张可读的底，不另起强调色（删除已由简报点名，这里不重复喊）。 */
+.segment__cache-notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-plate);
+  border: 1px solid var(--color-rule);
+  color: var(--color-ink-soft);
   white-space: pre-wrap;
 }
 .injection-card {

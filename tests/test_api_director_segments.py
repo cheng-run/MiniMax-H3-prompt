@@ -590,17 +590,69 @@ def test_reopen_refuses_a_cache_directory_linked_outside_the_root(director_app):
         victim = outside / "seg_0000.frames.mkv"
         victim.write_bytes(b"outside-segment-cache")
         cache_directory = _cache_directory(tmp_path)
+        # #396 起打包时会核验段缓存：缓存目录一旦被链到根外，打包 job 会在定位口就判
+        # ``cache_out_of_root`` 失败（一个文件不删）。本用例要测的是**换段**那条目录级
+        # 判据，所以先让打包在缓存目录尚不存在时正常完成（此时核验零删除），再建链接、
+        # 过第 1 段，最后换段——报错时点提前不会掩盖 reopen 自己的守卫。
+        _run_to_first_todo(client, session_id)
         cache_directory.parent.mkdir(parents=True, exist_ok=True)
         try:
             cache_directory.symlink_to(outside, target_is_directory=True)
         except OSError as exc:
             pytest.skip(f"本机建不了符号链接：{exc}")
-        _pass_first_segment(client, session_id, tmp_path)
+        _pass_segment(client, session_id, _mp4(tmp_path, 107, "o"), "o.mp4")
 
         response = client.post(
             f"/api/v1/sessions/{session_id}/segments/1/reopen")
         assert response.status_code == 400, response.text
         assert response.json()["code"] == "cache_out_of_root"
+        assert victim.read_bytes() == b"outside-segment-cache"
+
+
+def test_pack_refuses_a_cache_directory_linked_outside_the_root(director_app):
+    """打包核验时缓存目录被链到根外：定位口判 ``cache_out_of_root``，job 失败、一个文件不删（#396 AC）。
+
+    与上一条 reopen 用例同守一条纪律（``_director_cache_directory`` 的目录级判据），
+    区别只在**报错时点**：#396 把核验插在打包成功之后、写简报之前，所以链接在打包前
+    就位时整个 pack job 失败。根外文件逐字节不变——越界零删除是删除件的硬前提。
+    """
+    app, root, tmp_path = director_app
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        outside = tmp_path / "outside-cache"
+        outside.mkdir()
+        victim = outside / "seg_0000.frames.mkv"
+        victim.write_bytes(b"outside-segment-cache")
+        cache_directory = _cache_directory(tmp_path)
+        cache_directory.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cache_directory.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"本机建不了符号链接：{exc}")
+        # 阶段 1 → 审查批准 → 交开场首帧：阶段 2 成功后接打包链，打包里的核验立刻越界。
+        started = client.post(f"/api/v1/sessions/{session_id}/jobs")
+        assert started.status_code == 202, started.text
+        assert _wait_job(
+            client, session_id, started.json()["job_id"])["status"] == "succeeded"
+        review = _pending(_detail(client, session_id), "stage1_review")[0]
+        approved = _resolve(
+            client, session_id, review["item_id"], {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        start_todo = _pending(_detail(client, session_id), "director_start_image")[0]
+        start_asset = _upload(client, session_id, "start.png", _png(), "image/png")
+        submitted = _resolve(
+            client, session_id, start_todo["item_id"],
+            {"decision": "submit_start_image", "start_asset_id": start_asset})
+        assert submitted.status_code == 202, submitted.text
+        assert _wait_job(
+            client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
+        detail = _wait_idle(client, session_id)
+        pack_jobs = [job for job in detail["jobs"] if job["kind"] == "pack"]
+        assert pack_jobs, detail["jobs"]
+        assert pack_jobs[0]["status"] == "failed", pack_jobs[0]
+        assert pack_jobs[0]["error_code"] == "cache_out_of_root"
+        assert "不在配置根内" in pack_jobs[0]["detail"]
+        # 越界零删除：根外的文件原样留在盘上。
         assert victim.read_bytes() == b"outside-segment-cache"
 
 
@@ -762,3 +814,100 @@ def test_frame_mismatch_is_422_and_segment_never_passes(director_app):
         detail = _pass_segment(
             client, session_id, _mp4(tmp_path, 107, "ok"), "ok.mp4")
         assert _segment_row(detail, 1)["status"] == "passed"
+
+
+# ---------------------------------------------------------------------------
+# 6. 打包时段缓存核验接线（#396）：真实打包链上三字段对不上整套删 + 三处留痕点名
+# ---------------------------------------------------------------------------
+
+def _plant_foreign_meta(cache_directory: Path, segment: int, *,
+                        prompt: str, start: int, end: int) -> Path:
+    """按插件 0 基文件名造一份异片 meta（字段与本片期望错位），返回 meta 路径。"""
+    cache_directory.mkdir(parents=True, exist_ok=True)
+    path = cache_directory / f"seg_{segment - 1:04d}.meta.json"
+    path.write_text(json.dumps(
+        {"index": segment - 1, "start": start, "end": end, "prompt": prompt},
+        ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_pack_verifies_segment_cache_and_names_deletions(director_app):
+    """打包时对不上的段整套删，简报 + 段卡 + 打包报告三处同源点名（#396 / spec #394）。
+
+    前任的核验件单测只覆盖纯函数面；这条走真实打包链（阶段 1 → 审查 → 规划 →
+    写段 → 打包 → 写简报 → 段循环），断言外部行为：异片 meta 的段缓存文件被删、
+    本段简报含点名行、段行 cache_notice 含段号与原因、打包报告含删除句。
+    文本（fl2v 三字段全核同口径，#396 合并裁定删模式豁免，见 cache_verify docstring），
+    此处扰动起始帧一帧（期望声明起点 0 → 1）验帧字段。
+    """
+    app, root, tmp_path = director_app
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        cache_directory = _cache_directory(tmp_path)
+        # 打包前先把异片残留种进本会话的缓存目录（共用节点的真实形态）。
+        foreign_meta = _plant_foreign_meta(
+            cache_directory, 1, prompt="异片残留词", start=1, end=107)
+        foreign_frames = cache_module_frames_path(cache_directory, 1)
+        foreign_frames.write_bytes(b"foreign-frames")
+
+        detail = _run_to_first_todo(client, session_id)
+
+        # 整套硬删：meta 与帧都不在（segment_cache_files 的终稿面）。
+        assert not foreign_meta.exists()
+        assert not foreign_frames.exists()
+        # 段卡留痕：段行带点名（SegmentOut.cache_notice）。
+        row = _segment_row(detail, 1)
+        assert row["cache_notice"].startswith("第 1 段：打包时核验删除")
+        assert "已整套删除" in row["cache_notice"]
+        # 简报点名：director/briefing-01.md 含同一句原因。
+        briefing = (root / Path(session_id) / "director" / "briefing-01.md")
+        assert briefing.is_file()
+        assert "第 1 段：打包时核验删除" in briefing.read_text(encoding="utf-8")
+        # 打包报告点名：pack job 的 detail 含删除句。
+        pack_jobs = [j for j in detail["jobs"] if j["kind"] == "pack"]
+        assert pack_jobs and "打包时核验段缓存：第 1 段" in pack_jobs[0]["detail"]
+
+
+def cache_module_frames_path(cache_directory: Path, segment: int) -> Path:
+    """第 segment 段（1 起）的帧文件路径：0 基文件名与插件同形。"""
+    return cache_directory / f"seg_{segment - 1:04d}.frames.mkv"
+
+
+def test_pack_with_clean_cache_disk_names_no_deletion(director_app):
+    """无残留的正常盘面：不删任何文件，简报与打包报告都不出现核验删除字样（#396）。"""
+    app, root, tmp_path = director_app
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        detail = _run_to_first_todo(client, session_id)
+        # 没有种任何 meta：核验零删除，段行留痕为空。
+        assert _segment_row(detail, 1)["cache_notice"] == ""
+        briefing = (root / Path(session_id) / "director" / "briefing-01.md")
+        assert "核验删除" not in briefing.read_text(encoding="utf-8")
+        pack_jobs = [j for j in detail["jobs"] if j["kind"] == "pack"]
+        assert "核验删除" not in pack_jobs[0]["detail"]
+
+
+def test_pack_with_unlocatable_cache_root_reports_unverified(director_app, monkeypatch):
+    """定位不到缓存根：跳过不删、简报与打包报告明写「未能核验段缓存」（#396）。
+
+    comfy 根配置缺失（reader 抛 ValueError）走 _director_cache_directory 的
+    「定位不到返回 None」支——这是定位失败不是越界：核验整轮跳过并明写未核验，
+    与越界的 cache_out_of_root 失败是两个不同事实，不许混成静默跳过。
+    （根路径指向不存在目录不算定位不到——cache_dir 只拼路径不探存在，核验会说
+    「已核验、零删除」；那是另一条 AC 的正常盘面，不在此断言。）
+    """
+    runtime = _runtime(director_app[2])
+
+    def _no_root():
+        raise ValueError("comfy 根未配置（测试桩）")
+
+    runtime.director_comfy_output_root = _no_root
+    app, root = _build_app(director_app[2], monkeypatch, runtime)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        detail = _run_to_first_todo(client, session_id)
+        pack_jobs = [j for j in detail["jobs"] if j["kind"] == "pack"]
+        assert "未能核验段缓存" in pack_jobs[0]["detail"]
+        briefing = (root / Path(session_id) / "director" / "briefing-01.md")
+        assert "未能核验段缓存" in briefing.read_text(encoding="utf-8")
+        assert _segment_row(detail, 1)["cache_notice"] == ""

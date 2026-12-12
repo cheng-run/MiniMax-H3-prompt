@@ -1093,6 +1093,11 @@ export interface components {
         SegmentOut: {
             /** Assets */
             assets?: components["schemas"]["SegmentAssetOut"][];
+            /**
+             * Cache Notice
+             * @default
+             */
+            cache_notice: string;
             /** Declared Frames */
             declared_frames?: number | null;
             /** End Frame */

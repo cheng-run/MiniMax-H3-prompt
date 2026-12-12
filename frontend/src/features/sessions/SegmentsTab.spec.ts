@@ -28,6 +28,7 @@ function makeSegment(overrides: Partial<SegmentOut> = {}): SegmentOut {
     prompt_artifact_id: '',
     video_asset_id: '',
     semantic_warning: '',
+    cache_notice: '',
     assets: [],
     ...overrides,
   }
@@ -166,6 +167,31 @@ describe('SegmentsTab 分段分区', () => {
     const wrapper = mountTab({ segments: [makeSegment({ status: 'passed' })] })
 
     expect(wrapper.find('[data-semantic-warning]').exists()).toBe(false)
+  })
+
+  it('打包核验删了本段时段卡点名留痕（段号 + 原因由服务端给全）（#396）', () => {
+    const wrapper = mountTab({
+      segments: [
+        makeSegment({
+          index: 2,
+          start_s: 6,
+          end_s: 12,
+          cache_notice: '第 2 段：打包时核验删除（段缓存与本片不符（起始帧对不上），已整套删除）。',
+        }),
+      ],
+    })
+
+    const notice = wrapper.find('[data-cache-notice]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toContain('第 2 段')
+    expect(notice.text()).toContain('打包时核验删除')
+    expect(notice.text()).toContain('已整套删除')
+  })
+
+  it('没删本段的段卡不渲染核验留痕块（#396）', () => {
+    const wrapper = mountTab({ segments: [makeSegment()] })
+
+    expect(wrapper.find('[data-cache-notice]').exists()).toBe(false)
   })
 
   it('当前段高亮落在第一个未通过的段上；没有覆盖镜头时显示占位', () => {

@@ -3341,6 +3341,56 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_api_settings.py::test_backup_failure_aborts_save",),
         "吞掉备份失败＝无备份落盘，ADR 0044 决定 5 的兜底承诺落空（#390 AC 507）",
     ),
+    # ------------------------------------------------------------------
+    # #396 段缓存三字段核验：三字段任一扰动须变红（票面 AC「核验件补变异」）。
+    # 锚点取 _mismatched_fields 的比较式——三条变异各放行一字段，守卫用例
+    # test_each_field_disturbance_is_deleted 必须逐条变红；另有一条 passed 段豁免
+    # 与一条留痕文案同源，守「已通过不核验」与「删了要点名」两条口径不被静默放开。
+    # 目标写成整个用例名（带三个参数跑）而不是 ``[prompt]`` 这类参数化节点：
+    # 变异锚点守卫 test_mutation_anchors 用 ``def <name>(`` 查用例存在，参数化节点
+    # 的 ``[prompt]`` 后缀它认不出、会被判「文件里没有这个用例」——被放行的那一字段
+    # 对应的参数仍是红的，整份用例照样以失败收场，变异照杀。
+    # ------------------------------------------------------------------
+    Mutation(
+        "cache_verify_prompt_off",
+        "src/minimax_h3_prompt/director/cache_verify.py",
+        '    return tuple(name for name in ("prompt", "start", "end") if meta.get(name) != expected[name])',
+        '    return tuple(name for name in ("prompt", "start", "end")\n                   if name != "prompt" and meta.get(name) != expected[name])  # 变异：提示词全文不核（#396）',
+        ("tests/test_director_cache_verify.py::test_each_field_disturbance_is_deleted",),
+        "提示词全文不核＝异片残留词的缓存整段放行、被拼进成片（#396 三扰动之一）",
+    ),
+    Mutation(
+        "cache_verify_start_off",
+        "src/minimax_h3_prompt/director/cache_verify.py",
+        '    return tuple(name for name in ("prompt", "start", "end") if meta.get(name) != expected[name])',
+        '    return tuple(name for name in ("prompt", "start", "end")\n                   if name != "start" and meta.get(name) != expected[name])  # 变异：起始帧不核（#396）',
+        ("tests/test_director_cache_verify.py::test_each_field_disturbance_is_deleted",),
+        "起始帧不核＝声明坐标错位一帧的残留放行（#396 三扰动之一）",
+    ),
+    Mutation(
+        "cache_verify_end_off",
+        "src/minimax_h3_prompt/director/cache_verify.py",
+        '    return tuple(name for name in ("prompt", "start", "end") if meta.get(name) != expected[name])',
+        '    return tuple(name for name in ("prompt", "start", "end")\n                   if name != "end" and meta.get(name) != expected[name])  # 变异：结束帧不核（#396）',
+        ("tests/test_director_cache_verify.py::test_each_field_disturbance_is_deleted",),
+        "结束帧不核＝末帧错位一帧的残留放行（#396 三扰动之一）",
+    ),
+    Mutation(
+        "cache_verify_passed_off",
+        "src/minimax_h3_prompt/director/cache_verify.py",
+        "        if segment.index in passed_segments:\n            continue",
+        "        if False:  # 变异：已通过段也核（#396）\n            continue",
+        ("tests/test_director_cache_verify.py::test_passed_segment_is_never_verified_or_deleted",),
+        "已通过段被核＝成片证据已交回后缓存被动（#396 AC：已通过段不核验）",
+    ),
+    Mutation(
+        "cache_verify_notice_off",
+        "src/minimax_h3_prompt/director/cache_verify.py",
+        '            return f"第 {item.segment} 段：打包时核验删除（{item.reason}）。"',
+        '            return ""  # 变异：段卡留痕清空（#396）',
+        ("tests/test_api_director_segments.py::test_pack_verifies_segment_cache_and_names_deletions",),
+        "段卡留痕清空＝删了哪段为什么删无处可查（#396 AC：被删段点名留痕）",
+    ),
 )
 
 

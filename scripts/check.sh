@@ -146,6 +146,10 @@ FAST_TESTS=(
   # 人肉抓——同属「放进全量等于没守卫」的老形态，故当场挂快档。
   tests/test_jobrunner_stub_shape_guard.py
   tests/test_single_source_literal_guard.py
+  # 段缓存三字段核验（#396，约 0.5s）：提示词/起始帧/结束帧三扰动各一例的秒级纯函数
+  # 守卫——声明坐标与导出坐标差 12 帧、三字段任一错位都须当场红（#396 合并裁定：
+  # 三模式同口径核提示词全文，曾有 fl2v 豁免说法无插件源码依据、已删），漏挂则 fast 绿着过、全量才炸（同上面几条的教训）。
+  tests/test_director_cache_verify.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

@@ -3312,6 +3312,10 @@ class JobRunner:
         强制重打包（#397，见 ``_execute_director_rewrite``）——同一个「zip 已在就
         跳过」的判据只服务续跑，改词走它会拿旧词包冒充新词（文案与实现同步收窄为
         「续跑不重打包、改词必重打包」，#394 US20）。
+
+        打包成功后、写简报前跑一次段缓存三字段核验（#396）：对不上的段整套硬删，
+        删除留痕进打包报告、本轮新写简报的点名行。定位不到根明写未核验、越界整轮
+        失败零删除——判据与删除件在 ``director/cache_verify``，这里只编排顺序。
         """
         from ..director.film_canvas import film_settings, node_setup_lines
         from ..director.pack import (
@@ -3359,8 +3363,20 @@ class JobRunner:
         if not skipped:
             self.store.register_artifact(
                 session_id, ARTIFACT_DIRECTOR_PACK, job_id=job_id)
+        # 打包成功后、写简报前核一次段缓存（#396）：这一步必须排在简报之前——本轮
+        # 新写的简报要带删除留痕行，核验排在简报之后写出来的简报就成了删除前的旧话。
+        # 越界抛 ``CacheOutOfRoot`` 往上走成 job 失败（一个文件不删），不吞成跳过。
+        # verdict 随 result 交给 _finish_pack 写段卡留痕（#396）：只留在局部变量里
+        # 收尾就读不到，前任那版 _finish_pack 直接引用未定义的 verdict、打包链
+        # 每一轮都 NameError 红——留痕必须与删除同轮落进段行（见 _finish_pack_with_cache_notice）。
+        from ..director.cache_verify import render_cache_verification_lines
+
+        verdict = self._verify_director_segment_cache(session, plan, directory)
+        cache_lines = render_cache_verification_lines(verdict)
+        if cache_lines:
+            report = "\n".join([report, *cache_lines])
         briefings = self._write_director_briefings(
-            session_id, job_id, plan, session, directory)
+            session_id, job_id, plan, session, directory, verdict=verdict)
         self._emit_progress(session_id, job_id, DIRECTOR_PACK_NODE, "done",
                             stage=step_machine.STEP_PACKING)
         return {
@@ -3368,11 +3384,41 @@ class JobRunner:
             "node_lines": node_setup_lines(settings),
             "skipped": skipped,
             "briefings": briefings,
+            # 核验结论随打包结果走（#396）：收尾线程拿不到 _execute_pack 的局部变量，
+            # verdict 不进这份结果，段卡的 cache_notice 永远写不进去（删除留痕断在
+            # 打包报告里、到不了段卡）。键名带下划线标明它是内部交接件，不进 job 详情。
+            "_cache_verdict": verdict,
         }
+
+    def _verify_director_segment_cache(
+        self, session: Any, plan: Any, directory: Path,
+    ) -> Any:
+        """打包时段缓存三字段核验的接线（#396）：定位走唯一读口，越界翻稳定码。
+
+        缓存根走 ``_director_cache_directory`` 同一口（配置读口 + 目录级越界判据）：
+        定位不到返回 ``None``，核验件整轮跳过并由报告明写「未能核验段缓存」；
+        目录越界在定位口就抛 ``CacheOutOfRoot``，一个文件不删。已通过段名单从
+        快照现读（``session.segments``），不另记一份「哪些段通过了」的副本。
+        """
+        from ..director.cache_verify import verify_segment_cache
+
+        cache_directory = self._director_cache_directory(session.brief)
+        passed = frozenset(
+            int(row.get("index") or 0) for row in session.segments
+            if str(row.get("status") or "") == SEGMENT_STATUS_PASSED)
+        try:
+            return verify_segment_cache(
+                directory, plan, cache_directory=cache_directory,
+                passed_segments=passed)
+        except ValueError as exc:
+            # 逐文件越界在此翻码：与级联同一纪律，核验删到一半被拒也不许留半删
+            # 状态冒充成功（assert_files_inside 先全量校验，实际删前已拦住）。
+            raise CacheOutOfRoot(
+                f"段缓存核验被拒，没有删除任何文件：{exc}") from exc
 
     def _write_director_briefings(
         self, session_id: str, job_id: str, plan: Any, session: Any,
-        directory: Path,
+        directory: Path, *, verdict: Any = None,
     ) -> list[str]:
         """补写缺失的逐段简报（D8 §8.5 / §4.6）：已存在的不重写。
 
@@ -3381,6 +3427,10 @@ class JobRunner:
         不让一个给人看的清单因为定位信息不可得而整份失败。
         """
         from ..director.cache import cache_dir
+        from ..director.cache_verify import (
+            cache_deletion_notice,
+            render_cache_verification_lines,
+        )
         from ..ui.wizard_display import render_director_segment_briefing
 
         cache_name = str(session.brief.director_cache_name or "")
@@ -3393,14 +3443,25 @@ class JobRunner:
                     getattr(session.brief, "director_node_id", ""))
             except (OSError, ValueError):
                 cache_directory = None
+        # 定位不到缓存根时简报也要明写未核验（#396）：核验整轮跳过不等于这件事
+        # 没发生过——「未能核验段缓存」进每一份本轮简报，与打包报告同一句。
+        unverified_lines = (
+            render_cache_verification_lines(verdict)
+            if verdict is not None and not verdict.checked else [])
         written: list[str] = []
         for segment in plan.segments:
             name = director_briefing_name(segment.index)
             if (directory / name).is_file():
                 continue
+            notice = ""
+            if verdict is not None:
+                notice = cache_deletion_notice(verdict, segment.index)
             text = render_director_segment_briefing(
                 plan, segment, directory,
-                cache_directory=cache_directory, cache_name=cache_name)
+                cache_directory=cache_directory, cache_name=cache_name,
+                cache_notice=notice)
+            if unverified_lines:
+                text = text.rstrip("\n") + "\n\n" + "\n".join(unverified_lines) + "\n"
             self.store.write_text_artifact(session_id, name, text, job_id=job_id)
             written.append(name)
         return written
@@ -6784,7 +6845,30 @@ class JobRunner:
 
         不写 ``completed``：初始包只是「交给导演台去跑」的计划，交付在 #266。
         段循环的第一件（按需词或挂 ``segment_video``）由 ``_segment_step`` 按盘判。
+
+        （#396）核验结论不在本函数参数里——它在 _execute_pack 的结果里以
+        ``_cache_verdict`` 交接件带过来；旧调用方（没有该键）按「没核验」处理，
+        段行 cache_notice 保持空，不报错。
         """
+        return self._finish_pack_with_cache_notice(
+            session_id, job_id, result, result.get("_cache_verdict"))
+
+    def _finish_pack_with_cache_notice(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+        verdict: Any,
+    ) -> JobSummary | None:
+        """打包收尾并把核验删除留痕写进段行（#396）：段卡与简报同源同一句原因。
+
+        删除事实只写被删段的 ``cache_notice`` 一行；没删的段一行不动（正常盘面
+        段行逐字节不变）。收尾仍走 ``_finish_pack`` 的同一份状态推进逻辑，
+        这里只在它之前把留痕并进同一次 mutate 的快照变更——分两次落盘会留一窗
+        「删了但段行还没说」的中间态，刷新读到的就是旧话。
+        """
+        # 函数级导入（#396）：render/cache 渲染在 _execute_pack 里局部导入过一次，
+        # 这里是另一条调用栈，模块级不加导入是为不给 jobs.py 再添一个 director
+        # 子模块的顶层依赖——导演台导入本就走函数级口（防环的惯例）。
+        from ..director.cache_verify import cache_deletion_notice
+
         detail = "\n".join([str(result["report"]), "", *result["node_lines"]])
         session = load_session(self.store.session_directory(session_id))
         start_segments = bool(
@@ -6797,15 +6881,26 @@ class JobRunner:
             if start_segments else None)
         next_status = (step_machine.STATUS_RUNNING if next_job is not None
                        else step_machine.STATUS_AWAITING_HUMAN)
+        notices = {
+            item.segment: cache_deletion_notice(verdict, item.segment)
+            for item in verdict.deletions
+        } if verdict is not None and verdict.checked else {}
 
         def _apply(current: Any) -> dict[str, Any]:
             jobs = self._succeed_job(current, job_id, detail_text=detail)
             if next_job is not None:
                 jobs = _upsert_job(jobs, _job_dict(next_job))
-            return {
-                "status": next_status,
-                "jobs": jobs,
-            }
+            changes: dict[str, Any] = {"status": next_status, "jobs": jobs}
+            if notices:
+                segments = []
+                for row in current.segments:
+                    updated = dict(row)
+                    notice = notices.get(int(updated.get("index") or 0), "")
+                    if notice:
+                        updated["cache_notice"] = notice
+                    segments.append(updated)
+                changes["segments"] = segments
+            return changes
 
         events = [
             EventDraft("job.succeeded", {"next": next_status}, job_id=job_id),

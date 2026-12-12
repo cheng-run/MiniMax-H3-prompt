@@ -1562,6 +1562,11 @@ class SegmentOut(BaseModel):
     segment_type: str | None = None
     guided: bool | None = None
     give_images: list[str] = Field(default_factory=list)
+    # 打包时段缓存核验删了本段的留痕（#396）：「第 N 段：打包时核验删除（原因…）」，
+    # 由打包 job 写进快照行、段卡原样展示——用户要知道本段缓存为什么导出时会缺席。
+    # 空 = 本轮打包没删本段（或还没打包），不是静默跳过的同义词：没核验时详情层
+    # 另有「未能核验段缓存」口径（打包报告），这里只承载删除事实。
+    cache_notice: str = ""
 
     @model_validator(mode="before")
     @classmethod

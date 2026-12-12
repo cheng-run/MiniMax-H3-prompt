@@ -1141,6 +1141,11 @@
             "title": "Assets",
             "type": "array"
           },
+          "cache_notice": {
+            "default": "",
+            "title": "Cache Notice",
+            "type": "string"
+          },
           "declared_frames": {
             "anyOf": [
               {
