@@ -1016,28 +1016,17 @@ def _prompt_segment_video(question: str) -> tuple[str, Path | None, int | None]:
 
 
 def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
-                                    config: Config, llm) -> str:
-    """「e」的一轮改词（issue #113）：改词 → 写回段文件 → 重打导演包 → 记改写账。
+                                    config: Config, llm, feedback: str = "") -> str:
+    """「e」的一轮改词（issue #113）：改词 → 写回段文件 → 重打导演包 → 记改写账 → 删本段旧缓存。
 
-    返回 ``"retry"``（留在等待，让用户重贴视频或再按 e）或 ``"fatal"``（打包失败，
-    整轮陪跑必须停）。**任何失败都不留下「新词 + 旧包」的半成品**：调用失败/校验不过
-    原词不动；打包失败把段文件**回滚成改前版本**（见下）。票面要的是「改词失败时
-    明确报错」，而不是写坏词、也不是留一份与包对不上的词——用户会拿它去重跑。
+    返回 ``"retry"``（留在等待）或 ``"fatal"``（打包失败，整轮必须停）。**任何失败都不留
+    「新词 + 旧包」半成品**：调用失败/校验不过原词不动；打包失败回滚段文件（见下）。顺序
+    是契约：①先落盘段文件再重打导演包（反过来包里是旧词）；②打包成功后才记改写账
+    （先记账会留下「账说改过、包说没改」两处口径）；③记账之后才删本段旧缓存（#395）。
 
-    顺序是契约，两条都不能换：
-
-    1. **先落盘段文件、再重打导演包**。反过来（先打包后写文件）包里会留着旧词，
-       而用户按提示「重新导入、只跑本段」跑出来的仍是改前那一版——这类错不会报错，
-       只会让人以为改词没生效。
-    2. **改写账在打包成功之后才记**。打包失败时整轮改词不成立；若先记账，账上会留
-       一轮实际没生效的改写，而 ``initial.mmxpack.zip`` 还是旧词——续跑不会自动重打包，
-       「账说改过、包说没改」就是同一件事的两处口径。打包失败时把 ``before`` 原样
-       写回，盘上三处（段文件 / 导演包 / 改写账）一起停在改前状态。
-
-    改写账与交付时「最终包 vs 初始包」补记的那本账同形、同一写口
-    （``ref_segments.log_segment_rewrite_round``）；``feedback`` 点名发生在陪跑里，
-    与 ``director/delivery.py`` 的「导演台 UI 内修改」区分开（两种来源混在一处，
-    事后分不清哪笔改动是项目侧做的，哪笔是用户在导演台里做的）。
+    ``feedback`` 是用户意见全文（#395）：CLI 按 e 不扩意见输入、恒为空串，记现行写死
+    文案；带意见的入口在工作台（#397），共用本函数同一份编排。改写账走同一写口
+    ``ref_segments.log_segment_rewrite_round``，与交付补记的「导演台 UI 内修改」分开。
     """
     from ..director.pack import prepare_director_pack
     from ..director.prompts import rewrite_director_segment, segment_path
@@ -1065,9 +1054,10 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     sections = split_ref_sections(before) if plan.mode == "r2v" else None
     # #160／#323：改词也是写段请求，必须带同一份起点/终点画面事实，否则按 e 改一次
     # 就把「以图为准」的约束改丢。盘面判断与描述同一处取回（续跑命中缓存不重读）。
+    # #395：意见穿给改词器（CLI 恒空）；上下文块与首写同源（#298/#299/#300）。
     from .wizard_director import (
-        prepare_director_still_facts, segment_start_descriptions_for,
-        write_context_blocks,
+        delete_rewritten_segment_cache, prepare_director_still_facts,
+        segment_start_descriptions_for, write_context_blocks,
     )
 
     facts = prepare_director_still_facts(session.directory, plan.mode)
@@ -1094,6 +1084,8 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
                 start_frame=facts.start_frame,
                 start_frame_description=facts.start_frame_description,
                 segment_start_descriptions=segment_start_descriptions,
+                # #395：用户意见穿给改词器（CLI 恒为空串；带意见入口在工作台 #397）。
+                feedback=feedback,
                 # #298／#299／#300：改词与首写共用同一份上下文来源（write_context_blocks）。
                 **write_context_blocks(state, str(state.get("shot_table", ""))),
             )
@@ -1136,15 +1128,19 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
               "接着走。")
         return "fatal"
 
-    # 账上的修前/修后取**提示词文本**（不带文件尾换行）：多参改写轮与交付补记
-    # 记的都是这个形态，尾巴多一个空行只会让逐行 diff 多出一条噪声。
+    # 账上前后文取文本去尾换行（与多参/交付补记同形）；feedback 带意见记原文、空记现行
+    # 写死文案（#395，CLI 不扩意见输入）。记账之后才删本段旧缓存（顺序见 docstring）。
+    opinion = str(feedback or "").strip()
     log_segment_rewrite_round(
         session.directory, segment=segment.index,
-        feedback="导演台陪跑改词（e）",
+        feedback=opinion if opinion else "导演台陪跑改词（e）",
         prompt_before=before.strip(), prompt_after=after.strip())
+    cache_note = delete_rewritten_segment_cache(
+        config=config, brief=session.brief, segment_index=segment.index)
 
     print(f"\n[改词] 第 {segment.index}/{len(plan.segments)} 段提示词已改写并写回 {path}"
           "（本轮修前/修后原文已记入段产出账）。")
+    print(f"  {cache_note}")
     print(f"  导演包已按新词重打：{job.zip_path}")
     if len(plan.segments) == 1:
         # 单段计划（i2v）时间线只有一段：没有「只勾第 N 段」可勾，runSelection 那句

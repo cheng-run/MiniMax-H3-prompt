@@ -1330,6 +1330,7 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           start_frame_description: str = "",
                           segment_start_descriptions: Mapping[int, str] | None = None,
                           revision_context: str = "",
+                          feedback: str = "",
                           visual_decision: VisualDecisionSource = "") -> str:
     """一轮改词的请求（#113）：**同一份写段上下文** ＋ 当前段提示词 ＋ 只改正文的要求。
 
@@ -1346,6 +1347,10 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
     落出本段窗口。所以下面先把当前段原文**转回本段相对坐标**再交给模型，并在要求里
     写清「00:00.000 = 本段第一帧」与组装器会补上的起点秒——实现与提示两边同一条口径，
     不能只靠模型自觉（2026-10-31 复审实测：只写提示时模型照抄，时间戳翻倍）。
+
+    ``feedback`` ＝ 用户的原话意见（#395）：非空时意见全文紧跟在要求头之后、放在「只改
+    画面正文」纪律之前——意见只定位问题，纪律仍是硬约束，顺序不能反。空/纯空白时整份
+    请求与现行逐字一致（CLI 按 e 的写死文案保留，不偷偷长出一段空意见）。
     """
     base = build_segment_request(
         plan, segment, shot_table=shot_table,
@@ -1358,10 +1363,13 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
         visual_decision=_resolve_visual_decision(visual_decision, segment))
     start_s = segment.start_frame / FPS
     relative_current = relativize_timestamps(current_text, segment.start_frame)
+    opinion = str(feedback or "").strip()
+    opinion_block = f"用户意见：{opinion}\n\n" if opinion else ""
     return (
         f"{base}\n\n"
         "---\n"
         f"{_REWRITE_REQUIREMENT_HEAD}\n"
+        f"{opinion_block}"
         "用户已经在导演台里看过这一段的成片，画面不满意。请按同样的写作纪律重写本段，"
         "让画面更贴合本段剧情概述、end_hook（切点）与分镜表。\n\n"
         "纪律：\n"
@@ -1384,6 +1392,7 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
                              start_frame_description: str = "",
                              segment_start_descriptions: Mapping[int, str] | None = None,
                              revision_context: str = "",
+                             feedback: str = "",
                              visual_decision: VisualDecisionSource = "") -> RewriteOutcome:
     """按「看过成片、不满意」重写一段（#113）：与 ``write_director_segment`` 同形。
 
@@ -1401,6 +1410,10 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
     调用方从**盘上的段文件**取（``split_ref_sections(current_text)``），不从阶段 1 的
     中文素材取——那份素材已经过 ``refdefs`` 变成英文、又按段裁成了子集；改词若退回
     全局中文块，改出来的段会和同目录其它段用两套定义（2026-11-01 真实现场）。
+
+    ``feedback`` ＝用户意见全文（#395），原样穿给 ``build_rewrite_request``：本函数
+    只负责「把意见递到模型眼前」，不清洗不截断——账行记的是同一份原文，两处各洗一次
+    就会在账上对不上（「同一语义只许一处口径」）。
     """
     parts = _sections_mapping(sections)
     sections = _require_r2v_sections(parts) if plan.mode == "r2v" else None
@@ -1411,7 +1424,8 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
         start_frame=start_frame,
         start_frame_description=start_frame_description,
         segment_start_descriptions=segment_start_descriptions,
-        revision_context=revision_context, visual_decision=visual_decision)
+        revision_context=revision_context, feedback=feedback,
+        visual_decision=visual_decision)
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_REVISER_ROLE,

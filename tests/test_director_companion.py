@@ -1991,6 +1991,115 @@ def test_rewrite_repack_failure_stops_the_handoff_loudly(
     assert read_segment_ledger(session.directory, event=SEGMENT_EVENT_REWRITE) == []
 
 
+def test_rewrite_round_without_feedback_deletes_only_that_segments_cache(
+        tmp_path, monkeypatch, capsys):
+    """#395：CLI 按 e 改词成功（写回＋重打＋记账）后删**本段**旧缓存整套；他段不动。
+
+    spec #394 缺陷一的 CLI 侧：旧缓存留着会让插件拿旧帧拼新词（「新词 + 旧帧指纹
+    冲突」的半成品）。删的是 ``delete_segment_cache`` 的整套清单（终稿＋一采），
+    不是只删帧文件——只删帧文件时一采命中仍会跳过一采（cache.py 同一理由）。
+    他段缓存必须还在：改词只改本段，不许顺手清盘。
+    """
+    from minimax_h3_prompt.director import cache as director_cache_module
+    from minimax_h3_prompt.director.prompts import segment_path
+    from minimax_h3_prompt.ref_segments import (
+        SEGMENT_EVENT_REWRITE,
+        read_segment_ledger,
+    )
+    from minimax_h3_prompt.ui import wizard
+
+    session = _director_session(tmp_path)
+    config = _run_config(monkeypatch, tmp_path)
+    cache_directory = _cache_dir_for(config, session.brief)
+    cache_directory.mkdir(parents=True, exist_ok=True)
+    planted_one = _plant_cache(cache_directory, 1, 107)
+    planted_two = _plant_cache(cache_directory, 2, 153)
+    # 一采那一份也要删（整套口径），不能只删终稿帧。
+    first_pass = cache_directory / "seg_0000.pre.frames.mkv"
+    first_pass.write_bytes(b"first pass")
+    untouched = cache_directory / "keep-me.txt"
+    untouched.write_bytes(b"other")
+    film_one = _write_ffv1_mkv(tmp_path / "film-01.mkv", 107)
+    film_two = _write_ffv1_mkv(tmp_path / "film-02.mkv", 153)
+    asks = {"n": 0}
+
+    def fake_prompt(text: str) -> str:
+        if _is_segment_question(text):
+            if "第 1/2 段" in text:
+                asks["n"] += 1
+                return "e" if asks["n"] == 1 else str(film_one)
+            return str(film_two)
+        if "成片 mp4 路径" in text:
+            return "q"
+        return ""
+
+    monkeypatch.setattr(wizard, "_drain_stdin", lambda: None)
+    monkeypatch.setattr(wizard, "_prompt", fake_prompt)
+
+    assert wizard._resume_director_handoff(
+        config, session, llm=_RewritingLLM(_REWRITTEN_BODY)) == 0
+
+    assert not planted_one.exists(), "本段终稿缓存必须在改词成功后删掉"
+    assert not first_pass.exists(), "本段一采缓存必须一并删掉（整套口径）"
+    assert planted_two.is_file(), "他段缓存不许顺手删"
+    assert untouched.is_file(), "非 seg_XXXX.* 文件永不删"
+    # 本段缓存清单里的每一个目标都应已消失（终稿＋一采整套）。
+    for target in director_cache_module.segment_cache_files(cache_directory, 1):
+        assert not target.exists(), f"残留缓存：{target}"
+    # 空意见的账行形态不变（CLI 维持现行写死文案，#395 AC2/AC3）。
+    rewrites = read_segment_ledger(session.directory, event=SEGMENT_EVENT_REWRITE)
+    assert len(rewrites) == 1
+    assert rewrites[0]["feedback"] == "导演台陪跑改词（e）"
+    after = segment_path(session.directory, 1).read_text(encoding="utf-8")
+    assert rewrites[0]["prompt_before"] == "段 1 的提示词"
+    assert rewrites[0]["prompt_after"] == after.strip()
+    assert not rewrites[0]["prompt_before"].endswith("\n")
+    assert not rewrites[0]["prompt_after"].endswith("\n")
+
+
+def test_rewrite_repack_failure_keeps_the_segment_cache(
+        tmp_path, monkeypatch):
+    """#395：打包失败回滚时绝不删缓存——整轮不成立，盘上停在改前状态。
+
+    删缓存排在打包成功之后（顺序是契约，spec #394 Implementation Decisions）：
+    若打包失败也删了，回滚后的旧词将失去对应缓存，用户重跑只能凭空重掷。
+    """
+    from minimax_h3_prompt.director import pack as pack_module
+    from minimax_h3_prompt.director.prompts import segment_path
+    from minimax_h3_prompt.ref_segments import (
+        SEGMENT_EVENT_REWRITE,
+        read_segment_ledger,
+    )
+    from minimax_h3_prompt.ui import wizard
+
+    original = "段 1 的提示词\n"
+    session = _director_session(tmp_path)
+    config = _run_config(monkeypatch, tmp_path)
+    cache_directory = _cache_dir_for(config, session.brief)
+    planted = _plant_cache(cache_directory, 1, 107)
+    asks = {"n": 0}
+
+    def fake_prompt(text: str) -> str:
+        if _is_segment_question(text):
+            asks["n"] += 1
+            return "e"
+        return ""
+
+    def boom(*args, **kwargs):
+        raise ValueError("第 2 段缺提示词文件")
+
+    monkeypatch.setattr(pack_module, "prepare_director_pack", boom)
+    monkeypatch.setattr(wizard, "_drain_stdin", lambda: None)
+    monkeypatch.setattr(wizard, "_prompt", fake_prompt)
+
+    assert wizard._resume_director_handoff(
+        config, session, llm=_RewritingLLM(_REWRITTEN_BODY)) == 1
+
+    assert planted.is_file(), "打包失败回滚时本段旧缓存绝不许删"
+    assert segment_path(session.directory, 1).read_text(encoding="utf-8") == original
+    assert read_segment_ledger(session.directory, event=SEGMENT_EVENT_REWRITE) == []
+
+
 def test_rewrite_round_threads_the_stage_context_from_the_session(
         tmp_path, monkeypatch, capsys):
     """#113 最易漏的接线点：陪跑原本不读 ``shot_table``，改词请求就没有分镜窗口。

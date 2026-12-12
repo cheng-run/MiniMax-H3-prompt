@@ -1542,6 +1542,63 @@ def test_rewrite_director_segment_returns_none_when_the_call_fails(monkeypatch):
     assert outcome.errors == ()
 
 
+def test_rewrite_request_with_feedback_carries_the_users_words_and_locks_hold(monkeypatch):
+    """#395：带意见时意见全文进改词请求；只改正文、注记与起止状态句锁死纪律不变。
+
+    现场（spec #394）：已通过段看片后「画面质量不佳、无入口反馈」，改词请求却只有写死
+    的一句「画面不满意」——模型一次都没收到用户原话。断言不能只看「出现意见」：
+    意见只是定位问题，纪律句仍须在请求里，否则模型会顺手改时间轴/状态句。
+    """
+    from minimax_h3_prompt.director import prompts
+
+    plan = _plan("t2v")
+    segment = plan.segments[1]
+    feedback = "第 5 段画面糊、人物脸崩，请只改画面正文并保留原有切点。"
+    requests: list[str] = []
+
+    def fake_direct_write(llm, request, *, role, label):
+        requests.append(request)
+        return _single_reply(segment, plan)
+
+    monkeypatch.setattr(prompts, "_direct_write", fake_direct_write)
+    outcome = prompts.rewrite_director_segment(
+        plan, segment, llm=object(), current_text=_single_text(segment, plan),
+        feedback=feedback)
+
+    assert outcome.errors == ()
+    assert len(requests) == 1, "合格产出只应发一轮请求"
+    request = requests[0]
+    assert feedback in request, "用户意见全文必须进改词请求（spec #394 US3）"
+    assert "只改画面正文" in request, "意见不能冲掉「只改画面正文」的既有纪律"
+    assert "不写起止状态句" in request, "起止状态句锁死纪律不能被意见路径丢掉"
+    assert prompts._REWRITE_REQUIREMENT_HEAD in request
+
+
+def test_rewrite_request_without_feedback_is_byte_for_byte_unchanged():
+    """#395：空意见（不传参）与现行逐字一致——CLI 写死文案与账行形态都不许漂。
+
+    为什么钉逐字而不是只钉「还有那句话」：现行请求里「画面不满意」那句是 CLI 在用
+    的写死文案（spec 明说 CLI 不扩意见输入）；若新参数默认就把它改掉，CLI 行为会在
+    本票里悄悄变样。两份请求直接比对全等，比对子串拦不住中间多一段空行。
+    """
+    from minimax_h3_prompt.director import prompts
+
+    plan = _plan("t2v")
+    segment = plan.segments[1]
+    current = _single_text(segment, plan)
+
+    without = prompts.build_rewrite_request(
+        plan, segment, current_text=current)
+    with_empty = prompts.build_rewrite_request(
+        plan, segment, current_text=current, feedback="")
+    with_spaces = prompts.build_rewrite_request(
+        plan, segment, current_text=current, feedback="   ")
+
+    assert with_empty == without, "空意见必须与现行请求逐字一致"
+    assert with_spaces == without, "纯空白意见必须与现行请求逐字一致"
+    assert "画面不满意" in without
+
+
 # ---------------------------------------------------------------------------
 # #193 落点语义：end_hook 是切点，不是要停下来的终点画面
 # ---------------------------------------------------------------------------

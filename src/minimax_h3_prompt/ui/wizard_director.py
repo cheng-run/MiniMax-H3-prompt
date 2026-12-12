@@ -761,3 +761,32 @@ def confirm_aspect(
         if answer.strip().lower() in ("q", "quit"):
             return False
         print("回车＝继续；q＝停下（其它输入不生效）。")
+
+
+def delete_rewritten_segment_cache(*, config, brief, segment_index: int) -> str:
+    """改词成功后删本段旧缓存并返回一句给用户看的说明（#395）。
+
+    为什么住这里而不是 ``wizard.py``：向导行数闸（``tests/test_wizard_size.py``）
+    钉住 ``wizard.py`` 不许再长——删缓存是陪跑编排的边角，删除判据走现行删除件
+    ``director/cache.delete_segment_cache``（校验先行、越界零删除、幂等），这里只
+    负责定位与念话。返回文案而不是直接打印：调用方决定它出现在出站的哪一行。
+
+    定位不到根（配置缺失/键不安全）或越界时返回「未能删……」而不是抛：改词与记账
+    已经生效，删缓存失败只影响下一次插件命中，不该把一轮已成立的改词拖成失败；
+    但必须明写出来——静默跳过会让用户以为旧帧已清、放心重跑撞上旧缓存（spec #394 US7）。
+    """
+    from ..director import cache as director_cache
+
+    try:
+        cache_directory = director_cache.cache_dir(
+            config.director_comfy_output_root(),
+            brief.director_cache_name, brief.director_node_id)
+        deleted = director_cache.delete_segment_cache(
+            cache_directory, segment_index)
+    except (OSError, ValueError) as exc:
+        # ConfigError 是 ValueError 子类，配置缺失/键不安全同走这条；删除件的越界
+        # ValueError 也走这条——一个文件不删（删除件校验先行）。
+        return f"未能删本段旧缓存：{exc}（下次运行前请手动清理该段缓存）。"
+    if deleted:
+        return f"本段旧缓存已删 {len(deleted)} 个文件。"
+    return "本段没有可删的旧缓存（本来就不在）。"

@@ -2544,6 +2544,27 @@ MUTATIONS: tuple[Mutation, ...] = (
         "provider），但模型眼前的请求里永远没有这块——本仓咬过六次的「规则在、接线不在」（#326）",
     ),
     Mutation(
+        "rewrite_feedback_never_reaches_the_request",
+        "src/minimax_h3_prompt/director/prompts.py",
+        '    opinion_block = f"用户意见：{opinion}\\n\\n" if opinion else ""',
+        '    opinion_block = ""',
+        ("tests/test_director_prompts.py::"
+         "test_rewrite_request_with_feedback_carries_the_users_words_and_locks_hold",),
+        "意见拼装被拆＝带意见调用照样产出合格的词（校验不看请求里有没有意见），"
+        "用的是模型自作主张的重写（#395）——spec #394 US3 的「按我的原话改词」静默归零",
+    ),
+    Mutation(
+        "rewrite_delete_cache_keeps_the_old_frames",
+        "src/minimax_h3_prompt/ui/wizard_director.py",
+        "        deleted = director_cache.delete_segment_cache(\n"
+        "            cache_directory, segment_index)",
+        "        deleted = ()  # 变异：删缓存步被短路（#395 守卫须咬住）",
+        ("tests/test_director_companion.py::"
+         "test_rewrite_round_without_feedback_deletes_only_that_segments_cache",),
+        "删缓存步被短路＝改词照常落账、旧帧整套还在，下一次插件运行拿旧帧拼新词"
+        "（#395），且用例只看账行时全绿——这正是「新词 + 旧帧指纹冲突」的半成品形态",
+    ),
+    Mutation(
         "director_report_renders_only_six_conclusions",
         "src/minimax_h3_prompt/director/pack.py",
         "                 for number, constraint in enumerate(ASSEMBLY_CONSTRAINTS, 1))",
