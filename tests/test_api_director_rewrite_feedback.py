@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from minimax_h3_prompt.director import ledger
 from minimax_h3_prompt.director.pack import pack_dir_for, zip_path_for
 from minimax_h3_prompt.director.prompts import segment_path
@@ -33,6 +35,7 @@ from test_api_director_segments import (
     _mp4,
     _pending,
     _plant_cache,
+    _resolve,
     _run_to_first_todo,
     _segment_row,
     _submit_cut_image,
@@ -101,7 +104,12 @@ def test_director_passed_segment_feedback_rewrite_cascades_and_repacks(
         # 带意见也起后台 job（改词是分钟级模型调用，不在请求里同步跑）。
         assert response.json() is not None
         job_id = response.json()["job_id"]
-        assert _wait_job(client, session_id, job_id)["status"] == "succeeded"
+        job = _wait_job(client, session_id, job_id)
+        assert job["status"] == "succeeded"
+        # 改词重打也跑「打包时全局核验」（#394 复审 B3）：第 3 段尚未通过、种下的
+        # 缓存元数据读不出来＝不属于本片的残留，核验硬删并在 job 详情点名（改词路径
+        # 没有打包报告可写，留痕走详情与段卡）。
+        assert "第 3 段" in job["detail"], job["detail"]
 
         settled = _wait_idle(client, session_id)
         rows = {row["index"]: row for row in settled["segments"]}
@@ -112,6 +120,8 @@ def test_director_passed_segment_feedback_rewrite_cascades_and_repacks(
         assert rows[2]["video_asset_id"] == ""
         assert rows[3]["status"] == "pending"
         assert rows[3]["video_asset_id"] == ""
+        # 核验删除留痕写进被删段的段卡（#394 复审 B3），与打包收尾同一句原因。
+        assert "核验删除" in rows[3]["cache_notice"]
 
         # 段文件是新词，包内段词与段文件一致（强制重打包，不是「zip 已在就跳过」）。
         after_segment = segment_path(directory, 2).read_text(encoding="utf-8")
@@ -120,6 +130,15 @@ def test_director_passed_segment_feedback_rewrite_cascades_and_repacks(
         assert _timeline_segment_prompt(directory, 2).strip() == after_segment.strip()
         # 第 1、3 段段词一个字不动（只改轮到的那一段）。
         assert segment_path(directory, 1).read_text(encoding="utf-8")
+        # 本段简报也换新词（#394 复审 B4）：打包路径只补缺，改词路径无条件重写这一段；
+        # 其余段简报一字不动——旧简报把旧词端回去会让用户复制到改前版本。
+        briefing_2 = (directory / "director" / "briefing-02.md").read_text(
+            encoding="utf-8")
+        assert REWRITTEN_MARKER in briefing_2
+        assert "fixed stub establishing shot" not in briefing_2
+        briefing_1 = (directory / "director" / "briefing-01.md").read_text(
+            encoding="utf-8")
+        assert "fixed stub establishing shot" in briefing_1
 
         # rewrite 账恰一行，feedback 为意见原文，prompt_before/after 可对照。
         rewrites = read_segment_ledger(directory, event=SEGMENT_EVENT_REWRITE)
@@ -144,6 +163,60 @@ def test_director_passed_segment_feedback_rewrite_cascades_and_repacks(
 
         # 段 job 已按新词重挂：第 2 段等视频待办在位，第 3 段回 pending 等下一轮。
         assert [item["segment_index"] for item in _pending(settled, "segment_video")] == [2]
+
+
+def test_director_feedback_rewrite_refuses_a_cache_directory_outside_the_root(
+        director_app, monkeypatch):
+    """波及区间缓存目录被链到根外：整轮不成立、盘上全停在改前（#394 复审 B2）。
+
+    级联的目录级越界判据必须在记账之前**只读预判**：其前实现④记账 → ⑤级联才抛
+    ``CacheOutOfRoot``，段文件/包/账已半新半旧，违反 spec「任一步失败整轮不成立」。
+    本用例先建链接再提意见：断言的正是那一刻——段文件逐字节回滚（此处连写都没写）、
+    rewrite 账零行、通过行不动、根外文件一个字节未被删。
+    """
+    from minimax_h3_prompt.api import fake_pipeline, jobs as jobs_module
+
+    app, root, tmp_path = director_app
+    monkeypatch.setattr(
+        jobs_module, "build_chat_model",
+        lambda: fake_pipeline.StubChatModel(
+            fake_pipeline.director_rewritten_prompt()))
+    with _client(app) as client:
+        session_id = _create(client)
+        _pass_two_segments(client, session_id, tmp_path)
+        directory = root / Path(session_id)
+        before_segment = segment_path(directory, 2).read_bytes()
+        before_pack = zip_path_for(directory).read_bytes()
+        outside = tmp_path / "outside-cache"
+        outside.mkdir()
+        victim = outside / "seg_0001.frames.mkv"
+        victim.write_bytes(b"outside-segment-cache")
+        cache_directory = _cache_directory(tmp_path)
+        cache_directory.parent.mkdir(parents=True, exist_ok=True)
+        # 段没跑过，缓存目录此刻尚不存在——正好是建链接的最小现场。
+        assert not cache_directory.exists()
+        try:
+            cache_directory.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"本机建不了符号链接：{exc}")
+
+        response = _reopen_with_feedback(client, session_id, 2, FEEDBACK)
+        assert response.status_code == 200, response.text
+        job = _wait_job(client, session_id, response.json()["job_id"])
+        assert job["status"] == "failed", job
+        assert job["error_code"] == "cache_out_of_root"
+
+        settled = _wait_idle(client, session_id)
+        assert _segment_row(settled, 2)["status"] == "passed"
+        # 三处全停在改前：段文件、导演包、账；通过行也不动（级联根本没走到）。
+        assert segment_path(directory, 2).read_bytes() == before_segment
+        assert zip_path_for(directory).read_bytes() == before_pack
+        assert read_segment_ledger(directory, event=SEGMENT_EVENT_REWRITE) == []
+        rows = ledger.read_director_rows(directory)
+        assert not [row for row in rows if row["event"] == "invalidate"]
+        assert sorted(ledger.passed_director_rows(directory)) == [1, 2]
+        # 根外文件原样留在盘上：越界零删除。
+        assert victim.read_bytes() == b"outside-segment-cache"
 
 
 def _client(app):
@@ -193,6 +266,16 @@ def test_director_feedback_rewrite_validation_failure_has_zero_side_effects(
         # 失败原因卡片可见：job 的 detail 里点名校验问题（服务端原话）。
         assert job.get("detail"), job
         assert "校验" in job["detail"] or "DIRECTOR" in job["detail"] or "无效" in job["detail"]
+        # 失败收尾也要摘交接键（复审 S1）：留着会让下一次无关唤醒把旧意见当新意见
+        # 再改一轮（原词重掷）。stage_state 不出 API，直接读会话文件核对。
+        from minimax_h3_prompt.session_store import (
+            DIRECTOR_REWRITE_FEEDBACK_KEY,
+            load_session,
+        )
+        reloaded = load_session(root / Path(session_id))
+        assert reloaded is not None
+        assert str(2) not in (
+            reloaded.stage_state.get(DIRECTOR_REWRITE_FEEDBACK_KEY) or {})
 
 
 def test_director_feedback_rewrite_pack_failure_rolls_back_the_segment(
@@ -286,6 +369,135 @@ def test_director_empty_feedback_keeps_the_current_reopen_semantics(director_app
         assert read_segment_ledger(directory, event=SEGMENT_EVENT_REWRITE) == []
         rows = ledger.read_director_rows(directory)
         assert [row["segment"] for row in rows if row["event"] == "invalidate"] == [2]
+
+
+def test_director_feedback_rewrite_works_on_r2v(director_app, monkeypatch):
+    """r2v 带意见改词与 fl2v 同级（#394 复审建议 5）：一份编排不分模式。
+
+    r2v 的段文件是六节外壳、定义块来自 refdefs，改词仍要过同一份 r2v 校验器；
+    这里照 ``test_api_fake_pipeline_director_r2v`` 的素材循环走到单段打包，再在
+    已通过段上提意见——断言与 fl2v 主用例同级：段文件新词、包内一致、``rewrite``
+    恰一行、通过行作废、旧缓存整套删、段回 ``pending``。
+    """
+    from minimax_h3_prompt.api import fake_pipeline, jobs as jobs_module
+    from minimax_h3_prompt.director.frames import (
+        FPS,
+        DirectorPlan,
+        DirectorSegment,
+        align_frames,
+        give_images_for,
+        is_guided,
+    )
+    from minimax_h3_prompt.director.planning import plan_path, read_plan_json
+
+    app, root, tmp_path = director_app
+
+    def _single_r2v_plan(mode, total_s):
+        """r2v 的桩规划（fake_pipeline 本身只给 fl2v/i2v 造多段）。"""
+        landed = align_frames(round(float(total_s) * FPS))
+        return DirectorPlan(mode=mode, total_frames=landed, segments=(
+            DirectorSegment(
+                index=1, type="opening", guided=is_guided("opening"),
+                start_frame=0, end_frame=landed,
+                declared_frames=landed, export_frames=landed,
+                summary="第 1 段（桩）", end_hook="第 1 段落定画面（桩）",
+                give_images=tuple(give_images_for("opening", mode))),))
+
+    monkeypatch.setattr(fake_pipeline, "director_plan", _single_r2v_plan)
+    # 改词正文必须是 r2v 六节可组装形状：定义块由真实组装器按盘上段文件注入，
+    # 模型只写 summary/detailed_description/soundscape/music（与首写 reply 同一份）。
+    # 换一个标志串，断言才分得清「新词」与「原样」。
+    rewritten_reply = fake_pipeline.director_segment_reply().replace(
+        "4 秒雨夜街口", "4 秒雨夜街口·改词")
+    monkeypatch.setattr(
+        jobs_module, "build_chat_model",
+        lambda: fake_pipeline.StubChatModel(rewritten_reply))
+
+    def _ref_png(seed: int) -> bytes:
+        import io
+
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), (seed % 256, 40, 90)).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def _upload_ref(client, session_id: str, seed: int, name: str | None = None):
+        data = {} if name is None else {"name": name}
+        resp = client.post(
+            f"/api/v1/sessions/{session_id}/assets",
+            files={"file": ("ref.png", _ref_png(seed), "image/png")}, data=data)
+        assert resp.status_code == 201, resp.text
+        return resp.json()["asset_id"]
+
+    with _client(app) as client:
+        session_id = _create(client, mode="r2v")
+        # r2v 的素材集合由用户上传建立（台账语义名）：先传两件，阶段 1 才有参考素材。
+        _upload_ref(client, session_id, 1, name="橘猫")
+        _upload_ref(client, session_id, 2, name="台灯")
+        started = client.post(f"/api/v1/sessions/{session_id}/jobs")
+        assert started.status_code == 202, started.text
+        assert _wait_job(
+            client, session_id, started.json()["job_id"])["status"] == "succeeded"
+
+        review = _pending(_detail(client, session_id), "stage1_review")[0]
+        approved = _resolve(client, session_id, review["item_id"],
+                            {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        assert approved.json()["kind"] == "asset_loop"
+        detail = _wait_idle(client, session_id)
+        # 素材循环：第 1 件第一轮必被桩校对判不过（与 r2v 端到端用例同一条），
+        # 同号重交一次；第 2 件一次通过。收尾自动接规划/写段/打包。
+        todo = [item for item in _pending(detail, "asset_image")
+                if item["asset_index"] == 1][0]
+        _resolve(client, session_id, todo["item_id"],
+                 {"asset_id": _upload_ref(client, session_id, 11)})
+        detail = _wait_idle(client, session_id)
+        reopened = [item for item in _pending(detail, "asset_image")
+                    if item["asset_index"] == 1][0]
+        assert "差异" in reopened["reason"]
+        _resolve(client, session_id, reopened["item_id"],
+                 {"asset_id": _upload_ref(client, session_id, 12)})
+        detail = _wait_idle(client, session_id)
+        todo2 = [item for item in _pending(detail, "asset_image")
+                 if item["asset_index"] == 2][0]
+        _resolve(client, session_id, todo2["item_id"],
+                 {"asset_id": _upload_ref(client, session_id, 13)})
+        detail = _wait_idle(client, session_id)
+        assert _pending(detail, "segment_video"), detail["action_items"]
+
+        directory = root / Path(session_id)
+        plan = read_plan_json(plan_path(directory))
+        assert plan.mode == "r2v" and len(plan.segments) == 1
+        cache_directory = _cache_directory(tmp_path)
+        _pass_segment(client, session_id,
+                      _mp4(tmp_path, plan.segments[0].export_frames, "r2v"), "r2v.mp4")
+        planted = _plant_cache(cache_directory, (1,))
+        before_segment = segment_path(directory, 1).read_text(encoding="utf-8")
+        assert "改词" not in before_segment
+
+        response = _reopen_with_feedback(client, session_id, 1, FEEDBACK)
+        assert response.status_code == 200, response.text
+        job = _wait_job(client, session_id, response.json()["job_id"])
+        assert job["status"] == "succeeded", job
+        settled = _wait_idle(client, session_id)
+
+        after_segment = segment_path(directory, 1).read_text(encoding="utf-8")
+        assert after_segment != before_segment and "改词" in after_segment
+        assert _timeline_segment_prompt(directory, 1).strip() == after_segment.strip()
+        rewrites = read_segment_ledger(directory, event=SEGMENT_EVENT_REWRITE)
+        assert len(rewrites) == 1
+        assert rewrites[0]["segment"] == 1
+        assert rewrites[0]["feedback"] == FEEDBACK
+        rows = ledger.read_director_rows(directory)
+        assert [row["segment"] for row in rows if row["event"] == "invalidate"] == [1]
+        assert sorted(ledger.passed_director_rows(directory)) == []
+        assert _segment_row(settled, 1)["status"] == "waiting_video"
+        assert all(not path.exists() for path in planted)
+        # 简报同步换新词（#394 复审 B4 走同一份渲染口，不分模式）。
+        briefing = (directory / "director" / "briefing-01.md").read_text(
+            encoding="utf-8")
+        assert "改词" in briefing
 
 
 def test_rewrite_pack_wording_is_narrowed_to_resume_vs_rewrite():

@@ -548,6 +548,39 @@ def test_cache_directory_outside_the_configured_root_is_rejected_by_itself():
     assert "不在配置根内" in str(caught.value)
 
 
+def test_cli_rewrite_cache_delete_refuses_a_cache_directory_linked_outside_the_root(
+        tmp_path):
+    """CLI 改词删缓存也补目录级判据（#394 复审 B1）：目录被链到根外时零删除。
+
+    工作台的受保护口一直有这一道，CLI 的 ``delete_rewritten_segment_cache`` 此前
+    直调删除件——``delete_segment_cache`` 的逐文件校验以该目录为基准，目录本身是
+    链接时跟着跑出去，等于没校验。行为保持现行「返回未能删文案、不抛」（改词已
+    生效不拖成失败），但**一个文件都不删**必须成立。
+    """
+    from types import SimpleNamespace
+
+    from minimax_h3_prompt.ui.wizard_director import delete_rewritten_segment_cache
+
+    root = tmp_path / "comfy-output"
+    cache_directory = root / "minimax_seg_cache" / "node-42"
+    cache_directory.parent.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside-cache"
+    outside.mkdir()
+    victim = outside / "seg_0000.frames.mkv"
+    victim.write_bytes(b"outside-segment-cache")
+    try:
+        cache_directory.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"本机建不了符号链接：{exc}")
+
+    note = delete_rewritten_segment_cache(
+        config=SimpleNamespace(director_comfy_output_root=lambda: root),
+        brief=SimpleNamespace(director_cache_name="", director_node_id="node-42"),
+        segment_index=1)
+    assert "未能删本段旧缓存" in note
+    assert victim.read_bytes() == b"outside-segment-cache"
+
+
 def test_reopen_refuses_a_cache_file_symlinked_outside_the_root(director_app):
     """段文件被链接到根外：400 且**一个文件都不删**，快照与账也不动。"""
     app, root, tmp_path = director_app
@@ -581,7 +614,13 @@ def test_reopen_refuses_a_cache_file_symlinked_outside_the_root(director_app):
 
 
 def test_reopen_refuses_a_cache_directory_linked_outside_the_root(director_app):
-    """缓存目录本身是链接（目录联接同形）：目录级判据先拦，逐文件校验根本轮不到。"""
+    """缓存目录本身是链接（目录联接同形）：目录级判据先拦，逐文件校验根本轮不到。
+
+    步骤次序被 #396 改过（按「改变报错时点＝改变测试契约」同步）：段缓存核验插在
+    打包成功之后，链接若在打包前就位会先把 **pack job** 打红、本用例测不到 reopen。
+    所以先 ``_run_to_first_todo``（此时缓存目录尚不存在、核验零删除）再建链接——
+    测的仍是 #265 那条目录级守卫，只是把报错时点留在换段。
+    """
     app, root, tmp_path = director_app
     with workbench_client(app) as client:
         session_id = _create(client)

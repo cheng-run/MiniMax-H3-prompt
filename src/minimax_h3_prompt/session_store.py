@@ -102,8 +102,8 @@ FRAME_SUBMISSION_KEY = "_frame_submission"
 # 带意见改词的交接键（#397）：换一段请求与改词 job 之间的意见传递。它必须**持久化**：
 # 请求受理后进程若崩在改词起跑之前，续跑要靠它知道用户那句原话，而不是静默降级成
 # 空意见换一段（原词重掷，与用户意图完全相反）。改词 job 起跑时读走并在收尾摘掉，
-# 长期留着会让下一次无关唤醒把旧意见当新意见再改一轮。键名字面量在
-# ``api/jobs.py`` 的 ``DIRECTOR_REWRITE_FEEDBACK_KEY`` 一处声明，这里只展开引用。
+# 长期留着会让下一次无关唤醒把旧意见当新意见再改一轮。键名字面量在本模块
+# ``DIRECTOR_REWRITE_FEEDBACK_KEY`` 一处声明，``api.jobs`` 引用同一常量。
 DIRECTOR_REWRITE_FEEDBACK_KEY = "_director_rewrite_feedback"
 
 _STATE_KEYS = (
@@ -195,7 +195,7 @@ PERSISTED_OUTSIDE_GRAPH: dict[str, str] = {
         "（只在两次落盘之间有效，不参与 StateGraph 搬运）"),
     DIRECTOR_REWRITE_FEEDBACK_KEY: (
         "带意见改词交接键：api.jobs.JobRunner.reopen_segment 写入、"
-        "api.jobs.JobRunner._execute_director_rewrite 读后摘掉"
+        "api.jobs.JobRunner._execute_director_rewrite 读走，收尾（成功/失败/取消）摘掉"
         "（只在请求与后台 job 两次落盘之间有效，不参与 StateGraph 搬运；#397）"),
 }
 

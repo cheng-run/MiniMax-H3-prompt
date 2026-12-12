@@ -47,7 +47,8 @@ RUNTIME = SimpleNamespace(
     director_settings=lambda: DirectorPackSettings(
         width=FILM_SIZE[0], height=FILM_SIZE[1], ref_max_size=864,
         ref_image_size="match"),
-    director_comfy_output_root=lambda: Path("unused-comfy-output"),
+    # 缓存根故意不在这里写：它必须按用例 ``tmp_path`` 锚成绝对路径，由 ``fake_app``
+    # fixture 逐用例注入（复审 S3，相对路径会在主树/仓库根留残留）。
     director_frame_tolerance=lambda: 5,
 )
 
@@ -130,7 +131,12 @@ def fake_app(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV, "1")
     monkeypatch.setattr(model_factory, "build_chat_model", _NoModel())
     root = tmp_path / "sessions"
-    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    # 缓存根锚到本用例 tmp_path 的绝对路径（复审 S3）：用模块级 RUNTIME 的相对路径
+    # ``unused-comfy-output`` 会让造件与级联删除都落在主树/仓库根，跑完留残留。
+    runtime = SimpleNamespace(
+        **{**vars(RUNTIME),
+           "director_comfy_output_root": lambda: tmp_path / "unused-comfy-output"})
+    app = create_app(sessions_root=root, runtime_config=runtime)
     return app, root
 
 
@@ -358,11 +364,12 @@ def test_fake_i2v_multi_feedback_rewrite_only_invalidates_this_segment(
         assert _segment(detail, 2)["status"] == "passed"
 
         # 造两段缓存：第 1 段改词后应删、第 2 段（下游）必须留。
-        # 缓存根走运行时同一配置口拼：与删除件定位的目录同源，不另编一处路径。
+        # 缓存根走运行时同一配置口拼：与删除件定位的目录同源，不另编一处路径；
+        # 根锚到 tmp_path 绝对路径，与 ``fake_app`` 注入的 runtime 逐字一致（复审 S3）。
         from minimax_h3_prompt.director import cache as director_cache
 
         cache_root = director_cache.cache_dir(
-            Path("unused-comfy-output"), "", "node-i2v")
+            tmp_path / "unused-comfy-output", "", "node-i2v")
         cache_root.mkdir(parents=True, exist_ok=True)
         planted = {}
         for segment in (1, 2):

@@ -228,6 +228,25 @@ def assert_files_inside(root: str | Path, paths, *, what: str) -> None:
             ) from None
 
 
+def assert_directory_inside(root: str | Path, directory: str | Path, *,
+                            what: str = "缓存目录") -> None:
+    """目录本身解析后必须仍在 ``root`` 之下（#394 复审 B1：目录级判据的唯一定义）。
+
+    为什么必须单独有一层：``assert_files_inside`` 的基准就是这个目录——目录被符号
+    链接指到根外时，逐文件校验也跟着跑出去，等于没校验（#265 复审的原始形态）。
+    CLI 改词删缓存（``ui.wizard_director.delete_rewritten_segment_cache``）此前
+    直调 ``delete_segment_cache``，缺的正是这一道；工作台受保护读口
+    （``api.jobs._require_cache_inside_root``）与级联删除现在都走本函数——
+    判据只住这里，两侧各写一份就会有一侧漏判。
+    """
+    try:
+        Path(directory).resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        raise ValueError(
+            f"拒绝操作{what}之外的路径：{directory}"
+            f"（解析后不在 {root} 之下；目录可能被符号链接引到别处）") from None
+
+
 def delete_files_under(root: str | Path, paths, *, what: str) -> tuple[Path, ...]:
     """删 ``root`` 之下的一批文件，返回**实际删掉**的路径。
 

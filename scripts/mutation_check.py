@@ -2260,13 +2260,17 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "reopen_cache_root_check_off",
-        "src/minimax_h3_prompt/api/jobs.py",
+        "src/minimax_h3_prompt/director/cache.py",
         "        Path(directory).resolve().relative_to(Path(root).resolve())",
         "        Path(directory).resolve()",
         ("tests/test_api_director_segments.py::"
          "test_cache_directory_outside_the_configured_root_is_rejected_by_itself",
          "tests/test_api_director_segments.py::"
-         "test_reopen_refuses_a_cache_directory_linked_outside_the_root"),
+         "test_reopen_refuses_a_cache_directory_linked_outside_the_root",
+         # #394 复审 B1：目录级判据搬进 director.cache 后，CLI 删缓存也走这一份——
+         # 钉上它的用例，守卫失效时两侧一起红。
+         "tests/test_api_director_segments.py::"
+         "test_cli_rewrite_cache_delete_refuses_a_cache_directory_linked_outside_the_root"),
         "缓存目录级判据失效＝目录被链接到根外时逐文件校验的基准也跟着跑出去，"
         "级联删的是别人的文件（#265，D8 §11）",
     ),
@@ -2606,6 +2610,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         "挂在系统里各自为真（spec #394 US20 / #397），续跑报告会误导改词路径",
     ),
     Mutation(
+        "director_rewrite_failure_keeps_the_feedback_key",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                self._finish_failed, session_id, job_id, error_code(exc), str(exc),\n"
+        "                rewrite_segment=number)",
+        "                self._finish_failed, session_id, job_id, error_code(exc), str(exc))",
+        ("tests/test_api_director_rewrite_feedback.py::"
+         "test_director_feedback_rewrite_validation_failure_has_zero_side_effects",),
+        "失败收尾不摘交接键＝旧意见留在 stage_state，下一次无关唤醒会把它当新意见再"
+        "改一轮（原词重掷），与「成功失败都摘」的承诺相反（#397 复审 S1）",
+    ),
+    Mutation(
         "director_report_renders_only_six_conclusions",
         "src/minimax_h3_prompt/director/pack.py",
         "                 for number, constraint in enumerate(ASSEMBLY_CONSTRAINTS, 1))",
@@ -2673,6 +2688,19 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment",),
         "i2v 重跑一段仍作废下游＝用户只换第 1 段却要把第 2..N 段全部重跑重付；"
         "硬切段段间零依赖（ADR 0043 决定 3 / #384）",
+    ),
+    # 上一条锚在调用处（``jobs`` 传 ``follow_downstream``）；这条锚在级联**纯函数**
+    # 决定波及区间的地方（复审 S4）：调用处口径写对了，纯函数却仍返回整条尾巴时，
+    # 下游照样被作废、删缓存——改词路径的「只废本段」断言必须咬得住这一层。
+    Mutation(
+        "director_i2v_feedback_rewrite_cascades_to_downstream",
+        "src/minimax_h3_prompt/director/cascade.py",
+        "        return (from_segment,)\n",
+        "        return tuple(range(from_segment, total_segments + 1))\n",
+        ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
+         "test_fake_i2v_multi_feedback_rewrite_only_invalidates_this_segment",),
+        "不追随下游的分支照样返回整条尾巴＝i2v 只换第 1 段却把第 2..N 段的缓存"
+        "一并删掉、通过行一并作废，用户重跑重付（ADR 0043 决定 3 / #384）",
     ),
     Mutation(
         "director_segment_still_aspect_skipped",

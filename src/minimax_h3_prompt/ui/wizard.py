@@ -1025,8 +1025,11 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     （先记账会留下「账说改过、包说没改」两处口径）；③记账之后才删本段旧缓存（#395）。
 
     ``feedback`` 是用户意见全文（#395）：CLI 按 e 不扩意见输入、恒为空串，记现行写死
-    文案；带意见的入口在工作台（#397），共用本函数同一份编排。改写账走同一写口
-    ``ref_segments.log_segment_rewrite_round``，与交付补记的「导演台 UI 内修改」分开。
+    文案。工作台带意见入口（#397）与本函数**共用同一顺序契约**（``rewrite_director_segment``
+    / ``prepare_director_pack`` / ``log_segment_rewrite_round``；删缓存各走受保护删除口，同一判据）：
+    但编排各写一份（CLI 走向导状态机、这里按 e 出口直调 ``delete_rewritten_segment_cache``；
+    工作台走 job 编排、由级联自带的目录级越界判据兜住）；真源由两处 docstring 互指
+    （另一端 ``api.jobs.JobRunner._execute_director_rewrite``），改顺序须两边同改。
     """
     from ..director.pack import prepare_director_pack
     from ..director.prompts import rewrite_director_segment, segment_path

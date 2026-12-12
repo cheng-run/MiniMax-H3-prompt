@@ -774,13 +774,19 @@ def delete_rewritten_segment_cache(*, config, brief, segment_index: int) -> str:
     定位不到根（配置缺失/键不安全）或越界时返回「未能删……」而不是抛：改词与记账
     已经生效，删缓存失败只影响下一次插件命中，不该把一轮已成立的改词拖成失败；
     但必须明写出来——静默跳过会让用户以为旧帧已清、放心重跑撞上旧缓存（spec #394 US7）。
+
+    目录级越界判据（#394 复审 B1）：``delete_segment_cache`` 的逐文件校验以**这个
+    目录**为基准，目录本身被符号链接指到根外时它也跑出去，所以删之前先走
+    ``director.cache.assert_directory_inside``（工作台受保护口同一份判据）。越界走
+    同一个 except 出口——返回「未能删」，一个文件都不删。
     """
     from ..director import cache as director_cache
 
     try:
+        root = config.director_comfy_output_root()
         cache_directory = director_cache.cache_dir(
-            config.director_comfy_output_root(),
-            brief.director_cache_name, brief.director_node_id)
+            root, brief.director_cache_name, brief.director_node_id)
+        director_cache.assert_directory_inside(root, cache_directory)
         deleted = director_cache.delete_segment_cache(
             cache_directory, segment_index)
     except (OSError, ValueError) as exc:

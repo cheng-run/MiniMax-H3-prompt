@@ -236,9 +236,15 @@ def _require_cache_inside_root(root: Path, directory: Path) -> None:
     第二道是 ``cache.assert_files_inside``（逐文件）——但它的基准就是**这个目录**：
     目录本身被符号链接指到根外时，逐文件校验也跟着跑出去，等于没校验。两道判据各管
     一层，缺一条就能把别人的文件删掉。
+
+    判据本体在 ``director.cache.assert_directory_inside``（#394 复审 B1）：CLI 改词
+    删缓存也曾直调删除件、缺这一道，两份判据一旦分家就会有一侧漏判——这里只翻成
+    工作台的稳定错误码与文案，不另写一份检查。
     """
+    from ..director.cache import assert_directory_inside
+
     try:
-        Path(directory).resolve().relative_to(Path(root).resolve())
+        assert_directory_inside(root, directory)
     except ValueError:
         raise CacheOutOfRoot(
             f"段缓存目录不在配置根内：{directory}（解析后不在 {root} 之下；"
@@ -730,6 +736,24 @@ def _find_job(jobs: Any, job_id: str) -> JobSummary | None:
         if item.job_id == job_id:
             return item
     return None
+
+
+def _stage_state_without_rewrite_feedback(detail: Any, number: int) -> dict[str, Any]:
+    """摘掉某段改词意见后的 stage_state 快照（#397 / 复审 S1）。
+
+    成功、失败、取消三条收尾都必须摘：本轮 job 认领的意见留到下一次无关唤醒，会被
+    当成新意见再改一轮（原词重掷，与用户意图相反）。只摘本段——受理时一次只写一段
+    （``reopen_segment`` 用 ``{str(index): feedback}`` 覆盖整键），但保留其余项的形态
+    与成功路径一致，避免将来改成批量排队时两边口径分家。
+    """
+    stage_state = dict(detail.stage_state_snapshot())
+    pending = dict(stage_state.get(DIRECTOR_REWRITE_FEEDBACK_KEY) or {})
+    pending.pop(str(number), None)
+    if pending:
+        stage_state[DIRECTOR_REWRITE_FEEDBACK_KEY] = pending
+    else:
+        stage_state.pop(DIRECTOR_REWRITE_FEEDBACK_KEY, None)
+    return stage_state
 
 
 def _pid_alive(pid: int) -> bool:
@@ -3419,8 +3443,15 @@ class JobRunner:
     def _write_director_briefings(
         self, session_id: str, job_id: str, plan: Any, session: Any,
         directory: Path, *, verdict: Any = None,
+        only_segments: frozenset[int] | None = None,
+        force_segments: frozenset[int] = frozenset(),
     ) -> list[str]:
         """补写缺失的逐段简报（D8 §8.5 / §4.6）：已存在的不重写。
+
+        ``only_segments`` / ``force_segments``（#394 复审 B4）：打包路径保持「只补缺」
+        （续跑不重写用户看过的清单）；改词路径必须**无条件重写被改的那一段**——本段
+        正文换了，旧简报会把旧词再端给用户，与段文件/包三处分家。只重写被改段，
+        其余简报一字不动。
 
         简报正文只走 ``wizard_display.render_director_segment_briefing`` 这一份渲染口
         （CLI 与工作台同源）。缓存目录**只用于定位**：配置缺失或路径非法就算了，
@@ -3450,8 +3481,10 @@ class JobRunner:
             if verdict is not None and not verdict.checked else [])
         written: list[str] = []
         for segment in plan.segments:
+            if only_segments is not None and segment.index not in only_segments:
+                continue
             name = director_briefing_name(segment.index)
-            if (directory / name).is_file():
+            if (directory / name).is_file() and segment.index not in force_segments:
                 continue
             notice = ""
             if verdict is not None:
@@ -6110,11 +6143,13 @@ class JobRunner:
                 session_id, job_id, cancel_event, number)
         except JobCancelled as exc:
             await asyncio.to_thread(
-                self._finish_cancelled, session_id, job_id, exc.node)
+                self._finish_cancelled, session_id, job_id, exc.node,
+                rewrite_segment=number)
         except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
             logger.exception("已通过段改词失败：%s / %s", session_id, job_id)
             await asyncio.to_thread(
-                self._finish_failed, session_id, job_id, error_code(exc), str(exc))
+                self._finish_failed, session_id, job_id, error_code(exc), str(exc),
+                rewrite_segment=number)
         else:
             next_job = await asyncio.to_thread(
                 self._finish_director_rewrite, session_id, job_id, result)
@@ -6127,28 +6162,38 @@ class JobRunner:
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, number: int,
     ) -> dict[str, Any]:
-        """带意见改词的线程体（#397）：顺序是契约，与 CLI 同源。
+        """带意见改词的线程体（#397）：顺序是契约，与 CLI 共用同一套原语与同一契约。
+
+        与 ``ui.wizard._rewrite_director_segment_round`` 是**两份编排、同一份顺序契约**：
+        两者都调 ``rewrite_director_segment`` / ``prepare_director_pack`` /
+        ``log_segment_rewrite_round``；⑤ 的删缓存各走各的受保护删除口——工作台由级联
+        自带的目录级越界判据兜住本段（#394 复审 B1，不再单独预删），CLI 走
+        ``delete_rewritten_segment_cache``，两侧共用 ``director.cache`` 同一份删除件与
+        判据。CLI 走向导状态机、这里走 job 编排，入口形态不同凑不进同一函数（复审 B1）。
+        下面这串顺序的真源由两处 docstring 互指——改顺序必须两边同改。
 
         ① 改词 LLM 调用（拿齐与首写同一份上下文）→ ② 新词写回段文件 → ③ 强制
-        重打导演包并刷新产物登记 → ④ 打包成功后才记 ``rewrite`` 账（``feedback``
-        ＝意见原文）→ ⑤ 然后才作废通过行并删本段旧缓存（级联，与空意见换一段
-        共用 ``_cascade_director_segments`` 同一份实现）。
+        重打导演包并刷新产物登记 → ③.5 对重打后的包跑一次段缓存三字段全局核验
+        （与打包路径同一件、同一时点：打包成功后、记账前；#394 复审 B3）→ ④ 打包
+        成功后才记 ``rewrite`` 账（``feedback``＝意见原文）→ ⑤ 然后才作废通过行并删
+        本段旧缓存（级联，与空意见换一段共用 ``_cascade_director_segments`` 同一份
+        实现）。
 
         任一步失败整轮不成立：①调用失败/校验不过时段文件还没写（原词不动）；
-        ③打包失败时回滚段文件（与 CLI 的「先落盘再打包、失败回滚」同一条，见
+        级联的目录级越界判据在①②之前只读预判一次（#394 复审 B2）——越界即抛，
+        此时还没记账、没删缓存、没写段文件，整轮停在改前。③打包失败时回滚段文件
+        （与 CLI 的「先落盘再打包、失败回滚」同一条，见
         ``ui.wizard._rewrite_director_segment_round``）。账排在打包之后、作废之
         前——排前会留下「账说改过、包说没改」的两处口径，排后会让作废先发生、
-        失败时改词成功却没留痕。④⑤之间没有可失败的间隙动作：级联的校验全在
-        删除之前（``cascade_rerun`` 先校验再删），越界时抛 ``CacheOutOfRoot``、
-        一行作废都不写——但此时段文件与包已是新词、账已落，这一段的失败形态
-        是「卡片可见、重提即可」（spec #394：失败整轮不成立以①③为准）。
+        失败时改词成功却没留痕。④⑤之间只剩受保护删除，与预判同一口径一份实现
+        （目录级判据在 ``director.cache.assert_directory_inside``），不再有
+        「已记账后失败」的形态。
         """
         from ..director.prompts import rewrite_director_segment, segment_path
         from ..ref_segments import log_segment_rewrite_round
         from ..segment_prompts import MAX_SEGMENT_ATTEMPTS
         from ..tools.h3_validator import split_ref_sections
         from ..ui.wizard_director import (
-            delete_rewritten_segment_cache,
             prepare_director_still_facts,
             segment_start_descriptions_for,
             write_context_blocks,
@@ -6167,14 +6212,20 @@ class JobRunner:
                 f"第 {number} 段提示词读不回来，改词无从谈起：{exc}") from exc
 
         # 意见从交接键读回（受理时已落盘）：请求内存里的那份在重启后就没了。
-        # 读走即在本轮结束时摘掉（成功失败都摘），长期留着会让下一次无关唤醒
-        # 把旧意见当新意见再改一轮。
+        # 读走即在本轮收尾时摘掉——成功、失败、取消三条路径都摘（复审 S1），长期
+        # 留着会让下一次无关唤醒把旧意见当新意见再改一轮。
         pending = session.stage_state.get(DIRECTOR_REWRITE_FEEDBACK_KEY) or {}
         feedback = str(pending.get(str(number)) or "").strip()
         if not feedback:
             raise RuntimeError(
                 f"第 {number} 段带意见改词的意见读不回来：交接键缺本段意见，"
                 "不能在没有意见的情况下改词（那会变成原词重掷，与用户意图相反）")
+
+        # ⑤ 的级联删除带目录级越界判据；该判据必须在改词与记账**之前**预判（#394
+        # 复审 B2）：原先级联到 ⑤ 才抛 ``CacheOutOfRoot`` 时，段文件/包/账已是半新
+        # 半旧，违反 spec「任一步失败整轮不成立」。这里只读预判受保护口（与级联的
+        # 删除同一口径一份实现）——此刻一个字节都没写，越界直接抛，整轮停在改前。
+        self._director_cache_directory(session.brief)
 
         node = f"{DIRECTOR_REWRITE_NODE}-{number:02d}"
         self._emit_progress(
@@ -6275,19 +6326,41 @@ class JobRunner:
         self.store.register_artifact(
             session_id, ARTIFACT_DIRECTOR_PACK, job_id=job_id)
 
+        # ③.5 改词重打也核验段缓存（#394 复审 B3）：spec「每次打包时全局执行」不因本次
+        # 打包是改词重打而豁免。时点与打包路径一致——打包成功后、记账之前
+        # （``_execute_pack`` 在打包成功后、写简报前跑）。被改段此刻仍 ``passed``，按
+        # 核验纪律跳过、随后由级联删它的缓存；核验的主要对象是其余段的异片残留
+        # （级联波及、此刻尚未通过的段会被核，这是 spec 字面结果）。越界时与 B2 预判
+        # 同一失败形态：回滚段文件、整轮不成立（核验件先校验再删，定位口越界零删除）。
+        try:
+            verdict = self._verify_director_segment_cache(session, plan, directory)
+        except CacheOutOfRoot:
+            path.write_text(before, encoding="utf-8")
+            raise
+
         # ④ 打包成功后才记账：feedback＝意见原文（受理时已 strip，与请求同一份）。
         log_segment_rewrite_round(
             directory, segment=number, feedback=feedback,
             prompt_before=before.strip(), prompt_after=after.strip())
 
-        # ⑤ 然后才作废通过行并删缓存（级联与空意见换一段同源）。删本段旧缓存走
-        # 现行删除件的薄封装（#395 的 ``delete_rewritten_segment_cache``），与
-        # CLI 按 e 出口同一份；它失败只返回说明、不抛——改词与记账已生效，
-        # 删缓存失败不该把一轮已成立的改词拖成失败（同 #395 的理由）。
-        cache_note = delete_rewritten_segment_cache(
-            config=self.config, brief=session.brief, segment_index=number)
+        # ⑤ 然后才作废通过行并删缓存（级联与空意见换一段同源）。本段的旧缓存由级联
+        # 的受保护删除口一并删——它先做目录级越界判据再删（#394 复审 B1），所以这里
+        # 不再单独预删一次：预删直调删除件、没有目录级判据，缓存键目录被链到根外时
+        # 会逐文件删出去（复审指出的安全缺口），而且删完再级联等于同一件事做两遍。
         cascade_result = self._cascade_director_segments(
             directory, session.brief, number, len(plan.segments))
+
+        # 改词成功后本段简报必须换新词（#394 复审 B4）：打包路径「只补缺」是续跑纪律
+        # （不重写用户已看过的清单），但本段正文已改变——旧简报会把旧词再端给用户，
+        # 与段文件/包三处分家。只重写被改的这一段，其余简报一字不动。简报是展示件：
+        # 写失败只记警告，不把已记账、已作废的改词拖成失败（那会留下半旧半新的收尾）。
+        try:
+            self._write_director_briefings(
+                session_id, job_id, plan, session, directory, verdict=verdict,
+                only_segments=frozenset({number}),
+                force_segments=frozenset({number}))
+        except (OSError, ValueError) as exc:
+            logger.warning("改词后重写第 %s 段简报失败：%s", number, exc)
 
         self._emit_progress(
             session_id, job_id, node, "done",
@@ -6296,7 +6369,9 @@ class JobRunner:
             "number": number,
             "invalidated": list(cascade_result.invalidated),
             "follow_downstream": cascade_result.follow_downstream,
-            "cache_note": cache_note,
+            # 核验结论随结果交给收尾线程（#394 复审 B3）：收尾拿不到这里局部变量，
+            # 键名带下划线标明是内部交接件，不进 job 详情（与 ``_execute_pack`` 同形）。
+            "_cache_verdict": verdict,
         }
 
     def _finish_director_rewrite(
@@ -6311,6 +6386,9 @@ class JobRunner:
         """
         number = int(result["number"])
         from ..director import cascade
+        from ..director.cache_verify import (
+            cache_deletion_notice, render_cache_verification_lines,
+        )
 
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
@@ -6318,6 +6396,18 @@ class JobRunner:
         follow_downstream = bool(result.get("follow_downstream", True))
         affected = set(cascade.affected_segments(
             number, total, follow_downstream=follow_downstream))
+        # 改词重打时的核验结论（#394 复审 B3）：删除留痕进 job 详情与段卡，与打包
+        # 收尾（``_finish_pack_with_cache_notice``）同一份来源、同一句原因。
+        verdict = result.get("_cache_verdict")
+        notices = (
+            {item.segment: cache_deletion_notice(verdict, item.segment)
+             for item in verdict.deletions}
+            if verdict is not None and verdict.checked else {})
+        detail_text = "\n".join([
+            f"第 {number} 段已按意见改词并重打导演包。",
+            *(render_cache_verification_lines(verdict)
+              if verdict is not None else []),
+        ])
 
         next_job = JobSummary(
             job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT,
@@ -6326,11 +6416,16 @@ class JobRunner:
         def _apply(detail: Any) -> dict[str, Any]:
             rows = [row.model_dump() for row in detail.segments]
             for row in rows:
-                if int(row["index"]) not in affected:
-                    continue
-                row["status"] = SEGMENT_STATUS_PENDING
-                row["video_asset_id"] = ""
-                row["semantic_warning"] = ""
+                index = int(row["index"])
+                if index in affected:
+                    row["status"] = SEGMENT_STATUS_PENDING
+                    row["video_asset_id"] = ""
+                    row["semantic_warning"] = ""
+                # 被核验删掉缓存的段在段卡上点名原因（#394 复审 B3）：与打包收尾
+                # （``_finish_pack_with_cache_notice``）共用同一句 ``cache_deletion_notice``。
+                notice = notices.get(index, "")
+                if notice:
+                    row["cache_notice"] = notice
 
             def _cascades(existing: Any) -> bool:
                 return (existing.segment_index is not None
@@ -6352,19 +6447,11 @@ class JobRunner:
             # 当新意见再改一轮（理由见 ``_execute_director_rewrite``）。
             # ``stage_state`` 不出 API（D4）：快照对象只有 ``stage_state_snapshot``
             # 只读口，写回走 mutate 的 ``stage_state`` 变更键——与 ``_decide`` 里
-            # 帧交接键同一形态，不在闭包里直接改 pydantic 字段。
-            stage_state = dict(detail.stage_state_snapshot())
-            pending = dict(stage_state.get(DIRECTOR_REWRITE_FEEDBACK_KEY) or {})
-            pending.pop(str(number), None)
-            if pending:
-                stage_state[DIRECTOR_REWRITE_FEEDBACK_KEY] = pending
-            else:
-                stage_state.pop(DIRECTOR_REWRITE_FEEDBACK_KEY, None)
+            # 帧交接键同一形态，不在闭包里直接改 pydantic 字段。失败/取消收尾走
+            # 同一摘除口径（复审 S1），见 ``_stage_state_without_rewrite_feedback``。
+            stage_state = _stage_state_without_rewrite_feedback(detail, number)
             jobs = self._succeed_job(
-                detail, job_id,
-                detail_text=(
-                    f"第 {number} 段已按意见改词并重打导演包；"
-                    f"{str(result.get('cache_note') or '')}"))
+                detail, job_id, detail_text=detail_text)
             jobs = _upsert_job(jobs, _job_dict(next_job))
             return {
                 "status": step_machine.STATUS_RUNNING,
@@ -6859,8 +6946,10 @@ class JobRunner:
     ) -> JobSummary | None:
         """打包收尾并把核验删除留痕写进段行（#396）：段卡与简报同源同一句原因。
 
-        删除事实只写被删段的 ``cache_notice`` 一行；没删的段一行不动（正常盘面
-        段行逐字节不变）。收尾仍走 ``_finish_pack`` 的同一份状态推进逻辑，
+        删除事实只写被删段的 ``cache_notice`` 一行，覆盖该段上一次的留痕；没删的段
+        保留既有留痕、不清零——留痕是「**最近一次打包删除该段**」的事实，不是本轮
+        标记（复审 S2）：段重跑通过后缓存已是新指纹，留痕字面仍指上一次删除，用户
+        仍需知道它发生过。收尾仍走 ``_finish_pack`` 的同一份状态推进逻辑，
         这里只在它之前把留痕并进同一次 mutate 的快照变更——分两次落盘会留一窗
         「删了但段行还没说」的中间态，刷新读到的就是旧话。
         """
@@ -7282,30 +7371,43 @@ class JobRunner:
         ])
         return None
 
-    def _finish_cancelled(self, session_id: str, job_id: str, node: str) -> None:
+    def _finish_cancelled(self, session_id: str, job_id: str, node: str, *,
+                          rewrite_segment: int | None = None) -> None:
         def _apply(detail: Any) -> dict[str, Any]:
             job = self._job_or_running(job_id, detail).model_copy(
                 update={"status": "cancelled", "finished_at": _now(),
                         "cancelled_at_node": node or None,
                         "cancel_requested": True})
-            return {
+            changes: dict[str, Any] = {
                 "status": step_machine.STATUS_CANCELLED,
                 "jobs": _upsert_job(detail.jobs, _job_dict(job)),
             }
+            # 取消也是收尾：本轮改词 job 认领的意见必须同口径摘掉（复审 S1），
+            # 否则下一次无关唤醒会把旧意见当新意见再改一轮。
+            if rewrite_segment is not None:
+                changes["stage_state"] = _stage_state_without_rewrite_feedback(
+                    detail, rewrite_segment)
+            return changes
 
         self.store.mutate(session_id, _apply, events=[
             EventDraft("job.cancelled", {"at_node": node or ""}, job_id=job_id)])
 
     def _finish_failed(self, session_id: str, job_id: str, code: str,
-                       detail: str) -> None:
+                       detail: str, *, rewrite_segment: int | None = None) -> None:
         def _apply(current: Any) -> dict[str, Any]:
             job = self._job_or_running(job_id, current).model_copy(
                 update={"status": "failed", "finished_at": _now(),
                         "error_code": code, "detail": detail})
-            return {
+            changes: dict[str, Any] = {
                 "status": step_machine.STATUS_FAILED,
                 "jobs": _upsert_job(current.jobs, _job_dict(job)),
             }
+            # 失败同口径：本轮 job 认领的意见收尾必摘（复审 S1，见
+            # ``_execute_director_rewrite`` 里「三条路径都摘」的承诺）。
+            if rewrite_segment is not None:
+                changes["stage_state"] = _stage_state_without_rewrite_feedback(
+                    current, rewrite_segment)
+            return changes
 
         self.store.mutate(session_id, _apply, events=[
             EventDraft("job.failed", {"code": code, "detail": detail},
