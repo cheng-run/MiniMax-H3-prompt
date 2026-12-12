@@ -1272,6 +1272,18 @@
         "title": "SegmentOut",
         "type": "object"
       },
+      "SegmentReopenIn": {
+        "description": "换一段载荷（#397）：``feedback`` 是用户对本段成片的原话意见。\n\n空/缺省＝现行换一段（原词重掷，逐字不变）；非空＝带意见改词（后台 job\n按「改词→重打包→记账→作废→删缓存」走）。只在导演台路线有意义：ref 的\n换一段只换视频、不动段词（#265），带意见同样回 409\n``segment_resubmit_unsupported``——不在段视频待办决议里另开意见口（spec #394）。",
+        "properties": {
+          "feedback": {
+            "default": "",
+            "title": "Feedback",
+            "type": "string"
+          }
+        },
+        "title": "SegmentReopenIn",
+        "type": "object"
+      },
       "SessionCreate": {
         "description": "建会话的 brief 一次性给全（spec §7；D7 §4.1 放开 ``ref``，D8 放开 ``director``）。\n\n``mode`` 只作普通字符串：三路线的合法性由 ``_validate_route_parameters`` 判，\n这样未知路线能拿到稳定的 ``director_mode_invalid``，而不是 pydantic 那份没有\n``code`` 的通用 422。``ref`` 的参考素材与 ``director`` 的开场首帧**都不进创建\n表单**：前者是会话内资产（建好后上传），后者要等阶段 1 才有画幅可比。\n\n导演台三个打包参数（节点 id / 段缓存名 / 段间引导模式）在创建时问齐，与 CLI\n「会话开头问一次」是同一时点（``wizard_director.ask_pack_settings``）。``director_mode``\n与 ``director_continuity_mode`` 用 ``None`` 表示「没给」：空串与省略在这两个字段\n上必须分开——引导模式省略要落默认 ``guide``，而不是落一个空串。",
         "properties": {
@@ -4689,7 +4701,7 @@
     },
     "/api/v1/sessions/{session_id}/segments/{index}/reopen": {
       "post": {
-        "description": "把一条**已通过**的段打回，重建下一步（D7 §5.5 / #258；D8 §11 / #265）。\n\nspec §12 原本写「不新增端点」，用户 2026-11-13 裁定新增这条段级端点。两条新路线\n语义不同构：ref 只换本段视频（段词与段内参考素材子集不动，重交后重过双闸门）；\n导演台是**级联**——第 N..末段的通过行作废、插件段缓存与旧末帧派生件一并删除，\n段状态回到 ``pending``，按需词由随后起的段 job 重生成，所以这次没有待办可返回\n（``null``）。base 会话回 409 ``segment_resubmit_unsupported``（中间段换掉会断掉\n下一段的帧锚，ADR 0023）；未通过的段回 409 ``segment_not_passed``；级联路径越界\n回 400 ``cache_out_of_root`` 且一个文件都没删。\n\n状态判定与落盘在 ``JobRunner.reopen_segment`` 的会话临界区里完成，这里不先查\n一遍状态——两处判据会在并发下各说各话。",
+        "description": "把一条**已通过**的段打回，重建下一步（D7 §5.5 / #258；D8 §11 / #265）。\n\nspec §12 原本写「不新增端点」，用户 2026-11-13 裁定新增这条段级端点。两条新路线\n语义不同构：ref 只换本段视频（段词与段内参考素材子集不动，重交后重过双闸门）；\n导演台是**级联**——第 N..末段的通过行作废、插件段缓存与旧末帧派生件一并删除，\n段状态回到 ``pending``，按需词由随后起的段 job 重生成，所以这次没有待办可返回\n（``null``）。base 会话回 409 ``segment_resubmit_unsupported``（中间段换掉会断掉\n下一段的帧锚，ADR 0023）；未通过的段回 409 ``segment_not_passed``；级联路径越界\n回 400 ``cache_out_of_root`` 且一个文件都没删。\n\n带意见（#397，``feedback`` 非空）是同一端点的第二条走法，只对导演台开放：\n响应体是改词 job 的摘要（同步起 job 不等改词跑完），job 失败时段仍 ``passed``\n且失败原因在 job 详情里——请求本身仍是 200，因为「已受理」与「改词成功」\n是两件事，混成一个码会让前端把受理失败和改词失败画成同一个状态。\n\n状态判定与落盘在 ``JobRunner.reopen_segment`` 的会话临界区里完成，这里不先查\n一遍状态——两处判据会在并发下各说各话。",
         "operationId": "reopen_segment_api_v1_sessions__session_id__segments__index__reopen_post",
         "parameters": [
           {
@@ -4727,6 +4739,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SegmentReopenIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -4735,6 +4764,9 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/ActionItemOut"
+                    },
+                    {
+                      "$ref": "#/components/schemas/JobSummary"
                     },
                     {
                       "type": "null"

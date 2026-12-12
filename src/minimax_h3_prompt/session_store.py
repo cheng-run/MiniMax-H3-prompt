@@ -99,6 +99,13 @@ RESUMABLE_STATUSES = (
 # 静默降级成纯文字。任务把帧记录写进 ``frame_images`` 后即从 state 里摘掉。
 FRAME_SUBMISSION_KEY = "_frame_submission"
 
+# 带意见改词的交接键（#397）：换一段请求与改词 job 之间的意见传递。它必须**持久化**：
+# 请求受理后进程若崩在改词起跑之前，续跑要靠它知道用户那句原话，而不是静默降级成
+# 空意见换一段（原词重掷，与用户意图完全相反）。改词 job 起跑时读走并在收尾摘掉，
+# 长期留着会让下一次无关唤醒把旧意见当新意见再改一轮。键名字面量在
+# ``api/jobs.py`` 的 ``DIRECTOR_REWRITE_FEEDBACK_KEY`` 一处声明，这里只展开引用。
+DIRECTOR_REWRITE_FEEDBACK_KEY = "_director_rewrite_feedback"
+
 _STATE_KEYS = (
     "production_plan", "director_brief", "creative_lock", "script",
     "character_design", "background_design", "prop_design", "art_design",
@@ -128,6 +135,8 @@ _STATE_KEYS = (
     "film_size_confirm",
     # 帧提交交接键（D4 §9）：决议写入、阶段 2 任务读后即摘。
     FRAME_SUBMISSION_KEY,
+    # 带意见改词交接键（#397）：换一段受理写入、改词 job 读后即摘（理由见上方常量处）。
+    DIRECTOR_REWRITE_FEEDBACK_KEY,
     # **故意不在**这里的：`director_mode`（导演台选定的生成模式，issue #101）。它是
     # ``mode``/``variant`` 的同族——路线级选择只住 brief 一份，`run_stage1` 每次从 brief
     # 现取进图 state。落一份进白名单就等于同一契约两处口径：brief 与 stage_state 一旦
@@ -184,6 +193,10 @@ PERSISTED_OUTSIDE_GRAPH: dict[str, str] = {
         "帧提交交接键：api.jobs.JobRunner.resolve 写入、"
         "api.jobs.JobRunner._execute_stage2 读后摘掉"
         "（只在两次落盘之间有效，不参与 StateGraph 搬运）"),
+    DIRECTOR_REWRITE_FEEDBACK_KEY: (
+        "带意见改词交接键：api.jobs.JobRunner.reopen_segment 写入、"
+        "api.jobs.JobRunner._execute_director_rewrite 读后摘掉"
+        "（只在请求与后台 job 两次落盘之间有效，不参与 StateGraph 搬运；#397）"),
 }
 
 # 资产图提示词三键（父 spec #77 / issue #80）：只属于多参路线。键名从 `graph/state.py`

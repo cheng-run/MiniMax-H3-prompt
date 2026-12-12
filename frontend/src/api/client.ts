@@ -463,7 +463,9 @@ export async function resolveActionItem(
  * 两条路线语义不同构：ref 只换本段视频（段词与段内参考素材子集不动，重交后重过
  * 双闸门），返回新挂出的 `segment_video` 待办；导演台是级联（第 N..末段作废并删
  * 缓存），按需词由服务端随后的段任务重生成，所以**没有待办可立刻返回**——响应体是
- * `null`，刷新交给快照/SSE。幂等键挡双击。base 会话请求这个端点会得到 409
+ * `null`，刷新交给快照/SSE。幂等键挡双击。带意见改词（#397）时响应体是改词 job
+ * 摘要（``director_rewrite`` kind），意见入参 `<feedback>` 与呈现仍归 #398，这里只让
+ * 类型与契约同口径，现行调用方不读返回值不受影响。base 会话请求这个端点会得到 409
  * `segment_resubmit_unsupported`，级联路径越界是 400 `cache_out_of_root`，都由统一
  * 错误拦截抛 `ApiError`。
  */
@@ -471,7 +473,7 @@ export async function reopenSegment(
   sessionId: string,
   index: number,
   idempotencyKey: string,
-): Promise<ActionItemOut | null> {
+): Promise<ActionItemOut | JobSummary | null> {
   const { data } = await apiClient.POST('/api/v1/sessions/{session_id}/segments/{index}/reopen', {
     params: {
       path: { session_id: sessionId, index },

@@ -311,6 +311,94 @@ def test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment(
     assert "job.failed" not in types
 
 
+def test_fake_i2v_multi_feedback_rewrite_only_invalidates_this_segment(
+    fake_app, tmp_path, monkeypatch,
+):
+    """#397：i2v 带意见改词只废本段——下游通过行与缓存不动（与空意见同源级联）。
+
+    改词走 ``api.jobs.build_chat_model`` 接缝换桩模型（合格正文，过真实校验器与
+    真实打包器）；级联断言走盘上缓存与账本，不测内部调用顺序。
+    """
+    from minimax_h3_prompt.api import jobs as jobs_module
+    from minimax_h3_prompt.director import ledger as director_ledger
+    from minimax_h3_prompt.ref_segments import (
+        SEGMENT_EVENT_REWRITE,
+        read_segment_ledger,
+    )
+
+    app, root = fake_app
+    monkeypatch.setattr(
+        jobs_module, "build_chat_model",
+        lambda: fake_pipeline.StubChatModel(
+            fake_pipeline.director_rewritten_prompt()))
+    with workbench_client(app) as client:
+        session_id = _create(client, duration=14.0)
+        detail = _to_stage2(client, session_id, start_image=_png(11))
+        directory = root / Path(session_id)
+        plan = read_plan_json(plan_path(directory))
+        review = _pending(detail, "director_firstframe_review")[0]
+        assert _resolve(
+            client, session_id, review["item_id"], {"decision": "approve"}) is None
+        detail = _wait_idle(client, session_id)
+        image_item = _pending(detail, "director_segment_image")[0]
+        image = _upload(client, session_id, _png(12), "cut.png")
+        job = _resolve(client, session_id, image_item["item_id"], {
+            "decision": "submit_segment_image", "asset_id": image["asset_id"]})
+        assert job is not None
+        assert _wait_job(client, session_id, job["job_id"])["status"] == "succeeded"
+        detail = _wait_idle(client, session_id)
+        assert zip_path_for(directory).is_file()
+
+        # 两段都通过（ i2v 两段各 107 帧）。
+        detail = _submit_video(
+            client, session_id, plan.segments[0].export_frames, "rw-01", tmp_path)
+        assert _segment(detail, 1)["status"] == "passed"
+        detail = _submit_video(
+            client, session_id, plan.segments[1].export_frames, "rw-02", tmp_path)
+        assert _segment(detail, 2)["status"] == "passed"
+
+        # 造两段缓存：第 1 段改词后应删、第 2 段（下游）必须留。
+        # 缓存根走运行时同一配置口拼：与删除件定位的目录同源，不另编一处路径。
+        from minimax_h3_prompt.director import cache as director_cache
+
+        cache_root = director_cache.cache_dir(
+            Path("unused-comfy-output"), "", "node-i2v")
+        cache_root.mkdir(parents=True, exist_ok=True)
+        planted = {}
+        for segment in (1, 2):
+            files = []
+            for suffix in (".frames.mkv", ".meta.json"):
+                path = cache_root / f"seg_{segment - 1:04d}{suffix}"
+                path.write_bytes(f"cache-{segment}".encode("utf-8"))
+                files.append(path)
+            planted[segment] = files
+        before_seg2 = segment_path(directory, 2).read_bytes()
+
+        resp = client.post(
+            f"/api/v1/sessions/{session_id}/segments/1/reopen",
+            json={"feedback": "画面太糊，雨丝细节看不出来"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["kind"] == "director_rewrite"
+        assert _wait_job(
+            client, session_id, resp.json()["job_id"])["status"] == "succeeded"
+        detail = _wait_idle(client, session_id)
+
+        # i2v 只废本段：第 1 段回 pending→等视频，第 2 段仍 passed、缓存与段词不动。
+        assert _segment(detail, 1)["status"] == "waiting_video"
+        assert _segment(detail, 2)["status"] == "passed"
+        assert all(not path.exists() for path in planted[1])
+        assert all(path.is_file() for path in planted[2])
+        assert segment_path(directory, 2).read_bytes() == before_seg2
+        rows = director_ledger.read_director_rows(directory)
+        assert [row["segment"] for row in rows if row["event"] == "invalidate"] == [1]
+        assert sorted(director_ledger.passed_director_rows(directory)) == [2]
+        rewrites = read_segment_ledger(directory, event=SEGMENT_EVENT_REWRITE)
+        assert len(rewrites) == 1 and rewrites[0]["segment"] == 1
+        assert rewrites[0]["feedback"] == "画面太糊，雨丝细节看不出来"
+        assert "grey trench coat" in segment_path(
+            directory, 1).read_text(encoding="utf-8")
+
+
 def test_fake_i2v_multi_revising_one_firstframe_reopens_its_review(
     fake_app, tmp_path,
 ):

@@ -38,7 +38,12 @@ from ..brief_parser import is_director_mode, is_ref_mode, route_uses_asset_ledge
 from ..errors import error_code
 from ..kinds import KIND_AUDIO, KIND_PICTURE, KIND_VIDEO
 from ..segment_validation import segment_submission_problems
-from ..session_store import FRAME_SUBMISSION_KEY, atomic_write_text, load_session
+from ..session_store import (
+    DIRECTOR_REWRITE_FEEDBACK_KEY,
+    FRAME_SUBMISSION_KEY,
+    atomic_write_text,
+    load_session,
+)
 from ..summary import PromptSummary, render_summary_zh
 from ..workbench_store import (
     ARTIFACT_CONCAT_ORDER_CARD,
@@ -182,6 +187,13 @@ DIRECTOR_PACK_NODE = "director_pack"
 # 段首帧词按段重出（#386）：一次模型调用，必须在后台作业里跑。单独一个 kind 才
 # 回答得了「任务列表里那条几十秒的是什么」——审批本身不调模型，重出才调。
 JOB_KIND_DIRECTOR_FIRSTFRAME = "director_firstframe"
+# 已通过段带意见改词（#397）：一次模型调用 + 强制重打包 + 级联，分钟级，必须在后台
+# 作业里跑。单独一个 kind 才回答得了「任务列表里那条几分钟的是什么、为什么段还
+# 显示已通过」——作废时机在改词成功之后（见 ``reopen_segment``），kind 就是前端
+# 「正在按你的意见改写本段提示词」呈现的前端状态来源（文案在 #398）。
+JOB_KIND_DIRECTOR_REWRITE = "director_rewrite"
+# 改词作业的进度节点名前缀（#397）：带段号，前端据 job.progress 显示改写中。
+DIRECTOR_REWRITE_NODE = "director_rewrite"
 # 交付归档（D8 §12 / #266）：唯一会复制成片并现算包摘要的 job。单独一个 kind 才回答
 # 得了「会话为什么在收尾阶段又跑了几十秒」——它是长 I/O，不是一次段校验。
 JOB_KIND_DELIVERY = "delivery"
@@ -203,9 +215,14 @@ ASSET_RESTORE_NODE = "asset_restore"
 _JOB_FINGERPRINT = hashlib.sha256(b"advance").hexdigest()
 
 
-def _reopen_fingerprint(index: int) -> str:
-    """换段请求的摘要：段号进摘要，同 key 换一段重发不能重放上一段的响应。"""
-    return hashlib.sha256(f"reopen:{int(index)}".encode("utf-8")).hexdigest()
+def _reopen_fingerprint(index: int, feedback: str = "") -> str:
+    """换段请求的摘要：段号与意见都进摘要（#397），同 key 换意见重发不能重放上一份响应。
+
+    意见进摘要的理由与段号同一条：同一个 Idempotency-Key 先空意见再带意见，
+    若摘要不含意见会重放「换一段已受理」的空响应，用户以为改词已起其实没起。
+    """
+    return hashlib.sha256(
+        f"reopen:{int(index)}:{feedback}".encode("utf-8")).hexdigest()
 
 
 def _reopen_asset_fingerprint(asset_id: str) -> str:
@@ -933,8 +950,9 @@ class JobRunner:
             return job, False
 
     async def reopen_segment(
-        self, session_id: str, index: int, *, idempotency_key: str | None = None
-    ) -> tuple[ActionItemOut | None, bool]:
+        self, session_id: str, index: int, *, feedback: str = "",
+        idempotency_key: str | None = None,
+    ) -> tuple[ActionItemOut | JobSummary | None, bool]:
         """把一条**已通过**的段打回，重建下一步（#258 ref / #265 导演台）。
 
         spec §5.5 要求 ref 的已通过段能「换一段」，§12 又写「不新增端点」——用户
@@ -948,21 +966,41 @@ class JobRunner:
 
         base 两条边都不开：中间段换掉会断掉第 N+1 段的帧锚（ADR 0023）。
 
-        返回值：ref 立刻挂出的 ``segment_video`` 待办；导演台没有立刻可返回的待办
-        （下一步是先产按需词），返回 ``None``，刷新由快照/SSE 接力。
+        **带意见改词是同一端点的第二条走法（#397）**，只对导演台开放，顺序是契约
+        （与 CLI「按 e 改词」同源，``ui.wizard._rewrite_director_segment_round``）：
+        改词 LLM → 新词写回段文件 → 强制重打导演包并刷新产物登记 → 打包成功后才记
+        ``rewrite`` 账（``feedback``＝意见原文）→ 然后才作废通过行并删本段旧缓存 →
+        段回 ``pending`` 并重挂简报。任一步失败整轮不成立：段文件回滚、账不落、段保持
+        ``passed``、缓存不动、失败原因在 job 详情里可见可重提（AC 见 #394）。
+
+        与空意见的关键差别是**作废时机**：空意见点下即删（现行级联，一字不变）；带
+        意见要等改词与打包都成功才作废——代价是改词几分钟内段仍显示已通过，收益是
+        失败零损失。ref 带意见回 409 ``segment_resubmit_unsupported``：ref 的换一段
+        只换视频、不动段词，改词在这条路上没有对象（spec #394 Out of Scope）；
+        段视频待办决议形态保持只收视频资产 id，不在那开意见口。
+
+        返回值：ref 立刻挂出的 ``segment_video`` 待办；导演台空意见没有立刻可返回的
+        待办（下一步是先产按需词），返回 ``None``；导演台带意见返回改词 job 摘要。
         """
+        feedback = str(feedback or "").strip()
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         async with lock:
-            payload = _reopen_fingerprint(index)
+            payload = _reopen_fingerprint(index, feedback)
             registry = None
             if idempotency_key:
                 registry = self.store.session_registry(session_id)
                 cached = await asyncio.to_thread(
                     registry.replay, idempotency_key, fingerprint=payload)
                 if cached is not None:
-                    # 空对象是导演台的「无待办」重放结果；ref 一定是一份完整待办。
-                    return (
-                        ActionItemOut.model_validate(cached) if cached else None), True
+                    # 空对象是导演台空意见的「无待办」重放结果；ref 记的是一份完整
+                    # 待办（带 ``item_id``）；带意见记的是 job 摘要（带 ``job_id``）。
+                    # 三种形态靠键分发，与首次返回逐字一致——分发规则只住这一处，
+                    # 重放与首发不会各说各话。
+                    if not cached:
+                        return None, True
+                    if "job_id" in cached:
+                        return JobSummary.model_validate(cached), True
+                    return ActionItemOut.model_validate(cached), True
 
             # 路线是会话属性、不会中途改：读一次用来决定「这次换段起不起任务」。
             # 权威判定仍在下面的 ``_apply`` 里（会话锁内），这里只选事件与返回形态。
@@ -973,10 +1011,17 @@ class JobRunner:
                 item_id=uuid.uuid4().hex,
                 kind=step_machine.ACTION_SEGMENT_VIDEO,
                 status="pending", created_at=_now(), segment_index=index)
+            # 带意见只对导演台开放（见 docstring）：路线预判只用来选 job kind 与事件
+            # 形态，权威判定仍在锁内 ``_apply`` 里。带意见起改词 job、此刻不起段
+            # job——段 job 要等改词成功、作废落盘之后才按盘重挂简报（#397）。
+            rewrite_job = (
+                JobSummary(job_id=uuid.uuid4().hex, kind=JOB_KIND_DIRECTOR_REWRITE,
+                           status="running", started_at=_now())
+                if director and feedback else None)
             job = (
                 JobSummary(job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT,
                            status="running", started_at=_now())
-                if director else None)
+                if director and not feedback else None)
 
             def _apply(detail: Any) -> dict[str, Any]:
                 mode = detail.brief.mode
@@ -996,6 +1041,11 @@ class JobRunner:
                         f"第 {index} 段当前是 {target['status']}，只有已通过的段能换一段。")
 
                 if is_ref_mode(mode):
+                    if feedback:
+                        # ref 的换一段只换视频、不动段词（#265）：带意见改词在这条
+                        # 路上没有对象，回与 base 同一个不支持码（spec #394）。
+                        raise SegmentResubmitUnsupported(
+                            "ref 会话不能带意见改词：换一段只换视频、段词不动。")
                     # 换段只换视频：段词与段内子集不动，所以只清素材引用与语义提示。
                     target["status"] = SEGMENT_STATUS_WAITING_VIDEO
                     target["video_asset_id"] = ""
@@ -1011,6 +1061,26 @@ class JobRunner:
                         "status": step_machine.STATUS_AWAITING_HUMAN,
                         "segments": rows,
                         "action_items": items,
+                    }
+
+                if feedback:
+                    # 带意见（#397）：此刻什么都不毁——段保持 passed、通过行与缓存
+                    # 原样，只把意见落进交接键并起改词 job。作废与删缓存排在改词
+                    # 成功之后（``_finish_director_rewrite``），失败时整轮不成立。
+                    # 意见先落盘再起 job：崩溃在两者之间时续跑仍知道用户原话，
+                    # 不会静默降级成空意见换一段（原词重掏，与意图相反）。
+                    assert rewrite_job is not None
+                    session = load_session(self.store.session_directory(session_id))
+                    if session is None:
+                        raise RuntimeError(f"会话文件读不到：{session_id}")
+                    stage_state = dict(session.stage_state)
+                    stage_state[DIRECTOR_REWRITE_FEEDBACK_KEY] = {
+                        str(int(index)): feedback}
+                    return {
+                        "status": step_machine.STATUS_RUNNING,
+                        "stage_state": stage_state,
+                        "jobs": _upsert_job(
+                            detail.jobs, _job_dict(rewrite_job)),
                     }
 
                 assert job is not None
@@ -1066,6 +1136,9 @@ class JobRunner:
                 }
 
             events = (
+                [EventDraft("job.started", {"kind": rewrite_job.kind},
+                            job_id=rewrite_job.job_id)]
+                if rewrite_job is not None else
                 [EventDraft("job.started", {"kind": job.kind}, job_id=job.job_id)]
                 if job is not None else
                 [EventDraft(
@@ -1074,14 +1147,31 @@ class JobRunner:
                      "segment_index": index}, job_id=None)])
             await asyncio.to_thread(
                 self.store.mutate, session_id, _apply, events=events)
-            if job is not None:
+            if rewrite_job is not None:
+                # 改词 job 有自己的执行入口（同 ``director_firstframe`` 的先例，
+                # #386）：不挤进 ``_run`` 的按盘阶段判据——那条判据回答「续跑到
+                # 哪一档」，不回答「这条任务要对哪一段改词」。
+                self._started_at[rewrite_job.job_id] = rewrite_job.started_at
+                await asyncio.to_thread(
+                    self._write_active_job, session_id, rewrite_job.job_id, "")
+                event = threading.Event()
+                self._cancel_events[rewrite_job.job_id] = event
+                self._tasks[rewrite_job.job_id] = asyncio.create_task(
+                    self._run_director_rewrite(
+                        session_id, rewrite_job.job_id, event, int(index)))
+            elif job is not None:
                 # 段 job 走 #264 现成的按盘判据：首帧词→段首图待办→尾帧词→视频待办。
                 await self._launch(session_id, job)
             if idempotency_key and registry is not None:
                 await asyncio.to_thread(
                     registry.record, idempotency_key, fingerprint=payload,
-                    # 导演台没有待办可重放：记一个空对象，重发仍返回 null。
-                    response=(item.model_dump(mode="json") if job is None else {}))
+                    # 三种首次返回各记一份可重放的响应：ref 记待办、导演台空意见
+                    # 记空对象（重发仍返回 null）、带意见记改词 job 摘要。
+                    response=(
+                        _job_dict(rewrite_job) if rewrite_job is not None
+                        else item.model_dump(mode="json") if job is None else {}))
+            if rewrite_job is not None:
+                return rewrite_job, False
             return (None if job is not None else item), False
 
     async def reopen_asset(
@@ -3217,8 +3307,11 @@ class JobRunner:
         装配约束，最后才落盘。这里不先建目录再校验——半份包会被用户直接拿去导入，插件
         不会替我们拒绝它（它只会「成功了但少几张图」）。
 
-        zip 已在时**不重建**（spec §9.4：初始包是计划，改词不重打包），但仍要补缺失
-        的简报：续跑只补缺，不把用户已经看过的清单换一版。
+        zip 已在时**不重建**（续跑不重打包：初始包是计划，续跑只补缺简报），但仍要补
+        缺失的简报：续跑只补缺，不把用户已经看过的清单换一版。改词路径是例外，
+        强制重打包（#397，见 ``_execute_director_rewrite``）——同一个「zip 已在就
+        跳过」的判据只服务续跑，改词走它会拿旧词包冒充新词（文案与实现同步收窄为
+        「续跑不重打包、改词必重打包」，#394 US20）。
         """
         from ..director.film_canvas import film_settings, node_setup_lines
         from ..director.pack import (
@@ -3247,7 +3340,7 @@ class JobRunner:
             if zip_file.is_file():
                 report = "\n".join([
                     f"导演包已存在，跳过重建：{zip_file}",
-                    "初始包是计划、改词不重打包（spec §9.4）；本次只补缺失的简报。",
+                    "续跑不重打包；改词必重打包（#397）。本次只补缺失的简报。",
                 ])
                 skipped = True
             else:
@@ -5937,6 +6030,297 @@ class JobRunner:
             session_id, job_id, node, "done",
             stage=step_machine.STEP_STAGE2)
         return {"number": number}
+
+    async def _run_director_rewrite(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> None:
+        """带意见改词的后台执行（#397）：自己的执行入口，不走 ``_resume_step``。
+
+        失败照常落成 ``job.failed``（会话 failed），但段文件/包/账/缓存一个字节
+        都不动、段仍 ``passed``——失败原因在 job 详情里（服务端原话），用户修正
+        后可重新提交意见。成功则在线程里完成改词→重打包→记账→作废→删缓存，
+        再由 ``_finish_director_rewrite`` 把段回 ``pending`` 并起下一段 job 按盘
+        重挂简报。与段首帧重出（#386）同形：段号由受理时的锁内判定传入。
+        """
+        try:
+            result = await asyncio.to_thread(
+                self._execute_director_rewrite,
+                session_id, job_id, cancel_event, number)
+        except JobCancelled as exc:
+            await asyncio.to_thread(
+                self._finish_cancelled, session_id, job_id, exc.node)
+        except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
+            logger.exception("已通过段改词失败：%s / %s", session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id, error_code(exc), str(exc))
+        else:
+            next_job = await asyncio.to_thread(
+                self._finish_director_rewrite, session_id, job_id, result)
+            if next_job is not None:
+                await self._launch(session_id, next_job)
+        finally:
+            await asyncio.to_thread(self._cleanup, session_id, job_id)
+
+    def _execute_director_rewrite(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> dict[str, Any]:
+        """带意见改词的线程体（#397）：顺序是契约，与 CLI 同源。
+
+        ① 改词 LLM 调用（拿齐与首写同一份上下文）→ ② 新词写回段文件 → ③ 强制
+        重打导演包并刷新产物登记 → ④ 打包成功后才记 ``rewrite`` 账（``feedback``
+        ＝意见原文）→ ⑤ 然后才作废通过行并删本段旧缓存（级联，与空意见换一段
+        共用 ``_cascade_director_segments`` 同一份实现）。
+
+        任一步失败整轮不成立：①调用失败/校验不过时段文件还没写（原词不动）；
+        ③打包失败时回滚段文件（与 CLI 的「先落盘再打包、失败回滚」同一条，见
+        ``ui.wizard._rewrite_director_segment_round``）。账排在打包之后、作废之
+        前——排前会留下「账说改过、包说没改」的两处口径，排后会让作废先发生、
+        失败时改词成功却没留痕。④⑤之间没有可失败的间隙动作：级联的校验全在
+        删除之前（``cascade_rerun`` 先校验再删），越界时抛 ``CacheOutOfRoot``、
+        一行作废都不写——但此时段文件与包已是新词、账已落，这一段的失败形态
+        是「卡片可见、重提即可」（spec #394：失败整轮不成立以①③为准）。
+        """
+        from ..director.prompts import rewrite_director_segment, segment_path
+        from ..ref_segments import log_segment_rewrite_round
+        from ..segment_prompts import MAX_SEGMENT_ATTEMPTS
+        from ..tools.h3_validator import split_ref_sections
+        from ..ui.wizard_director import (
+            delete_rewritten_segment_cache,
+            prepare_director_still_facts,
+            segment_start_descriptions_for,
+            write_context_blocks,
+        )
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        plan, segment = self._director_plan_segment(directory, number)
+        path = segment_path(directory, number)
+        try:
+            before = path.read_text(encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"第 {number} 段提示词读不回来，改词无从谈起：{exc}") from exc
+
+        # 意见从交接键读回（受理时已落盘）：请求内存里的那份在重启后就没了。
+        # 读走即在本轮结束时摘掉（成功失败都摘），长期留着会让下一次无关唤醒
+        # 把旧意见当新意见再改一轮。
+        pending = session.stage_state.get(DIRECTOR_REWRITE_FEEDBACK_KEY) or {}
+        feedback = str(pending.get(str(number)) or "").strip()
+        if not feedback:
+            raise RuntimeError(
+                f"第 {number} 段带意见改词的意见读不回来：交接键缺本段意见，"
+                "不能在没有意见的情况下改词（那会变成原词重掷，与用户意图相反）")
+
+        node = f"{DIRECTOR_REWRITE_NODE}-{number:02d}"
+        self._emit_progress(
+            session_id, job_id, node, "started",
+            stage=step_machine.STEP_SEGMENTING)
+        self._write_active_job(session_id, job_id, node)
+
+        state = dict(session.stage_state)
+        sections = split_ref_sections(before) if plan.mode == "r2v" else None
+        shot_table = str(state.get("shot_table") or "")
+        if self.fake_pipeline:
+            # 桩模式不读图（与阶段 2 桩分支同形）：仍走 ``build_chat_model`` 这一个
+            # 接缝取模型，桩管线下它被用例换成 ``StubChatModel``——同一处替换点，
+            # 真实/桩只差「谁写这句话」，校验与打包判据一字不由桩决定。把桩分支
+            # 写死一份 ``StubChatModel(director_rewritten_prompt())`` 会让「模型回
+            # 坏词」这类失败支在桩模式下永远测不出来（#397 校验用例实测）。
+            llm: Any = build_chat_model()
+            film_end = False
+            film_end_description = ""
+            start_frame = False
+            start_frame_description = ""
+            segment_start_descriptions = None
+        else:
+            facts = prepare_director_still_facts(directory, plan.mode)
+            if not facts.ok:
+                reason = _still_failure_reason(facts)
+                raise RuntimeError(f"{reason}：本轮改词没有执行，本段提示词保持原样")
+            film_end = facts.film_end
+            film_end_description = facts.film_end_description
+            start_frame = facts.start_frame
+            start_frame_description = facts.start_frame_description
+            # i2v 硬切段的起点描述必须与首写同源（#385）：不传会在组装口被点名
+            # 拒绝——首写能写、改词不能改，两条路径就在同一个请求契约上分家了。
+            segment_start_descriptions = (
+                segment_start_descriptions_for(directory, plan)
+                if plan.mode == "i2v" else None)
+            llm = build_chat_model()
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+        try:
+            outcome = rewrite_director_segment(
+                plan, segment, llm=llm, current_text=before,
+                shot_table=shot_table,
+                sections=sections,
+                film_end=film_end,
+                film_end_description=film_end_description,
+                start_frame=start_frame,
+                start_frame_description=start_frame_description,
+                segment_start_descriptions=segment_start_descriptions,
+                feedback=feedback,
+                **write_context_blocks(state, shot_table),
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise RuntimeError(
+                f"改词上下文不完整：{exc}；本段提示词保持原样") from exc
+        if outcome.text is None:
+            raise RuntimeError(
+                "改词调用失败（病因见上一行警告）；本段提示词保持原样")
+        if outcome.errors:
+            issues = "；".join(
+                f"[{issue.severity.upper()}] {issue.code}: {issue.message}"
+                for issue in outcome.errors)
+            raise RuntimeError(
+                f"改词产出未通过校验（重写预算 {MAX_SEGMENT_ATTEMPTS} 次已用尽）："
+                f"{issues}；本段提示词保持原样")
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+
+        # ② 先落盘再重打（反过来包里是旧词）。
+        after = outcome.text.rstrip() + "\n"
+        path.write_text(after, encoding="utf-8")
+        try:
+            from ..director.film_canvas import film_settings
+            from ..director.pack import prepare_director_pack
+
+            if plan.mode == "r2v":
+                # 打包器只认 ``asset-ledger.json``：工作台登记住在会话状态里，
+                # 不落这一份就没有参考图可挂（与 ``_execute_pack`` 同一处纪律）。
+                self._materialize_director_asset_ledger(session, directory)
+            _pack_job, _report = prepare_director_pack(
+                directory, plan,
+                settings=film_settings(self.config.director_settings(), session.brief),
+                continuity_mode=str(
+                    session.brief.director_continuity_mode or ""))
+        except (OSError, ValueError) as exc:
+            # 打包失败＝这一轮改词整体不成立：回滚段文件，盘上三处一起停在改前
+            # （账还没记，见 docstring 顺序）。
+            path.write_text(before, encoding="utf-8")
+            raise DirectorPackFailed(
+                f"改完段提示词后导演包重打失败，段提示词已恢复为改前版本：{exc}"
+            ) from exc
+        if cancel_event.is_set():
+            # 新词已落盘、包已重打，但还没记账/作废：摘掉交接键后整轮不成立——
+            # 段文件停在新词是「用户已在导演台看到的包与段文件一致」的一致态，
+            # 比回滚一半更安全；账与作废等用户重提意见再走一轮。
+            raise JobCancelled(node)
+        # ③ 刷新产物登记（强制重打包的包要能被列表读到，与续跑打包同一口径）。
+        self.store.register_artifact(
+            session_id, ARTIFACT_DIRECTOR_PACK, job_id=job_id)
+
+        # ④ 打包成功后才记账：feedback＝意见原文（受理时已 strip，与请求同一份）。
+        log_segment_rewrite_round(
+            directory, segment=number, feedback=feedback,
+            prompt_before=before.strip(), prompt_after=after.strip())
+
+        # ⑤ 然后才作废通过行并删缓存（级联与空意见换一段同源）。删本段旧缓存走
+        # 现行删除件的薄封装（#395 的 ``delete_rewritten_segment_cache``），与
+        # CLI 按 e 出口同一份；它失败只返回说明、不抛——改词与记账已生效，
+        # 删缓存失败不该把一轮已成立的改词拖成失败（同 #395 的理由）。
+        cache_note = delete_rewritten_segment_cache(
+            config=self.config, brief=session.brief, segment_index=number)
+        cascade_result = self._cascade_director_segments(
+            directory, session.brief, number, len(plan.segments))
+
+        self._emit_progress(
+            session_id, job_id, node, "done",
+            stage=step_machine.STEP_SEGMENTING)
+        return {
+            "number": number,
+            "invalidated": list(cascade_result.invalidated),
+            "follow_downstream": cascade_result.follow_downstream,
+            "cache_note": cache_note,
+        }
+
+    def _finish_director_rewrite(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> JobSummary | None:
+        """改词成功收尾（#397）：段回 ``pending``、清掉旧待办、摘交接键、起段 job。
+
+        级联的作废行已在执行体里写完（与空意见换一段同一份 ``cascade_rerun``）；
+        这里只把快照段行推回 ``pending`` 并起下一段 job——下一步写什么按盘判
+        （``_segment_step``），不在这里重写一套子步骤判据。会话保持 ``running``
+        （下一段 job 紧接着跑），与空意见换一段收尾同形。
+        """
+        number = int(result["number"])
+        from ..director import cascade
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        total = len(session.segments) if session is not None else 0
+        follow_downstream = bool(result.get("follow_downstream", True))
+        affected = set(cascade.affected_segments(
+            number, total, follow_downstream=follow_downstream))
+
+        next_job = JobSummary(
+            job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT,
+            status="running", started_at=_now())
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            rows = [row.model_dump() for row in detail.segments]
+            for row in rows:
+                if int(row["index"]) not in affected:
+                    continue
+                row["status"] = SEGMENT_STATUS_PENDING
+                row["video_asset_id"] = ""
+                row["semantic_warning"] = ""
+
+            def _cascades(existing: Any) -> bool:
+                return (existing.segment_index is not None
+                        and int(existing.segment_index) >= number)
+
+            def _drop(existing: Any) -> bool:
+                if existing.status != "pending":
+                    return False
+                if existing.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
+                    return True
+                return (_cascades(existing)
+                        and int(existing.segment_index) in affected)
+
+            items = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not _drop(existing)]
+            # 交接键读走即摘（执行体已读完）：长期留着会让下一次唤醒把旧意见
+            # 当新意见再改一轮（理由见 ``_execute_director_rewrite``）。
+            # ``stage_state`` 不出 API（D4）：快照对象只有 ``stage_state_snapshot``
+            # 只读口，写回走 mutate 的 ``stage_state`` 变更键——与 ``_decide`` 里
+            # 帧交接键同一形态，不在闭包里直接改 pydantic 字段。
+            stage_state = dict(detail.stage_state_snapshot())
+            pending = dict(stage_state.get(DIRECTOR_REWRITE_FEEDBACK_KEY) or {})
+            pending.pop(str(number), None)
+            if pending:
+                stage_state[DIRECTOR_REWRITE_FEEDBACK_KEY] = pending
+            else:
+                stage_state.pop(DIRECTOR_REWRITE_FEEDBACK_KEY, None)
+            jobs = self._succeed_job(
+                detail, job_id,
+                detail_text=(
+                    f"第 {number} 段已按意见改词并重打导演包；"
+                    f"{str(result.get('cache_note') or '')}"))
+            jobs = _upsert_job(jobs, _job_dict(next_job))
+            return {
+                "status": step_machine.STATUS_RUNNING,
+                "segments": rows,
+                "action_items": items,
+                "stage_state": stage_state,
+                "jobs": jobs,
+            }
+
+        events = [
+            EventDraft("job.succeeded", {"next": step_machine.STATUS_RUNNING},
+                       job_id=job_id),
+            EventDraft("job.started", {"kind": next_job.kind},
+                       job_id=next_job.job_id),
+        ]
+        self.store.mutate(session_id, _apply, events=events)
+        return next_job
 
     def _finish_director_firstframe_redo(
         self, session_id: str, job_id: str, result: dict[str, Any],

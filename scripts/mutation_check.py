@@ -2565,6 +2565,47 @@ MUTATIONS: tuple[Mutation, ...] = (
         "（#395），且用例只看账行时全绿——这正是「新词 + 旧帧指纹冲突」的半成品形态",
     ),
     Mutation(
+        "director_rewrite_failure_overwrites_the_original_segment",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if outcome.errors:\n"
+        "            issues = \"；\".join(\n"
+        "                f\"[{issue.severity.upper()}] {issue.code}: {issue.message}\"\n"
+        "                for issue in outcome.errors)\n"
+        "            raise RuntimeError(\n"
+        "                f\"改词产出未通过校验（重写预算 {MAX_SEGMENT_ATTEMPTS} 次已用尽）：\"\n"
+        "                f\"{issues}；本段提示词保持原样\")",
+        "        if outcome.errors:\n"
+        "            pass  # 变异：校验失败也落盘（#397 守卫须咬住：原词必须逐字不动）",
+        ("tests/test_api_director_rewrite_feedback.py::"
+         "test_director_feedback_rewrite_validation_failure_has_zero_side_effects",),
+        "校验失败照样写回段文件＝用坏词覆盖原词，用户拿着未过校验的新词去重跑，"
+        "且「失败零副作用」的 AC 静默归零（#397）；盘面三处断言必须同时红",
+    ),
+    Mutation(
+        "director_rewrite_pack_failure_keeps_the_new_segment",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        # ② 先落盘再重打（反过来包里是旧词）。\n"
+        "        after = outcome.text.rstrip() + \"\\n\"\n"
+        "        path.write_text(after, encoding=\"utf-8\")",
+        "        # ② 先落盘再重打（反过来包里是旧词）。\n"
+        "        after = outcome.text.rstrip() + \"\\n\"\n"
+        "        path.write_text(before, encoding=\"utf-8\")  # 变异：新词不落盘（#397 守卫须咬住）",
+        ("tests/test_api_director_rewrite_feedback.py::"
+         "test_director_feedback_rewrite_pack_failure_rolls_back_the_segment",),
+        "新词不落盘＝打包失败的「回滚」断言无从区分真回滚与压根没写：段文件在变异"
+        "前后都与改前逐字节相同、整轮照常失败，用例全绿——守卫是摆设（#397）",
+    ),
+    Mutation(
+        "pack_wording_reverts_to_no_rewrite_repack",
+        "src/minimax_h3_prompt/api/jobs.py",
+        '                    "续跑不重打包；改词必重打包（#397）。本次只补缺失的简报。",',
+        '                    "初始包是计划、改词不重打包；本次只补缺失的简报。",',
+        ("tests/test_api_director_rewrite_feedback.py::"
+         "test_rewrite_pack_wording_is_narrowed_to_resume_vs_rewrite",),
+        "收窄文案被改回旧句＝「改词不重打包」与「改词必重打包」两个相反口径同时"
+        "挂在系统里各自为真（spec #394 US20 / #397），续跑报告会误导改词路径",
+    ),
+    Mutation(
         "director_report_renders_only_six_conclusions",
         "src/minimax_h3_prompt/director/pack.py",
         "                 for number, constraint in enumerate(ASSEMBLY_CONSTRAINTS, 1))",

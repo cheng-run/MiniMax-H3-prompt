@@ -552,6 +552,23 @@ def director_segment_prompt(plan: Any, segment: Any) -> str:
     )
 
 
+def director_rewritten_prompt() -> str:
+    """桩改词回复（#397）：带意见改词的合格正文，与 CLI 改词用例同一份形状。
+
+    相对本段起点的时间戳、注记留给组装器注入——过的是同一道真实校验器
+    （``validate_director_segment``），不是桩给自己放行。
+    """
+    return (
+        "integrated_multimodal_description:\n"
+        "The camera holds on the rain-soaked street outside the shop.\n"
+        "[Shot 1] A woman in a grey trench coat turns toward the awning.\n"
+        "[Shot 2] At 00:01.000, she opens the envelope and looks up.\n"
+        "\noverall_soundscape:\n"
+        "Rain taps on the awning while a car passes in the distance.\n"
+        "\nnon_diegetic_music:\nN/A"
+    )
+
+
 def director_firstframe_prompt(segment: Any) -> str:
     """桩段首帧词（#264）：不建模型，正文形状与真实产物一致（可直接复制给生图模型）。
 

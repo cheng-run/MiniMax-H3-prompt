@@ -455,6 +455,11 @@ export interface paths {
          *     下一段的帧锚，ADR 0023）；未通过的段回 409 ``segment_not_passed``；级联路径越界
          *     回 400 ``cache_out_of_root`` 且一个文件都没删。
          *
+         *     带意见（#397，``feedback`` 非空）是同一端点的第二条走法，只对导演台开放：
+         *     响应体是改词 job 的摘要（同步起 job 不等改词跑完），job 失败时段仍 ``passed``
+         *     且失败原因在 job 详情里——请求本身仍是 200，因为「已受理」与「改词成功」
+         *     是两件事，混成一个码会让前端把受理失败和改词失败画成同一个状态。
+         *
          *     状态判定与落盘在 ``JobRunner.reopen_segment`` 的会话临界区里完成，这里不先查
          *     一遍状态——两处判据会在并发下各说各话。
          */
@@ -1140,6 +1145,22 @@ export interface components {
              * @default
              */
             video_asset_id: string;
+        };
+        /**
+         * SegmentReopenIn
+         * @description 换一段载荷（#397）：``feedback`` 是用户对本段成片的原话意见。
+         *
+         *     空/缺省＝现行换一段（原词重掷，逐字不变）；非空＝带意见改词（后台 job
+         *     按「改词→重打包→记账→作废→删缓存」走）。只在导演台路线有意义：ref 的
+         *     换一段只换视频、不动段词（#265），带意见同样回 409
+         *     ``segment_resubmit_unsupported``——不在段视频待办决议里另开意见口（spec #394）。
+         */
+        SegmentReopenIn: {
+            /**
+             * Feedback
+             * @default
+             */
+            feedback: string;
         };
         /**
          * SessionCreate
@@ -3387,7 +3408,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SegmentReopenIn"] | null;
+            };
+        };
         responses: {
             /** @description 段已打回：ref 返回新挂出的 segment_video 待办；导演台级联后没有立刻可返回的待办，响应体为 null */
             200: {
@@ -3397,7 +3422,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionItemOut"] | null;
+                    "application/json": components["schemas"]["ActionItemOut"] | components["schemas"]["JobSummary"] | null;
                 };
             };
             /** @description 级联要删的路径越出配置根，一个文件都没删（problem+json） */
