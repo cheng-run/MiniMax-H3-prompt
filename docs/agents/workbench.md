@@ -509,6 +509,12 @@ CI 侧由桩管线覆盖三段闭环（`tests/test_api_fake_pipeline_segments.py
 
 ## 验收
 
+会话停滞排查（#394 真实验收第 6 段入口缺失沉淀）——「段等视频却没交件入口」时按序查：
+
+1. 盘面先看三样：会话状态、段状态、待办项是否还有 pending（`session-state.json`）。死局形态＝`awaiting_human` + 当前段 `waiting_video` + 无任何 pending 待办。
+2. 再看触发链：段步进只在段 job 里跑（`api/jobs.py` 的 `_director_segment_step`），段 job 只由收尾连锁启动；`advance` 接口在 `awaiting_human` 时被闸门拒（停在人工待办上），不会自启段 job。所以别指望「再推一次」或重启后进程自己补挂——启动对账（`lifespan` → `JobRunner.reconcile`）只处理 `running` 会话，`awaiting_human` 无待办是 #394 后才补的唤醒点。
+3. 只读核快照：先 `GET /api/v1/auth/token` 取令牌，带 `X-Workbench-Token` 头调 `GET /api/v1/sessions/{id}`（id 为目录相对路径、需 URL 编码）。无头直调是 401。
+
 真实跑：主树、`python -m minimax_h3_prompt.api` 另开终端，再跑 `scripts/accept_d2.py`
 （会话生命周期）与 `scripts/accept_d3.py`（真实素材上传 + 真实成片 Range）。浏览器侧
 由 `frontend/e2e/media.spec.ts` 覆盖上传与 `<video>` seek 206（CI 用入库的

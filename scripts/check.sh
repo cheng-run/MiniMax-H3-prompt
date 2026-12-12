@@ -146,6 +146,7 @@ FAST_TESTS=(
   # 人肉抓——同属「放进全量等于没守卫」的老形态，故当场挂快档。
   tests/test_jobrunner_stub_shape_guard.py
   tests/test_single_source_literal_guard.py
+  tests/test_line_endings_guard.py
   # 段缓存三字段核验（#396，约 0.5s）：提示词/起始帧/结束帧三扰动各一例的秒级纯函数
   # 守卫——声明坐标与导出坐标差 12 帧、三字段任一错位都须当场红（#396 合并裁定：
   # 三模式同口径核提示词全文，曾有 fl2v 豁免说法无插件源码依据、已删）；漏挂则
@@ -222,6 +223,19 @@ run_workspace_guard() {
 run_docstring_guard() {
   echo "[check] 结构守卫：文档字符串不许写成 f-string"
   "$PY" scripts/check_docstring_shape.py src
+}
+
+# 行尾：变更集里的 Python 文件不许新引入 CRLF（retro 2026-12-12，spec #394）：
+# patch 往返把新增行翻成 CRLF 写进提交，混合行尾后续一路假改。判据是索引 blob 与
+# HEAD blob 的 CRLF 行数差，只查变更集——存量整篇 CRLF、autocrlf 检出都不误伤。
+# 变更集为空时脚本直接放行（无参数即零 offenders）。
+run_line_ending_guard() {
+  echo "[check] 结构守卫：变更集 Python 文件不许新引入 CRLF 行尾"
+  # shellcheck disable=SC2086 —— 文件名按行拆分是刻意的（仓约定路径不含空格）。
+  local files
+  files=$(changed_paths src tests scripts | grep -E '\.py$' || true)
+  [ -n "$files" ] || return 0
+  "$PY" scripts/check_line_endings.py $files
 }
 
 # mypy：2026-11-02 起覆盖全仓（72 个文件零错误）。未安装时提示并放行——安装由
@@ -392,6 +406,7 @@ run_fast() {
   report_timeout_guard
   "$PY" -m pytest -q "${FAST_TESTS[@]}"
   run_docstring_guard
+  run_line_ending_guard
   lint_changed
   run_types_if_src_changed
   run_frontend_guard false
@@ -439,6 +454,7 @@ case "$MODE" in
     report_timeout_guard
     "$PY" -m pytest -q
     run_docstring_guard
+  run_line_ending_guard
     lint_changed
     run_types
     # full 是交验收/推送前的最后一关：前端与契约漂移必须在这里一起看到，不能留着
@@ -470,6 +486,7 @@ case "$MODE" in
     report_timeout_guard
     H3_TEST_NO_ENV=1 "$PY" -m pytest -q
     run_docstring_guard
+  run_line_ending_guard
     run_contract_guard
     ;;
   mutate)

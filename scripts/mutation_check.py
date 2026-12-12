@@ -2736,6 +2736,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "awaiting_human 无待办死局重启仍无待办＝第 6 段交视频入口永不恢复",
     ),
     Mutation(
+        # 行尾守卫（retro 2026-12-12，spec #394）：判据恒假＝新引入 CRLF 永远不报，
+        # patch 往返把新增行翻成 CRLF 写进提交的事故形态无人拦。
+        "line_endings_guard_never_reports",
+        "scripts/check_line_endings.py",
+        "        if now > base:",
+        "        if now > base + 10 ** 9:  # 变异：判据恒假，新引入的 CR 永不报",
+        ("tests/test_line_endings_guard.py::"
+         "test_new_crlf_lines_are_reported",),
+        "新引入 CRLF 永不报＝patch 往返混合行尾写进提交、后续拆分带假改（#394）",
+        normalize_newlines=False,
+    ),
+    Mutation(
         "director_segment_still_aspect_skipped",
         "src/minimax_h3_prompt/director/aspect_flow.py",
         "    if actual_size is None or declared is None:\n"
