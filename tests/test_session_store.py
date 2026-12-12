@@ -46,6 +46,39 @@ def test_brief_and_status_survive_resume(tmp_path):
     assert loaded.awaiting_frames is True
 
 
+def test_script_objections_survive_resume(tmp_path):
+    """#401：骨架异议清单必须活过重启，供剧情层重跑逐条修订（AC5）。"""
+    state = {
+        "script": "分场剧本",
+        "script_objections": "- 第一场：缺动机（来源：补全）",
+    }
+    generation_dir = tmp_path / "GEN001"
+    save_session(generation_dir, _brief(), state)
+    loaded = load_session(generation_dir)
+    assert loaded is not None
+    assert loaded.stage_state.get("script_objections") == "- 第一场：缺动机（来源：补全）", \
+        "续跑后骨架异议丢失 → 重跑只能凭空再编一份，与上一轮补全口径对不上"
+
+
+def test_old_session_without_script_objections_still_reads(tmp_path, monkeypatch):
+    """旧会话没有这个键（#401 之前写的）：读回不炸，消费方按空串处理（AC5）。"""
+    from minimax_h3_prompt.graph import nodes
+
+    generation_dir = tmp_path / "GEN001"
+    save_session(generation_dir, _brief(), {"script": "旧剧本"})  # 无 script_objections
+    loaded = load_session(generation_dir)
+    assert loaded is not None
+    assert "script_objections" not in loaded.stage_state
+
+    # 消费方（编剧节点在剧情层重跑时读它）遇到缺键不得炸。
+    state = dict(loaded.stage_state)
+    state["brief"] = loaded.brief
+    state["setting_revision"] = {"layer": "story", "text": "改结尾"}
+    monkeypatch.setattr(nodes, "run_agent", lambda agent, message: "形式：单段\n正文")
+    update = nodes._make_screenwriter_node({"screenwriter": object()})(state)
+    assert update["script_objections"] == ""
+
+
 def test_canvases_survive_resume(tmp_path):
     """用户选定的画布必须活过重启（issue #42）。
 

@@ -204,14 +204,12 @@ def test_no_role_prompt_md_hardcodes_official_text():
 
 
 def test_screenwriter_actions_carry_their_motive():
-    """编剧层动作条目必须要求动机，且限定来源、给出「取不到」的钳制（#351）。
+    """编剧层动作条目必须要求动机，且**允许短题面自补、要求标注来源**（#401）。
 
-    来源限定必须点名编剧节点**真正收到**的输入（``graph/nodes.py`` 的
-    ``_make_screenwriter_node``：原始剧情、起步澄清、设定级修订、导演阐述、
-    创意锁定）。2026-11-19 协调会话裁定把原措辞的「制作计划」与「人物设计」
-    换成「原始剧情」「起步澄清」：前者编剧节点根本收不到，后者由 ``parallel_designers``
-    产出、在 ``_STAGE1_CHAIN`` 里排在编剧之后——点名它们就是 spec #349 US3 要防的
-    悬空指针。
+    #401 把旧口径「动机只能取自三处输入、不得为动机发明动作」删掉了——它把短题面
+    （只给标题）压成停顿式流水账。新口径：输入不够时允许补全事件/动作/动机，但补的
+    动机要逐条标注来源，供下游质检分清「输入里有的」与「补的」；补不出时仍写无动作
+    状态而不是硬塞小动作。
 
     判据取 ``load_role_prompt`` 的返回值（模型眼前的系统提示），不查文件本身：
     加载口若哪天把这段摘掉，查文件的断言会照绿（同 #30 缝 1）。只做子串断言，
@@ -221,14 +219,27 @@ def test_screenwriter_actions_carry_their_motive():
 
     assert "想要什么" in prompt and "为什么此刻做" in prompt, \
         "编剧提示词没要求动作读得出「想要什么／为什么此刻做」"
-    assert "动机只能取自导演阐述、原始剧情、起步澄清" in prompt, \
-        "编剧提示词没把动机的来源限定在编剧节点真正收到的导演阐述／原始剧情／起步澄清"
-    assert "无动作状态" in prompt and "不加一个小动作" in prompt, \
-        "编剧提示词缺「取不到动机就写无动作状态、不加一个小动作」的钳制"
-    assert "为动机发明输入里没有的动作、道具或事件" in prompt, \
-        "编剧提示词没禁止为动机发明输入里没有的动作、道具或事件"
+    assert "允许你按人物与故事逻辑补全事件、动作与动机" in prompt, \
+        "编剧提示词没放开短题面自补（#401 要的正是不再被「不得发明」压成流水账）"
+    assert "逐条标注来源" in prompt, \
+        "编剧提示词没要求给补全的动机标注来源 → 下游分不清输入与补全"
+    assert "无动作状态" in prompt, \
+        "编剧提示词缺「真补不出动机就写无动作状态」的兜底"
+    assert "不得为动机发明输入里没有的动作" not in prompt, \
+        "旧禁令又回来了——它正是 #401 要删的那条闸"
 
 
+def test_screenwriter_declares_the_skeleton_objections_block():
+    """编剧提示词必须要求「骨架异议清单」机器可读块（#401 AC2）。
+
+    判据同样取加载后的系统提示；围栏标签从解析器常量取，不重抄字面量。
+    """
+    from minimax_h3_prompt.script_objections import OBJECTIONS_FENCE
+
+    prompt = load_role_prompt("screenwriter")
+    assert "骨架异议清单" in prompt, "编剧提示词没要求产出骨架异议清单"
+    assert OBJECTIONS_FENCE in prompt, \
+        "编剧提示词缺机器可读围栏标签 → 异议块解析器永远收不到东西"
 # ── 叙事弧正交开关（#403 / spec #400「叙事弧正交开关」） ──
 # 观察流题材（如「一个没什么事的下午」式纯生活记录）不该被硬拗成弧光故事。开关挂在
 # 体裁三档**之外**：导演阐述裁定并登记、编剧抄进剧本独立一行、分镜师原样抄、规划师

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from ..agents import run_agent
@@ -24,7 +25,8 @@ _SANITY_RULES = (
     "物品数量、方位、与手部交互必须前后一致；倒影、影子与主体一致。",
     "状态一致性：跨帧/跨时间的人物服装、道具状态、场景陈设不得无理由跳变；人物位置变化要符合移动轨迹。",
     "禁止无中生有：正文与画面中的每个细节必须可溯源到用户原始主题、起步澄清、分场剧本、"
-    "镜头表或关键帧描述；不得新增这些来源里不存在的主体、地点或道具。",
+    "镜头表或关键帧描述，或**上游登记产物**（导演阐述、创意锁定／圆桌锁定决策）；"
+    "上游已登记过的补全不算无中生有，只打回无任何上游依据的私自新增。",
 )
 
 
@@ -44,13 +46,32 @@ def _clarify_line(brief: Brief) -> str:
     return f"{block}\n" if block else ""
 
 
-def _audit(text: str, brief: Brief, agents: dict[str, Any]) -> list[ValidationIssue]:
+def _upstream_line(sources: Mapping[str, str] | None) -> str:
+    """上游登记产物块（#401）：导演阐述与创意锁定（圆桌锁定决策）是**合法来源**。
+
+    为什么必须把正文一并递进来：判官只在请求里看得见「哪些补全已登记」。短题面下编剧
+    按这两份自补事件与动机，判官看不到它们就会把补全判成 ``UNSOURCED_DETAIL`` 删回
+    流水账——补全开关与删除开关同时开着（票面 AC3）。空值的来源不渲染，普通运行的
+    请求一个字都不多。
+    """
+    if not sources:
+        return ""
+    parts = [f"【{label}】\n{text}" for label, text in sources.items()
+             if str(text or "").strip()]
+    if not parts:
+        return ""
+    return "\n【上游登记产物（合法来源）】\n" + "\n\n".join(parts) + "\n"
+
+
+def _audit(text: str, brief: Brief, agents: dict[str, Any],
+           upstream_sources: Mapping[str, str] | None = None) -> list[ValidationIssue]:
     """让 qa agent 按严格 JSON 审核一段提示词；解析失败修复一次，再失败降级为空列表。"""
     instruction = (
         "你是质检员，审核下面这段视频/生图提示词是否违反日常常识。通用检查规则：\n"
         + _rules_block()
         + f"\n【用户主题】{brief.plot}\n"
         + _clarify_line(brief)
+        + _upstream_line(upstream_sources)
         + "只报告确定违反常识的项，不要吹毛求疵。必须只输出一个 JSON 对象（不要 markdown 围栏）：\n"
         '{"issues": [{"severity": "error" 或 "warning", "code": "如 SHOOTING_PERSPECTIVE / PHYSICAL_IMPOSSIBLE / UNSOURCED_DETAIL", "message": "一句话说明问题"}]}\n'
         "没有问题时 issues 为空数组。\n"
@@ -93,7 +114,9 @@ def _audit(text: str, brief: Brief, agents: dict[str, Any]) -> list[ValidationIs
             return []
 
 
-def frame_common_sense_issues(bundle_dict: Any, brief: Brief, agents: dict[str, Any]) -> list[ValidationIssue]:
+def frame_common_sense_issues(bundle_dict: Any, brief: Brief, agents: dict[str, Any],
+                              upstream_sources: Mapping[str, str] | None = None,
+                              ) -> list[ValidationIssue]:
     """审核生图提示词 bundle 中的关键帧画面描述；无 bundle 或空帧时返回空。"""
     if not isinstance(bundle_dict, dict):
         return []
@@ -107,14 +130,16 @@ def frame_common_sense_issues(bundle_dict: Any, brief: Brief, agents: dict[str, 
                 texts.append(f"[{frame_key} 帧] {str(row['positive_prompt']).strip()}")
     if not texts:
         return []
-    return _audit("\n".join(texts), brief, agents)
+    return _audit("\n".join(texts), brief, agents, upstream_sources)
 
 
-def prompt_common_sense_issues(prompt: str, brief: Brief, agents: dict[str, Any]) -> list[ValidationIssue]:
+def prompt_common_sense_issues(prompt: str, brief: Brief, agents: dict[str, Any],
+                               upstream_sources: Mapping[str, str] | None = None,
+                               ) -> list[ValidationIssue]:
     """审核最终 H3 视频提示词正文；空提示词返回空。"""
     if not str(prompt).strip():
         return []
-    return _audit(str(prompt), brief, agents)
+    return _audit(str(prompt), brief, agents, upstream_sources)
 
 
 __all__ = [

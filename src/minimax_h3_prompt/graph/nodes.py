@@ -52,6 +52,7 @@ from ..user_revisions import (
     setting_revision_block,
 )
 from ..kinds import ASSET_KIND_FIELDS, ASSET_MANIFEST_FIELDS
+from ..script_objections import render_objections, split_objections_reply
 from .state import PipelineState
 
 
@@ -132,18 +133,28 @@ def _make_director_node(agents: dict) -> Callable:
 def _make_screenwriter_node(agents: dict) -> Callable:
     def node(state: PipelineState) -> dict:
         brief: Brief = state["brief"]
+        # 剧情层的设定级修订只在重跑出现；出现时把**上一版骨架异议清单**一并回灌，
+        # 让编剧按异议逐条修订——这就是票面 AC2「可被下游消费」的读者（#401）。
+        # 普通运行没有修订，这一块为空、请求一个字都不多（既有用例钉住普通重跑不注入）。
+        story_revision = setting_revision_block(state, LAYER_STORY)
         msg = (
             "请写出分场剧本：\n"
             + _ctx(
                 原始剧情=brief.plot,
                 起步澄清=brief.clarifications,
                 # 剧情层的设定级修订（issue #28）：层次不匹配时渲染成空串、被 _ctx 跳过
-                设定级修订=setting_revision_block(state, LAYER_STORY),
+                设定级修订=story_revision,
+                上一版骨架异议=(
+                    str(state.get("script_objections") or "") if story_revision else ""),
                 导演阐述=state.get("director_brief", ""),
                 创意锁定=state.get("creative_lock", ""),
             )
         )
-        return {"script": run_agent(agents["screenwriter"], msg)}
+        reply = run_agent(agents["screenwriter"], msg)
+        # 异议块单独落字段、从剧本正文里摘掉：块是留痕（AC2），围栏与 JSON 漏进正文
+        # 会被下游写段当设定读。块缺失/坏形不报错——留痕不能变成短题面补全的新闸口。
+        body, objections = split_objections_reply(reply)
+        return {"script": body, "script_objections": render_objections(objections)}
     return node
 
 

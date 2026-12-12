@@ -3085,18 +3085,45 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "screenwriter_motive_source_dropped",
-        # 摘掉新加动机条目里的来源限定半句（全仓恰好一次）：模型仍被告知动作要有
-        # 动机，却不知道动机从哪来——最省事的来源就是自己发明，而 #350 基线测到的
-        # 恰恰是「缺动机的表述」而不是「动作太多」，发明动作正是要防的那一侧。
-        # 来源限定只许点名编剧节点真正收到的三份输入（2026-11-19 协调会话裁定，
-        # 见 tests/test_role_prompts.py 同名用例 docstring）。
+        # 摘掉「允许短题面自补事件/动作/动机」那句（全仓恰好一次）：#401 把旧禁令
+        # 「不得为动机发明」删掉后，编剧层的价值全系于这一句——去掉它，短题面又退回
+        # 「只写摄入状态、不加动作」的流水账，而没有任何出站断言会报红。
+        # 动机来源从「三处取不到就写无动作」改成「允许补全、逐条标注来源」（票面 AC4）。
         "src/minimax_h3_prompt/prompts/screenwriter.md",
-        "动机只能取自导演阐述、原始剧情、起步澄清三者之一",
-        "",
+        "允许你按人物与故事逻辑补全事件、动作与动机",
+        "只能照搬输入里已有的事件、动作与动机",
         ("tests/test_role_prompts.py::"
          "test_screenwriter_actions_carry_their_motive",),
-        "编剧层丢掉动机来源限定＝三条路线（base／ref／导演台）的剧本都能靠发明输入里"
-        "没有的动作来「有动机」，而出站文本没有任何一处会报红（#351 / spec #349 C2-2）",
+        "编剧层丢掉「允许自补」＝短题面（只给标题）又被压回停顿式流水账，"
+        "与「标题输入→管线自补」的产品目标相反（#401 / spec #400 Q14）",
+    ),
+    Mutation(
+        "screenwriter_objections_block_dropped",
+        # 摘掉骨架异议清单的机器可读围栏行（``skeleton-objections`` 在提示词里恰好
+        # 一次）：解析器按同一常量找块，围栏没了就永远收不到东西，异议字段恒为空，
+        # 而节点照常返回、没有任何运行时错误——「留痕」静默消失。
+        "src/minimax_h3_prompt/prompts/screenwriter.md",
+        "```skeleton-objections\n"
+        '{"objections": [{"scene": "场次或位置", "problem": "骨架问题", "source": "补全来源"}]}\n'
+        "```\n",
+        "",
+        ("tests/test_role_prompts.py::"
+         "test_screenwriter_declares_the_skeleton_objections_block",),
+        "编剧提示词缺机器可读异议块＝解析器永远收不到条目，script_objections 恒空，"
+        "留痕只存在于纸面（#401 AC2）",
+    ),
+    Mutation(
+        "qa_upstream_legal_sources_dropped",
+        # 摘掉判官请求里的上游登记产物块（``_upstream_line`` 的调用行，全仓恰一次）：
+        # 规则文字里仍写着「上游登记产物是合法来源」，但判官看不到导演阐述/创意锁定的
+        # 正文，核实不了补全的来源，短题面自补又被判成无中生有删回流水账。
+        "src/minimax_h3_prompt/tools/frame_sanity.py",
+        "        + _upstream_line(upstream_sources)\n",
+        "",
+        ("tests/test_frame_sanity.py::"
+         "test_common_sense_judge_sees_upstream_registered_products_as_legal_sources",),
+        "判官看不到上游登记产物＝「补全开关」装了、「删除开关」没拆，"
+        "短题面补全被 UNSOURCED_DETAIL 删回流水账（#401 AC3 / spec #400 Q19）",
     ),
     # ------------------------------------------------------------------
     # 叙事弧正交开关（#403 / spec #400）：关档豁免「每场转向」「价值反转次数」

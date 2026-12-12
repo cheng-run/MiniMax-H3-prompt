@@ -108,6 +108,10 @@ DIRECTOR_REWRITE_FEEDBACK_KEY = "_director_rewrite_feedback"
 
 _STATE_KEYS = (
     "production_plan", "director_brief", "creative_lock", "script",
+    # 编剧「骨架异议清单」留痕（#401）：剧情层重跑要拿它逐条修订（``graph.nodes`` 的
+    # ``_make_screenwriter_node`` 读）。不在白名单 → 中断续跑后异议静默消失，重跑只能
+    # 凭空再编一份，与上一轮补全的口径对不上。
+    "script_objections",
     "character_design", "background_design", "prop_design", "art_design",
     # 资产三键从 graph/state.py 的**唯一声明**展开（issue #77 复审 B）：这里再抄一遍
     # 键名字面，加第四类资产时白名单会静默漏掉它、保存即丢。

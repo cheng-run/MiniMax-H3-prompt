@@ -67,6 +67,111 @@ def test_prompt_common_sense_parses(monkeypatch):
     assert prompt_common_sense_issues("  ", _brief(), _agents()) == []
 
 
+# ---------------------------------------------------------------------------
+# 上游登记产物是合法来源（#401 AC3）：导演阐述 + 创意锁定（圆桌锁定决策）
+# ---------------------------------------------------------------------------
+
+def test_common_sense_judge_sees_upstream_registered_products_as_legal_sources(monkeypatch):
+    """已登记补全不被判「无中生有」：上游产物必须进判官请求并写成合法来源。
+
+    短题面下编剧按导演阐述/圆桌锁定自补事件与动机；判官的「禁止无中生有」原先只认
+    主题/澄清/剧本/镜头表/关键帧。少了这块，补全会被判成 UNSOURCED_DETAIL 删回流水账
+    ——补全开关与删除开关同时开着（票面 AC3）。
+    """
+    seen: list[str] = []
+    monkeypatch.setattr(frame_sanity, "run_agent",
+                        lambda agent, msg: seen.append(msg) or json.dumps({"issues": []}))
+    brief = Brief(variant="FL2VA", duration=5, plot="一个下午")
+
+    issues = prompt_common_sense_issues(
+        "integrated_multimodal_description: [Shot 1] ...", brief, _agents(),
+        upstream_sources={"导演阐述": "导演补的雨夜", "创意锁定": "圆桌锁定母亲生病"})
+
+    assert issues == []
+    rules = seen[0].split("【待审内容】")[0]
+    assert "导演补的雨夜" in rules and "圆桌锁定母亲生病" in rules, \
+        "上游登记产物的正文没进判官请求 → 判官无法核实补全的来源"
+    assert "上游登记产物" in rules and "导演阐述" in rules and "创意锁定" in rules, \
+        "规则的合法来源清单里没有上游登记产物"
+    assert "只打回无任何上游依据的私自新增" in rules, \
+        "规则没区分「上游已登记补全」与「无依据私自新增」"
+
+
+def test_common_sense_judge_keeps_flagging_ungrounded_additions(monkeypatch):
+    """反向判据（AC3 后半）：无任何上游依据的私自新增仍判 error，不被放行吞掉。"""
+    seen: list[str] = []
+    monkeypatch.setattr(frame_sanity, "run_agent", lambda agent, msg: seen.append(msg) or json.dumps({
+        "issues": [{"severity": "error", "code": "UNSOURCED_DETAIL",
+                    "message": "私自加了主题与上游都没有的雨伞"}],
+    }))
+    brief = Brief(variant="FL2VA", duration=5, plot="一个下午")
+
+    issues = prompt_common_sense_issues(
+        "integrated_multimodal_description: [Shot 1] ...", brief, _agents(),
+        upstream_sources={"导演阐述": "无雨", "创意锁定": "无雨"})
+
+    assert len(issues) == 1
+    assert issues[0].code == "UNSOURCED_DETAIL" and issues[0].severity == "error", \
+        "无依据私自新增被降级或吞掉了"
+    rules = seen[0].split("【待审内容】")[0]
+    assert "只打回无任何上游依据的私自新增" in rules
+
+
+def test_stage1_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
+    """接线（防「规则在、接线不在」）：阶段 1 质检循环真的把上游产物递给判官。"""
+    config = SimpleNamespace(common_sense_qa=True, max_qa_iterations=1)
+    state = {
+        "fl2va_prompt_bundle": {"scene_anchor": "beach", "first": [], "last": []},
+        "director_brief": "导演补的雨夜",
+        "creative_lock": "圆桌锁定母亲生病",
+    }
+    captured: dict = {}
+
+    def fake_issues(bundle_dict, brief, agents, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(frame_sanity, "frame_common_sense_issues", fake_issues)
+
+    pipeline._stage1_frame_qa_loop(state, _brief(), _agents(), model=None, config=config)
+
+    upstream = captured.get("upstream_sources") or {}
+    assert upstream.get("导演阐述") == "导演补的雨夜"
+    assert upstream.get("创意锁定") == "圆桌锁定母亲生病"
+
+
+def test_stage2_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
+    """接线同前，阶段 2 的正文质检也要看到上游登记产物。"""
+    config = SimpleNamespace(common_sense_qa=True, max_qa_iterations=1)
+
+    class FakeGraph:
+        def stream(self, *a, **k):
+            return iter([])
+
+    monkeypatch.setattr(pipeline, "build_pipeline_graph",
+                        lambda *a, **k: (FakeGraph(), {"qa": object(), "prompt_engineer": object()}))
+    monkeypatch.setattr(pipeline, "validate_prompt", lambda *a, **k: [])
+    monkeypatch.setattr(pipeline, "theme_fidelity_issues", lambda *a, **k: [])
+    monkeypatch.setattr(pipeline, "assemble_and_repair", lambda p, m: ("fixed prompt", "report"))
+    monkeypatch.setattr(pipeline, "stage_saver", SimpleNamespace(save=lambda *a, **k: None))
+    captured: dict = {}
+
+    def fake_cs(prompt, brief, agents, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(frame_sanity, "prompt_common_sense_issues", fake_cs)
+
+    pipeline.run_stage2(
+        {"script": "s", "director_brief": "导演补的雨夜", "creative_lock": "圆桌锁定母亲生病"},
+        _brief(), config, model=object())
+
+    upstream = captured.get("upstream_sources") or {}
+    assert upstream.get("导演阐述") == "导演补的雨夜"
+    assert upstream.get("创意锁定") == "圆桌锁定母亲生病"
+
+
+
 def test_stage1_frame_qa_loop_regenerates(monkeypatch):
     """阶段 1 生图 QA：首次发现 error → 注入 frame_prompt_issues 重生成 → 二次通过停止。"""
     config = SimpleNamespace(common_sense_qa=True, max_qa_iterations=2)
@@ -75,7 +180,7 @@ def test_stage1_frame_qa_loop_regenerates(monkeypatch):
     agents = _agents()
     calls = {"issues": 0}
 
-    def fake_issues(bundle_dict, brief, agents):
+    def fake_issues(bundle_dict, brief, agents, **kwargs):
         calls["issues"] += 1
         if calls["issues"] == 1:
             return [ValidationIssue("error", "SHOOTING_PERSPECTIVE", "被拍人物手持相机")]
@@ -112,7 +217,7 @@ def test_stage1_qa_loop_never_uses_a_revision_baseline(monkeypatch):
         }),
     }
     monkeypatch.setattr(frame_sanity, "frame_common_sense_issues",
-                        lambda bundle, brief, agents: [
+                        lambda bundle, brief, agents, **kwargs: [
                             ValidationIssue("error", "SHOOTING_PERSPECTIVE", "被拍人物手持相机")])
     monkeypatch.setattr(pipeline, "stage_saver", SimpleNamespace(save=lambda *a, **k: None))
     captured = {}
@@ -151,7 +256,7 @@ def test_stage2_qa_includes_common_sense(monkeypatch):
     monkeypatch.setattr(pipeline, "theme_fidelity_issues", lambda *a, **k: [])
     calls = {"cs": 0}
 
-    def fake_cs(prompt, brief, agents):
+    def fake_cs(prompt, brief, agents, **kwargs):
         calls["cs"] += 1
         return [ValidationIssue("error", "SHOOTING_PERSPECTIVE", "被拍人物手持相机")]
 
@@ -192,7 +297,7 @@ def test_stage1_qa_loop_prints_a_step_banner_each_round(monkeypatch, capsys):
     state = {"fl2va_prompt_bundle": {"scene_anchor": "beach", "first": [], "last": []}}
     # 两轮都判出 error → 循环跑满 2 轮，横幅应出现两次且递增
     monkeypatch.setattr(frame_sanity, "frame_common_sense_issues",
-                        lambda bundle, b, agents: [
+                        lambda bundle, b, agents, **kwargs: [
                             ValidationIssue("error", "SHOOTING_PERSPECTIVE", "被拍人物手持相机")])
     regenerated = {"fl2va_prompt_bundle": {"scene_anchor": "beach", "first": [
         {"model_family": "zimage", "positive_prompt": "fixed"}]}}

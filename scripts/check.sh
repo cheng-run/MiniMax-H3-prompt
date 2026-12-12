@@ -152,6 +152,13 @@ FAST_TESTS=(
   # 三模式同口径核提示词全文，曾有 fl2v 豁免说法无插件源码依据、已删）；漏挂则
   # fast 绿着过、全量才炸（同上面几条的教训）。
   tests/test_director_cache_verify.py
+  # 编剧「骨架异议清单」解析与接线（#401，约 1.5s）：块摘除、缺块不报错、异议落
+  # script_objections、剧情层重跑回灌——都是纯文本/打桩 run_agent 的秒级守卫，
+  # 不进快档就退化成「全量才跑到」（#370）。
+  tests/test_script_objections.py
+  # 常识质检的合法来源口径（#401 AC3）：上游产物进判官请求、无依据新增仍判 error。
+  # 旧文件不在快档，但这两条是本票的核心守卫，约 0.3s，当场红比等全量便宜。
+  tests/test_frame_sanity.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

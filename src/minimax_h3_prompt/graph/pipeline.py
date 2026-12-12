@@ -65,6 +65,19 @@ def _theme_repair_injection(state: dict, brief: Brief) -> str:
                  "不得新增这些来源里不存在的主体、地点或道具。")
     return "\n".join(lines)
 
+
+def _qa_upstream_sources(state: dict) -> dict[str, str]:
+    """常识质检的「上游已登记产物」合法来源（#401 AC3）：导演阐述 + 创意锁定。
+
+    短题面下编剧按这两份自补事件与动机；判官看不到它们，补全就会被判成
+    ``UNSOURCED_DETAIL`` 删回流水账——补全开关与删除开关同时开着。两个键名与
+    ``graph.nodes`` 请求里的标签同源（导演阐述 / 创意锁定），别另起名字。
+    """
+    return {
+        "导演阐述": str(state.get("director_brief") or ""),
+        "创意锁定": str(state.get("creative_lock") or ""),
+    }
+
 # 线性执行顺序（独立子任务在组合节点内并发，整图保持线性、每个节点恰好一次）
 # 阶段 1：创意 → 设计 → 分镜 → 首尾帧生图提示词 + 声音；阶段 2：组装视频正文 + 终检
 _STAGE1_CHAIN = [
@@ -413,7 +426,8 @@ def _stage1_frame_qa_loop(state: dict, brief: Brief, agents, model, config: Conf
         bundle_dict = state.get("fl2va_prompt_bundle")
         if not isinstance(bundle_dict, dict):
             break
-        issues = frame_common_sense_issues(bundle_dict, brief, agents)
+        issues = frame_common_sense_issues(
+            bundle_dict, brief, agents, upstream_sources=_qa_upstream_sources(state))
         errors = [it for it in issues if it.severity == "error"]
         if not errors:
             break
@@ -519,7 +533,8 @@ def _run_stage2(state: dict, brief: Brief, config: Config, *, model=None, on_nod
         if config.common_sense_qa:
             from ..tools.frame_sanity import prompt_common_sense_issues
 
-            issues = issues + prompt_common_sense_issues(prompt, brief, agents)
+            issues = issues + prompt_common_sense_issues(
+                prompt, brief, agents, upstream_sources=_qa_upstream_sources(merged))
         errors = [i for i in issues if i.severity == "error"]
         if not errors:
             break

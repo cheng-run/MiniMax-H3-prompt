@@ -34,6 +34,10 @@ class PipelineState(TypedDict, total=False):
     director_brief: str  # 导演
     creative_lock: str  # 创意会（圆桌 1）锁定
     script: str  # 编剧
+    # 编剧「骨架异议清单」留痕（#401）：短题面自补时编剧记下哪些骨架问题、缺口补了什么
+    # 来源，供下一轮修订（剧情层重跑）消费。**必须在这里声明**：LangGraph 只搬运 schema
+    # 里声明过的键，漏声明就是「节点写了、下游读不到」的静默断链。
+    script_objections: str
     character_design: str  # 人物形象设计师
     background_design: str  # 背景设计师
     prop_design: str  # 道具设计师
