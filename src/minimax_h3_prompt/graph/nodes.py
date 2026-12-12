@@ -1151,6 +1151,9 @@ def _make_roundtable_node(rt: CompiledStateGraph, lock_field: str, topic: str,
             "topic": topic,
             "context": context_getter(state),
             "lock": "",
+            # 创意圆桌的判据缺项由主持人写入、下一轮发言者读取（#402）；
+            # 其他圆桌不产 focus，初值空串让状态键始终存在。
+            "focus": "",
         })
         return {lock_field: result.get("lock", "")}
     return node

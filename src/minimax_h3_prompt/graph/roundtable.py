@@ -2,6 +2,11 @@
 
 参与者以「讨论 persona」轻量 LLM 节点发言（避免背全部生产 prompt 的成本）。
 子图输出 `lock` 字段；外层用 make_roundtable_node 把它映射到主状态对应字段。
+
+创意圆桌（``quality_gate=True``，#402）额外按质量判据清单核对：三方 persona 各带
+一句判据句，主持人收束时逐项核锁定决策——缺项续轮并点名，最后一轮把
+「【判据核对】」附进锁定决策。清单真源在 ``quality_criteria``，本模块只做接线；
+镜头评审/身份圆桌不传该开关，行为逐字不变。
 """
 from __future__ import annotations
 
@@ -14,6 +19,15 @@ from langgraph.graph import END, START, StateGraph
 
 from ..agents import _content_to_text
 from ..errors import ConfigError
+from ..quality_criteria import (
+    AUDIT_HEADER,
+    CRITERIA,
+    PERSONA_CRITERIA,
+    ensure_audit,
+    missing_criteria,
+    render_audit,
+    render_checklist,
+)
 
 DISCUSSION_PERSONAS = {
     "producer": "你是制片人：关注任务类型、时长、风格约束、成本与可交付性。",
@@ -66,16 +80,36 @@ class RoundTableState(TypedDict):
     topic: str
     context: str
     lock: str
+    # 主持人上一轮点名的判据缺项（#402）：只有创意圆桌会写它，其他圆桌恒为空串。
+    focus: str
 
 
-def build_roundtable(model: BaseChatModel, participants: list[str], max_rounds: int):
-    """构造有界圆桌子图。participants 为角色 key 列表（按发言顺序）。"""
+def build_roundtable(model: BaseChatModel, participants: list[str], max_rounds: int,
+                     *, quality_gate: bool = False):
+    """构造有界圆桌子图。participants 为角色 key 列表（按发言顺序）。
+
+    ``quality_gate`` 只给创意圆桌开（#402）：三方 persona 带判据句、主持人按同一份
+    判据清单核对锁定决策。默认关闭，镜头评审与身份圆桌的提示词逐字不变。
+    """
 
     def make_speaker(role: str):
         persona = DISCUSSION_PERSONAS.get(role, f"你是{role}。")
+        criteria_sentence = PERSONA_CRITERIA.get(role)
+        if criteria_sentence:
+            persona = (
+                f"{persona}\n{criteria_sentence}"
+                "表态时必须点名引用判据清单里与你领域相关的条目（格式「判据·<名>」），"
+                "并说明通过还是缺项。"
+            )
 
         def speak(state: RoundTableState) -> dict:
             past = "\n".join(state.get("discussion") or [])
+            # 上一轮缺项只在创意圆桌的续轮里出现：透给发言者，下一轮才能补上
+            # 主持人点名的判据（#402）。其他圆桌 focus 为空，拼出的提示词与改动前
+            # 逐字相同（空分支沿用原来的两个换行）。
+            focus = state.get("focus") or ""
+            focus_line = (f"\n\n主持人点名的判据缺项：{focus}；本轮优先补齐。\n"
+                          if focus else "\n\n")
             msgs = [
                 SystemMessage(
                     content=(
@@ -85,7 +119,8 @@ def build_roundtable(model: BaseChatModel, participants: list[str], max_rounds: 
                 ),
                 HumanMessage(
                     content=(
-                        f"背景：{state['context']}\n\n已发言：\n{past or '（尚未有人发言）'}\n\n"
+                        f"背景：{state['context']}\n\n已发言：\n{past or '（尚未有人发言）'}"
+                        f"{focus_line}"
                         f"现在轮到你（{role}）发言："
                     )
                 ),
@@ -99,13 +134,20 @@ def build_roundtable(model: BaseChatModel, participants: list[str], max_rounds: 
         past = "\n".join(state.get("discussion") or [])
         current_round = state.get("round", 1)
         forced = current_round >= max_rounds
+        checklist = (
+            "\n\n判据清单（锁定决策必须逐项核对，并在末尾附一节「"
+            f"{AUDIT_HEADER}」）：\n{render_checklist()}\n"
+            "· 有判据没结论时：未到最后一轮只输出一行「继续」并点名缺哪几项；"
+            "最后一轮必须在核对段里点名缺项，不许省略。"
+            if quality_gate else ""
+        )
         sys = (
             "你是圆桌主持人。判断讨论是否已达共识：\n"
             "· 若已共识 → 直接输出最终「锁定决策」（一段结构化结论，含任务类型/方向/关键决定）。\n"
             "· 若未共识 → 只输出一行「继续」，并指出下一轮要聚焦的分歧点。"
             if not forced else
             "你是圆桌主持人。这是最后一轮，请忽略分歧，直接把讨论收束成最终「锁定决策」（一段结构化结论）。"
-        )
+        ) + checklist
         msgs = [
             SystemMessage(content=sys),
             HumanMessage(content=f"议题：{state['topic']}\n讨论记录：\n{past}\n\n你的判断："),
@@ -116,7 +158,12 @@ def build_roundtable(model: BaseChatModel, participants: list[str], max_rounds: 
             if forced:
                 # 最后一轮仍"继续"→ 强制再收束一次
                 msgs2 = [
-                    SystemMessage(content="请直接把上面的讨论收束成最终「锁定决策」，不要再说继续。"),
+                    SystemMessage(content=(
+                        "请直接把上面的讨论收束成最终「锁定决策」，不要再说继续。"
+                        + (f"\n锁定决策末尾必须附「{AUDIT_HEADER}」一节，逐项点名："
+                           "、".join(criterion.label for criterion in CRITERIA) + "。"
+                           if quality_gate else "")
+                    )),
                     HumanMessage(content=f"议题：{state['topic']}\n讨论记录：\n{past}"),
                 ]
                 reply = _invoke(f"{ROUNDTABLE_ROLE_PREFIX}_moderator", model, msgs2).strip()
@@ -126,6 +173,17 @@ def build_roundtable(model: BaseChatModel, participants: list[str], max_rounds: 
         if not reply:
             # 兜底：模型返回空 → 用最后一条讨论发言作决策，避免空 lock 流入下游
             reply = past.strip().splitlines()[-1] if past.strip() else "（讨论未产出结论）"
+
+        if quality_gate:
+            missing = missing_criteria(reply)
+            if missing and not forced:
+                # 缺项不静默放行（#402）：续轮，并把缺的判据名透给下一轮发言者。
+                return {"lock": "", "round": current_round + 1,
+                        "focus": "、".join(missing)}
+            # 最后一轮缺项→点名写进核对段；全项覆盖时也补一段核对结果，
+            # 让「锁定决策文本含判据核对结果」有确定形态（AC 的最高缝）。
+            reply = (f"{reply.rstrip()}\n\n{render_audit(reply)}" if missing
+                     else ensure_audit(reply))
         return {"lock": reply, "round": current_round + 1}
 
     g = StateGraph(RoundTableState)

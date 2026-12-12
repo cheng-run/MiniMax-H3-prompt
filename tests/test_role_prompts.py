@@ -130,7 +130,9 @@ def test_genre_form_line_chain_closes_across_three_roles():
 
 def test_structural_and_shot_layer_rules_land_in_their_roles():
     """结构层落导演 / 镜头层落分镜师 / 段层落规划师——错位或漏条都报红。"""
-    vid = _prompt_text("director")
+    # 导演的结构纪律自 #402 起住在 ``quality_criteria.py``，经 ``load_role_prompt``
+    # 的占位符替换才到模型眼前；读渲染后的文本才是「模型实际收到的那份」。
+    vid = load_role_prompt("director")
     board = _prompt_text("storyboard")
     planner = _prompt_text("segment_planner_director")
 

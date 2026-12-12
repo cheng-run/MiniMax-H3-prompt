@@ -91,10 +91,15 @@ def test_three_disciplines_reach_every_director_mode_from_the_source_module():
 
 
 def test_only_the_director_instruction_file_carries_placeholders():
-    """提示词目录里只有导演台指令带占位符：别的文件没人替换，多一个就是出站字面量。"""
+    """提示词目录里只有两处占位符，且都有加载口替换：多一个就是出站字面量。
+
+    ``segment_writer_director.md`` 由 ``director.prompts.load_instruction`` 替换；
+    ``director.md`` 的 ``{{QUALITY_CRITERIA}}`` 由 ``agents.load_role_prompt`` 替换
+    （#402，判据清单与创意圆桌同源）。两份都不许有人直接把它当正文发出去。
+    """
     offenders = sorted(
         str(path.relative_to(PROMPTS_DIR)).replace("\\", "/")
         for path in PROMPTS_DIR.rglob("*")
         if path.is_file() and "{{" in path.read_text(encoding="utf-8"))
-    assert offenders == ["segment_writer_director.md"], \
-        f"提示词目录里带占位符的文件应只有导演台指令，实际：{offenders}"
+    assert offenders == ["director.md", "segment_writer_director.md"], \
+        f"提示词目录里带占位符的文件应只有两个有替换口的，实际：{offenders}"

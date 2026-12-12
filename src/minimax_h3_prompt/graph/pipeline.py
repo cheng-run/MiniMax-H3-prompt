@@ -136,7 +136,11 @@ def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
     )
     nodes = make_nodes(agents, model, brief, config)
 
-    creative_rt = build_roundtable(model, ["producer", "director", "screenwriter"], config.roundtable_max_rounds)
+    # 只有创意圆桌开判据核对（#402）：镜头评审/身份圆桌评的是可生成性与映射，
+    # 套剧情判据清单会让主持人去核与议题无关的项。开关的消费在 roundtable.moderate。
+    creative_rt = build_roundtable(
+        model, ["producer", "director", "screenwriter"],
+        config.roundtable_max_rounds, quality_gate=True)
     shot_rt = build_roundtable(model, ["storyboard", "cinematographer", "feasibility_reviewer"], config.roundtable_max_rounds)
     identity_rt = build_roundtable(model, ["art_director", "reference_consistency"], config.roundtable_max_rounds)
 

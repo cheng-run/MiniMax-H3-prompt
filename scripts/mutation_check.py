@@ -3549,6 +3549,65 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_api_director_segments.py::test_pack_verifies_segment_cache_and_names_deletions",),
         "段卡留痕清空＝删了哪段为什么删无处可查（#396 AC：被删段点名留痕）",
     ),
+    # ------------------------------------------------------------------
+    # #402 质量判据清单：真源删词、导演提示词占位符、圆桌 persona/主持人接线、
+    # 缺项续轮与【判据核对】——每条只打坏一处，对应守卫必须单独变红。
+    # ------------------------------------------------------------------
+    Mutation(
+        "quality_criteria_structure_turn_removed",
+        "src/minimax_h3_prompt/quality_criteria.py",
+        '        "每一场都要有转向：写清这一场结束时谁的想法、处境或关系变了；说不出变化的场删掉或与相邻场合并",\n',
+        "        # 变异：删掉「每一场都要有转向」条目（#402）\n",
+        ("tests/test_creative_criteria_guard.py::"
+         "test_checklist_covers_the_seven_ticket_criteria",),
+        "结构判据缺「每场转向」＝导演定骨架与圆桌核对同时漏掉票面 AC 的第一条（#402）",
+    ),
+    Mutation(
+        "quality_criteria_director_placeholder_not_applied",
+        "src/minimax_h3_prompt/agents/__init__.py",
+        '        prompt = prompt.replace("{{QUALITY_CRITERIA}}", render_checklist())\n',
+        "        prompt = prompt  # 变异：占位符不替换（#402）\n",
+        ("tests/test_creative_criteria_guard.py::"
+         "test_director_prompt_carries_the_checklist_from_the_single_source",),
+        "占位符不替换＝导演角色提示词收到 {{QUALITY_CRITERIA}} 字面量，清单到不了模型眼前（#402）",
+    ),
+    Mutation(
+        "quality_criteria_persona_sentence_not_wired",
+        "src/minimax_h3_prompt/graph/roundtable.py",
+        "        if criteria_sentence:\n",
+        "        if False:  # 变异：persona 不带判据句（#402）\n",
+        ("tests/test_creative_criteria_guard.py::"
+         "test_roundtable_personas_carry_their_criteria_sentence",),
+        "三方 persona 不带判据句＝圆桌回到空泛表态，评审口径静默失效（#402）",
+    ),
+    Mutation(
+        "quality_criteria_moderator_prompt_without_checklist",
+        "src/minimax_h3_prompt/graph/roundtable.py",
+        '            if quality_gate else ""\n',
+        '            if False else ""  # 变异：主持人提示不带清单（#402）\n',
+        ("tests/test_creative_criteria_guard.py::"
+         "test_moderator_prompt_carries_the_checklist_and_audit_rule",),
+        "主持人出站提示不带清单＝收束没有可核的判据，核对变成口头承诺（#402）",
+    ),
+    Mutation(
+        "quality_criteria_gaps_not_continued",
+        "src/minimax_h3_prompt/graph/roundtable.py",
+        "            if missing and not forced:\n",
+        "            if False:  # 变异：缺项不续轮（#402）\n",
+        ("tests/test_creative_criteria_guard.py::"
+         "test_missing_criteria_trigger_a_focused_round_and_are_named",),
+        "缺项不续轮＝锁定决策带着未核的判据进入下游，圆桌核对变成装饰（#402）",
+    ),
+    Mutation(
+        "quality_criteria_audit_not_appended",
+        "src/minimax_h3_prompt/graph/roundtable.py",
+        '            reply = (f"{reply.rstrip()}\\n\\n{render_audit(reply)}" if missing\n'
+        "                     else ensure_audit(reply))\n",
+        "            reply = reply  # 变异：不附判据核对段（#402）\n",
+        ("tests/test_creative_criteria_guard.py::"
+         "test_lock_decision_text_carries_the_criteria_audit",),
+        "锁定决策不带【判据核对】＝最高缝拿不到核对结果，缺项被静默放行（#402）",
+    ),
 )
 
 

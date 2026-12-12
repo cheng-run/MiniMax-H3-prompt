@@ -189,8 +189,16 @@ def load_role_prompt(role: str, *, image_model: str | None = None) -> str:
     让通用条款把模型条款盖掉。词表本身只在**有意**变更时改（issue #148 把「正文中文」
     改成「正文语言按出图档」是一次显式决定，两条路线的系统提示词同时变，基哈希一并更新，
     见 ``tests/test_base_prompt_bytes.py``）。
+
+    ``{{QUALITY_CRITERIA}}`` 也在加载处替换（#402）：判据清单同时供导演阐述与创意
+    圆桌使用，抄进 ``director.md`` 就是第二份口径；与 #312 的写段纪律同一形态——
+    .md 只留占位符，文本住 ``quality_criteria.py``。
     """
     prompt = (PROMPTS_DIR / f"{role}.md").read_text(encoding="utf-8")
+    if "{{QUALITY_CRITERIA}}" in prompt:
+        from ..quality_criteria import render_checklist
+
+        prompt = prompt.replace("{{QUALITY_CRITERIA}}", render_checklist())
     wordlist = _role_wordlist(role)
     discipline = _image_discipline_block(role, image_model)
     # 原文块排在最后：角色 .md 里的指针写的是「见文末【官方逐字符原文】」
