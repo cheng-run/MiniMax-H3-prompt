@@ -57,11 +57,22 @@ def test_mixed_worktree_crlf_blobs_are_not_reported(tmp_path, monkeypatch):
     """
     import subprocess
 
+    from conftest import _GIT_ENV_VARS, git_env
+
     monkeypatch.chdir(tmp_path)
-    subprocess.run(["git", "init", "-q", "."], check=True)
-    subprocess.run(["git", "config", "core.autocrlf", "false"], check=True)
+    # 剥掉 git 定位变量（#373）：pre-commit 钩子会导出 GIT_DIR / GIT_INDEX_FILE，
+    # 裸继承时这里的 ``git init/add`` 会写进真实仓库索引——实测把 tmp 里的
+    # ``tracked.py`` 灌进票分支的提交（2026-12-12 #403）。``env=git_env()`` 后
+    # 仓库定位只靠 cwd，临时库才是真的临时库。
+    subprocess.run(["git", "init", "-q", "."], check=True, env=git_env())
+    subprocess.run(["git", "config", "core.autocrlf", "false"], check=True, env=git_env())
     _write(tmp_path / "tracked.py", "a = 1\nb = 2\n")
-    subprocess.run(["git", "add", "tracked.py"], check=True)
+    subprocess.run(["git", "add", "tracked.py"], check=True, env=git_env())
+    # ``offenders`` 内部自己起 git 子进程（``git show HEAD:…`` / ``:…``），继承的是
+    # 本进程环境；钩子导出的 GIT_DIR 会让它查到真实仓库、读不到上面 tmp 库的索引。
+    # 从本进程环境摘掉同一份定位变量，``offenders`` 的子进程才落在 tmp 库上。
+    for key in _GIT_ENV_VARS:
+        monkeypatch.delenv(key, raising=False)
     # 工作区翻成整篇 CRLF（检出假象）；索引 blob 仍是 LF —— 不报。
     _write(tmp_path / "tracked.py", "a = 1\r\nb = 2\r\n")
     assert offenders(["tracked.py"]) == []

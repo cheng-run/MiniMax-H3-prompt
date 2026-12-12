@@ -227,3 +227,66 @@ def test_screenwriter_actions_carry_their_motive():
         "编剧提示词缺「取不到动机就写无动作状态、不加一个小动作」的钳制"
     assert "为动机发明输入里没有的动作、道具或事件" in prompt, \
         "编剧提示词没禁止为动机发明输入里没有的动作、道具或事件"
+
+
+# ── 叙事弧正交开关（#403 / spec #400「叙事弧正交开关」） ──
+# 观察流题材（如「一个没什么事的下午」式纯生活记录）不该被硬拗成弧光故事。开关挂在
+# 体裁三档**之外**：导演阐述裁定并登记、编剧抄进剧本独立一行、分镜师原样抄、规划师
+# 取段只读 `形式：` 不读它。它不是第四档体裁——改它不许动三档枚举与段数带。
+# 判据只取一个前缀常量：三处写法必须一致；两档枚举在导演／编剧两端逐字出现。
+NARRATIVE_ARC_PREFIX = "叙事弧："
+NARRATIVE_ARC_STATES = ("开", "关")
+
+
+def test_narrative_arc_switch_sits_outside_the_genre_line():
+    """开关三跳（导演登记→编剧抄写→分镜师原样抄），且规划师取段不读它（#403 AC1/AC3）。
+
+    为什么钉提示词而不是跑管线：本仓对这两条结构纪律没有代码级校验器，豁免能否生效
+    唯一取决于模型眼前的系统提示——提示词没说「关档豁免」，模型就会继续对生活流硬拗弧光。
+    """
+    director = _prompt_text("director")
+    writer = _prompt_text("screenwriter")
+    board = _prompt_text("storyboard")
+    planner = _prompt_text("segment_planner_director")
+
+    # 第一跳：导演阐述按题材裁定并登记两档
+    assert NARRATIVE_ARC_PREFIX in director, "导演提示词没有登记叙事弧开关"
+    for state in NARRATIVE_ARC_STATES:
+        assert f"{NARRATIVE_ARC_PREFIX}{state}" in director, \
+            f"导演提示词没有列出叙事弧档「{state}」"
+
+    # 第二跳：编剧把它抄进剧本，且明确独立成行、与体裁声明正交
+    assert NARRATIVE_ARC_PREFIX in writer, "编剧提示词没有要求写叙事弧开关行"
+    for state in NARRATIVE_ARC_STATES:
+        assert f"{NARRATIVE_ARC_PREFIX}{state}" in writer, \
+            f"编剧提示词没有列出叙事弧档「{state}」"
+    assert "正交" in writer and "另起一行" in writer, \
+        "编剧提示词没有钉死「开关独立成行、与体裁声明正交」"
+
+    # 第三跳：分镜师原样抄写，既不并进 `形式：` 行也不丢
+    assert NARRATIVE_ARC_PREFIX in board, "分镜师提示词没有要求抄写叙事弧开关行"
+    assert "原样" in board, "分镜师提示词没写「原样抄写」叙事弧开关行"
+
+    # 规划师取段只读 `形式：`，明确不读开关（承诺「不改规划师取段逻辑」）
+    assert NARRATIVE_ARC_PREFIX in planner, "规划师提示词没有点名叙事弧开关行"
+    assert "不参与" in planner and "段数" in planner, \
+        "规划师提示词没写「叙事弧开关不参与段数判定」"
+
+
+def test_narrative_arc_off_exempts_turn_and_reversal_only():
+    """关档只豁免「每场转向」「价值反转次数」两条，开档照常（#403 AC2）。
+
+    两条原要求仍留在提示词里——豁免是受控例外，不是把结构纪律整条删掉：开档（默认）
+    时观察流以外的题材照样要满足，删掉就等于对叙事片也放水。
+    """
+    director = _prompt_text("director")
+
+    # 两条原要求仍在（开档照常）
+    assert "每一场" in director and "转向" in director, "导演提示词缺「每场转向」原要求"
+    assert "价值反转" in director, "导演提示词缺「价值反转次数」原要求"
+
+    # 关档豁免句：点名档位与豁免；开档写明照常
+    assert f"{NARRATIVE_ARC_PREFIX}关" in director, "导演提示词没有 `叙事弧：关` 档位"
+    assert "豁免" in director, "导演提示词没写 `叙事弧：关` 对两条的豁免"
+    assert f"{NARRATIVE_ARC_PREFIX}开" in director and "照常" in director, \
+        "导演提示词没写 `叙事弧：开` 时两条照常生效"
