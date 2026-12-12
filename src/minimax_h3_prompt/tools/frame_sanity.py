@@ -17,6 +17,11 @@ from ..clarification import as_block
 from .h3_validator import ValidationIssue
 
 # 审核通用规则：作为指令注入 qa agent，不硬编码关键词表。
+#
+# 「禁止无中生有」的合法来源清单只有一个家（本表末条）：阶段 2 修复环的同一句
+# 必须从这里取原文，禁止第二处再抄一份清单——#400 复审实测两处各写一份，
+# ``pipeline._theme_repair_injection`` 还停在旧清单，编剧按上游登记补的事件在
+# 真正改最终提示词的那一环被按旧口径删回。改来源清单只改这一处。
 _SANITY_RULES = (
     "拍摄者视角常识：vlog/自拍/纪实类题材中，被拍人物不得手持、穿戴或紧邻正在录制本画面的设备"
     "（云台、相机、手机支架、指向自己的麦克风等）；若画面中确实出现拍摄设备，必须有明确合理的"
@@ -29,6 +34,16 @@ _SANITY_RULES = (
     "全片锁定卡：#404 起造型锁定/排除清单/缺陷分配也在这里登记）；"
     "上游已登记过的补全不算无中生有，只打回无任何上游依据的私自新增。",
 )
+
+# 「禁止无中生有」那条规则的原文（``pipeline._theme_repair_injection`` 复用同一句，
+# 不在两处各抄一份合法来源清单——#400 复审分叉的根源）。取不到时返回空串：
+# 规则条被删/改名是配置错误，不该静默拼出一条自己编的清单顶上（会再分叉）。
+def unsourced_rule() -> str:
+    """「禁止无中生有」规则原文（合法来源清单的唯一真源）。"""
+    for rule in _SANITY_RULES:
+        if rule.startswith("禁止无中生有"):
+            return rule
+    return ""
 
 
 def _rules_block() -> str:

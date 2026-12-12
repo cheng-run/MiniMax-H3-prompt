@@ -284,12 +284,57 @@ def _ensure_sentence(text: str) -> str:
     return body if body.endswith((".", "。", "!", "?")) else body + "."
 
 
+# 配乐字段之后另起一段的界标：官方字段头之外，还要认本仓可能出现的蛇形字段
+# （如 ``continuity_and_negative:``）与自创尾段头（``NEGATIVE:``）。#400 复审实测：
+# 只认官方字段头时，非末位的 ``non_diegetic_music`` 连同其后正文被整段吞掉。
+_MUSIC_NEXT_FIELD_RE = re.compile(
+    r"^(?:[a-z][a-z0-9_]*_[a-z0-9_]*|[A-Z][A-Z0-9_]*)\s*:", re.MULTILINE)
+_MUSIC_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
+
+
+def _music_value_end(text: str, start: int) -> int:
+    """配乐字段自身值的结束位置（值可跨行，但不越过下一段正文）。
+
+    为什么不用 ``_section_span`` 的「到下一个官方字段头」：那是给插入锁句用的
+    段界口径，拿它替换值会把官方字段名单之外的后文（``continuity_and_negative:``
+    这类尾字段、字段后的自由正文）一并吞掉（#400 复审实测）。所以这里取三者
+    最近处：下一官方字段头、下一蛇形/大写字段头、值之后的空行分隔——空行是
+    「值已写完、下一段开始」的分界，值紧跟字段头跨行写时不触发（值还空着）。
+    """
+    ends = [len(text)]
+    for pattern in (_HEADER_RE, _MUSIC_NEXT_FIELD_RE):
+        nxt = pattern.search(text, start)
+        if nxt is not None:
+            ends.append(nxt.start())
+    pos = start
+    while True:
+        blank = _MUSIC_BLANK_LINE_RE.search(text, pos)
+        if blank is None:
+            break
+        if text[start:blank.start()].strip():
+            ends.append(blank.start())
+            break
+        pos = blank.end()
+    return min(ends)
+
+
 def _force_music_na(text: str) -> str:
-    span = _section_span(text, "non_diegetic_music")
-    if span is None:
+    """把 ``non_diegetic_music`` 字段自身的值整体置为 ``N/A``，后文原样保留。
+
+    只替换本字段的值（单行或跨多行都一样），字段后的官方字段、蛇形尾字段与
+    空行分隔的正文一律不动；已是 ``N/A`` 时输出不变（幂等）。早先实现拿
+    ``_section_span`` 的段界整段替换，``non_diegetic_music`` 非末位时把后面的
+    ``continuity_and_negative:`` 整段吞掉（#400 复审实测）——值替换与段内插入
+    是两种操作，不能共用一个段界。
+    """
+    match = re.search(r"^non_diegetic_music\s*:", text, re.MULTILINE)
+    if match is None:
         return text
-    start, end = span
-    return text[:start] + f" {N_A}" + text[end:]
+    start = match.end()
+    boundary = _music_value_end(text, start)
+    segment = text[start:boundary]
+    trailing = segment[len(segment.rstrip()):]
+    return text[:start] + f" {N_A}" + trailing + text[boundary:]
 
 
 def _insert_into_section(text: str, header: str, sentence: str,

@@ -41,8 +41,23 @@ from .roundtable import build_roundtable
 from .state import PipelineState
 
 
+def _upstream_source_lines(state: dict) -> list[str]:
+    """上游登记产物正文行（#401/#404）：导演阐述 / 创意锁定 / 全片锁定卡。
+
+    键名与形状与常识质检共用 ``_qa_upstream_sources`` 这一处——修复环与判官环
+    看到的合法来源必须同源，短题面下编剧按它们补的事件才不会在动手改最终
+    提示词的那一环被按旧口径删回（#400 复审）。空产物不渲染行（普通运行不多
+    一个字）；形状走 ``_upstream_line`` 同款「空值跳过」口径。
+    """
+    return [f"【{label}】\n{text}"
+            for label, text in _qa_upstream_sources(state).items()
+            if str(text or "").strip()]
+
+
 def _theme_repair_injection(state: dict, brief: Brief) -> str:
     """把主题约束与关键帧锚定渲染成 QA/修复消息里的回锚指令；无约束时返回空。"""
+    from ..tools.frame_sanity import unsourced_rule
+
     bundle = state.get("fl2va_prompt_bundle")
     extra = tuple(
         tuple(str(term) for term in group)
@@ -62,8 +77,21 @@ def _theme_repair_injection(state: dict, brief: Brief) -> str:
     clarify = as_block(brief.clarifications)
     if clarify:
         lines.append(clarify)
-    lines.append("【禁止无中生有】正文与画面中的每个细节必须可溯源到用户原始主题/起步澄清/分场剧本/镜头表/关键帧；"
-                 "不得新增这些来源里不存在的主体、地点或道具。")
+    # 上游登记产物正文与「禁止无中生有」原文同源（#400 复审）：合法来源清单只有一个
+    # 家（``frame_sanity``），这里复用同一句原文并把登记正文递进来——短题面下编剧
+    # 按导演阐述/创意锁定/全片锁定卡补的事件不许被修复环按旧清单删回。取不到规则
+    # 原文是真源被改坏（规则条删/改名），必须显式失败：静默退回第二份旧清单等于
+    # 在两处各养一份来源口径，正是本轮要堵的「同一语义只许一处口径」分叉形态。
+    rule = unsourced_rule()
+    if not rule:
+        raise RuntimeError(
+            "真源（tools.frame_sanity._SANITY_RULES）里找不到「禁止无中生有」"
+            "规则原文——合法来源清单的唯一真源被改坏，阶段 2 修复环拒绝按"
+            "第二份自编清单行事（#400 复审）")
+    lines.append(f"【禁止无中生有】{rule}")
+    upstream = _upstream_source_lines(state)
+    if upstream:
+        lines.append("【上游登记产物（合法来源）】\n" + "\n\n".join(upstream))
     return "\n".join(lines)
 
 

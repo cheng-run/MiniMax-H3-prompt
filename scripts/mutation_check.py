@@ -3608,6 +3608,20 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_lock_decision_text_carries_the_criteria_audit",),
         "锁定决策不带【判据核对】＝最高缝拿不到核对结果，缺项被静默放行（#402）",
     ),
+    Mutation(
+        "roundtable_empty_focus_breaks_byte_identity",
+        # 把 e4f588b 修好的空分支改回单换行：关档圆桌的人类消息立刻比改动前
+        # 少一个换行。目标用例独立写死了关档三位发言者的逐字文本，必红。
+        "src/minimax_h3_prompt/graph/roundtable.py",
+        '            focus_line = (f"\\n\\n主持人点名的判据缺项：{focus}；本轮优先补齐。\\n"\n'
+        '                          if focus else "\\n\\n")',
+        '            focus_line = (f"\\n\\n主持人点名的判据缺项：{focus}；本轮优先补齐。\\n"\n'
+        '                          if focus else "\\n")  # 变异：空分支少一换行（#400 复审）',
+        ("tests/test_creative_criteria_guard.py::"
+         "test_gate_off_speaker_prompts_are_byte_identical_to_before_the_gate",),
+        "空 focus 分支少一个换行＝关档圆桌（镜头评审/身份）出站提示逐字节漂移，"
+        "e4f588b「逐字不变」的保证回归时无声失效（#400 复审）",
+    ),
     # --- 全片锁定卡透传（#404）：每处变异都让一条「真实写段路径」的用例变红 ---
     Mutation(
         "film_lock_music_na_not_forced",
@@ -3651,6 +3665,53 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_film_lock.py"
          "::test_readonly_block_carries_the_locks_and_the_segment_defect",),
         "写段请求不带只读卡＝写段器不知道有锁，自行重写漂移（#404 AC2 的请求侧）",
+    ),
+    # --- #400 双轴复审修复：配乐 N/A 只换本字段（非官方尾字段不吞、跨行值不留残行） ---
+    Mutation(
+        "film_lock_music_na_swallows_following_field",
+        "src/minimax_h3_prompt/film_lock.py",
+        "    boundary = _music_value_end(text, start)\n",
+        "    boundary = len(text)  # 变异：按整段吞到文末（#400 复审）\n",
+        ("tests/test_film_lock.py"
+         "::test_music_na_keeps_fields_after_a_non_last_music_field",),
+        "配乐字段非末位时把 ``continuity_and_negative:`` 整段吞掉＝无配乐锁把尾字段"
+        "连同正文一起删掉（#400 复审实测，旧 ``_section_span`` 整段替换的同族形态）",
+    ),
+    Mutation(
+        "film_lock_music_na_leaves_multiline_residue",
+        "src/minimax_h3_prompt/film_lock.py",
+        "    boundary = _music_value_end(text, start)\n",
+        # 变异：只替换字段头同行那一行——值跨行时残行留进配乐字段，但官方字段头
+        # 仍是最近界标，所以非末位那条仍绿；只有跨行用例会红。
+        "    boundary = (text.index(\"\\n\", start) + 1\n"
+        "                if \"\\n\" in text[start:] else len(text))  # 变异：只换首行（#400 复审）\n",
+        ("tests/test_film_lock.py"
+         "::test_music_na_replaces_only_the_multiline_value_of_its_own_field",),
+        "跨行配乐值只换首行＝残留行还留在 ``non_diegetic_music`` 字段里，N/A 形同虚设"
+        "同时看起来像替换成功（#400 复审）",
+    ),
+    # --- #400 双轴复审修复：阶段 2 修复环的合法来源与 frame_sanity 同源 ---
+    Mutation(
+        "stage2_repair_rule_reverts_to_the_old_list",
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        "    if not rule:\n"
+        "        raise RuntimeError(",
+        "    if False:  # 变异：缺规则不报错，退回旧来源清单（#400 复审）\n"
+        "        raise RuntimeError(",
+        ("tests/test_frame_sanity.py"
+         "::test_stage2_repair_fails_loudly_when_the_rule_source_is_broken",),
+        "真源缺条时不报错＝修复环悄悄退回第二份旧清单，两处来源口径就此分叉"
+        "且没人报错（#400 复审追加裁定）",
+    ),
+    Mutation(
+        "stage2_repair_drops_upstream_bodies",
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        "    upstream = _upstream_source_lines(state)\n",
+        "    upstream = []  # 变异：不递上游登记正文（#400 复审）\n",
+        ("tests/test_frame_sanity.py"
+         "::test_stage2_repair_loop_carries_upstream_sources_and_new_rule",),
+        "不递上游登记正文＝修复环只认来源名单却看不到登记内容，补全照样被删回"
+        "（#400 复审）",
     ),
 )
 

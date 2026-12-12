@@ -165,3 +165,65 @@ def test_missing_criteria_trigger_a_focused_round_and_are_named():
     lock = result["lock"]
     assert qc.AUDIT_HEADER in lock
     assert "缺项" not in lock, "七项都核对过时不该再报缺项"
+
+
+# ---------------------------------------------------------------------------
+# 关档 / 空 focus 时发言者提示逐字不变（#400 复审，e4f588b 的回归钉）
+#
+# e4f588b 已实现「空 focus 分支沿用原来的两个换行」，但当时没有用例钉住，
+# 回归会静默把镜头评审/身份圆桌（``quality_gate`` 默认关）的出站提示改样。
+# 预期文本**独立写死**在这里（不从 ``DISCUSSION_PERSONAS`` 派生）：从真源派生
+# 会让 persona 改字时断言跟着变、守卫永不红——和本文件头部对七项判据的纪律同款。
+# ---------------------------------------------------------------------------
+
+# 镜头评审圆桌（``pipeline`` 里关档那一张）：关档时三位发言者的出站文本，
+# 与 #402 改动前（183cfd8 的父提交）逐字一致的形态。
+_GATE_OFF_SPEAKERS = (
+    (
+        "storyboard",
+        "你是分镜师：关注镜头拆分、景别、构图、节奏。",
+        "背景：背景Y\n\n已发言：\n（尚未有人发言）\n\n现在轮到你（storyboard）发言：",
+    ),
+    (
+        "cinematographer",
+        "你是摄影指导：关注构图、机位运动、光线、景深。",
+        "背景：背景Y\n\n已发言：\nstoryboard：同意当前方案。\n\n"
+        "现在轮到你（cinematographer）发言：",
+    ),
+    (
+        "feasibility_reviewer",
+        "你是可生成性审查员：关注每个镜头能否被 H3 生成、风险与修改建议。",
+        "背景：背景Y\n\n已发言：\nstoryboard：同意当前方案。\n"
+        "cinematographer：同意当前方案。\n\n现在轮到你（feasibility_reviewer）发言：",
+    ),
+)
+
+
+def test_gate_off_speaker_prompts_are_byte_identical_to_before_the_gate():
+    """关档（``quality_gate`` 不开）且 ``focus`` 为空时，发言者提示逐字不变。
+
+    这是 e4f588b「空 focus 时保持发言者提示逐字不变」的回归钉：e4f588b 之前
+    空分支只拼一个换行，关档圆桌的人类消息会比改动前少一个换行。走真实圆桌
+    子图（关档配置与产线 ``pipeline`` 里镜头评审圆桌同款），断言落在假模型
+    收到的出站文本上——不是某个内部拼接函数的返回值。
+    """
+    model = _ScriptedModel(moderator_replies=["锁定决策：镜头评审结论。"])
+    graph = roundtable.build_roundtable(
+        model, [role for role, _persona, _human in _GATE_OFF_SPEAKERS], 1)
+    graph.invoke({
+        "discussion": [], "round": 1, "topic": "议题X",
+        "context": "背景Y", "lock": "", "focus": "",
+    })
+
+    systems = model.speaker_systems()
+    humans = model.speaker_humans()
+    assert len(systems) == len(_GATE_OFF_SPEAKERS)
+    for (role, persona, human), system, human_text in zip(
+            _GATE_OFF_SPEAKERS, systems, humans):
+        assert system == (
+            f"{persona}\n你正参与圆桌讨论「议题X」。"
+            "请简短直接表态，给可执行的结论、质疑或修改建议，不要复述背景，100 字以内。"
+        ), f"{role} 关档时 system 提示漂移了"
+        assert human_text == human, f"{role} 关档时 human 提示漂移了"
+        assert "判据" not in system and "主持人点名" not in human_text, \
+            f"{role} 关档时混进了开档才有的判据文案"

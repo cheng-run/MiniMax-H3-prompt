@@ -144,6 +144,42 @@ def test_unregistered_music_is_never_forced_to_na():
     assert _music_field(BASE_SEGMENT) == "Gentle piano underscores the scene."
 
 
+def test_music_na_keeps_fields_after_a_non_last_music_field():
+    """``non_diegetic_music`` 非末位时只换本字段值，后文逐字保留（#400 复审）。
+
+    复审实测原形：音乐字段后面跟 ``continuity_and_negative:`` 时，旧实现按
+    「到下一个官方字段头」的整段替换把它整段吞掉。守的正是这条：只替换本字段，
+    尾字段与其正文一个字都不许丢。已是 ``N/A`` 时再跑一遍必须幂等。
+    """
+    card = FilmLockCard(music_intent=NO_MUSIC)
+    text = ("overall_soundscape: rain on tin roof.\n"
+            "non_diegetic_music: a soft piano tune.\n"
+            "continuity_and_negative: no subtitles.\n")
+    out = apply_film_lock(text, card, route="base")
+    assert _music_field(out) == N_A
+    assert "continuity_and_negative: no subtitles." in out
+    already = apply_film_lock(out, card, route="base")
+    assert _music_field(already) == N_A
+    assert "continuity_and_negative: no subtitles." in already
+
+
+def test_music_na_replaces_only_the_multiline_value_of_its_own_field():
+    """跨行值只替换本字段：值跨两行、后接官方字段时，后字段逐字保留（#400 复审）。
+
+    官方 ``non_diegetic_music`` 可写成字段名下一行起笔的多行值。只替换首行会
+    留下残值行混进配乐字段；按整段替换又会吞掉后面的官方字段——两头都要钉住。
+    """
+    card = FilmLockCard(music_intent=NO_MUSIC)
+    text = ("non_diegetic_music:\nGentle piano line one\n"
+            "and a soft second line.\n\n"
+            "overall_soundscape: rain on tin roof.\n")
+    out = apply_film_lock(text, card, route="base")
+    assert _music_field(out) == N_A
+    assert "Gentle piano line one" not in out
+    assert "soft second line" not in out
+    assert "overall_soundscape: rain on tin roof." in out
+
+
 # ---------------------------------------------------------------------------
 # 造型锁定：逐字节出现在官方字段；写段器改写不生效
 # ---------------------------------------------------------------------------

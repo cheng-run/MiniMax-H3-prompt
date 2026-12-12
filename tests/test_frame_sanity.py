@@ -274,6 +274,54 @@ def test_stage2_qa_includes_common_sense(monkeypatch):
     assert merged["final_prompt"] == "fixed prompt"
 
 
+def test_stage2_repair_loop_carries_upstream_sources_and_new_rule():
+    """阶段 2 修复环与判官环共用同一份合法来源（#400 复审）。
+
+    修复环是在 ``run_stage2`` 里真正改最终提示词的 qa+prompt_engineer 轮。它的
+    「禁止无中生有」曾停在旧清单（只有主题/澄清/剧本/镜头表/关键帧），短题面下
+    编剧按导演阐述/创意锁定/全片锁定卡补全的事件会被这个环当成无源删回。
+    本条钉三件事：规则原文与 ``frame_sanity`` 同源、登记正文递进修复消息、
+    空登记时消息不多一个字。
+    """
+    brief = _brief()
+    state = {
+        "fl2va_prompt_bundle": {},
+        "director_brief": "导演阐述登记的补全事件XYZ",
+        "creative_lock": "创意锁定登记的动机ABC",
+        "film_lock": {"appearance": ["The skirt stays knee-length."], "exclusions": ["No subtitles"]},
+    }
+    injection = pipeline._theme_repair_injection(state, brief)
+
+    assert frame_sanity.unsourced_rule(), "真源里找不到「禁止无中生有」规则原文"
+    assert frame_sanity.unsourced_rule() in injection, \
+        "修复环的规则原文与 frame_sanity 分叉——同一语义两处口径（#400 复审）"
+    assert "上游登记产物" in injection.split("【禁止无中生有】")[1], \
+        "修复环的来源清单没认上游登记产物"
+    assert "导演阐述登记的补全事件XYZ" in injection
+    assert "创意锁定登记的动机ABC" in injection
+    assert "The skirt stays knee-length." in injection
+    assert "No subtitles" in injection
+
+    empty = pipeline._theme_repair_injection({"fl2va_prompt_bundle": {}}, brief)
+    assert "【上游登记产物（合法来源）】" not in empty, \
+        "空登记还多出一截空块＝普通运行的修复消息凭空变样"
+
+
+def test_stage2_repair_fails_loudly_when_the_rule_source_is_broken(monkeypatch):
+    """真源缺「禁止无中生有」条时显式失败，不静默退回第二份旧清单（#400 复审）。
+
+    合法来源清单只许一处口径：真源被删/改名时，修复环若悄悄拼一份自己写的
+    清单顶上，两处口径就此分叉且没人报错。本条钉死失败方式——抛错且点名真源，
+    绝不产出一条自编来源清单的消息。
+    """
+    import pytest
+
+    monkeypatch.setattr(frame_sanity, "unsourced_rule", lambda: "")
+    # ``pipeline`` 在函数内现导入 ``unsourced_rule``，打桩点是真源模块本身。
+    with pytest.raises(RuntimeError, match="唯一真源被改坏"):
+        pipeline._theme_repair_injection({"fl2va_prompt_bundle": {}}, _brief())
+
+
 # ---------------------------------------------------------------------------
 # 步骤横幅（issue #67 / ADR 0019 决定 3；复审 S2）
 # ---------------------------------------------------------------------------
