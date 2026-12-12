@@ -78,23 +78,25 @@ _NO_MUSIC_RE = re.compile(
 
 # 否定项词表：中文/英文触发词 → 官方字段里可用的英文否定句。只收**确定形态**，
 # 且只在用户原始剧情与起步澄清里找（不去推断剧本，避免把剧情里的「字幕」当成要求）。
+# 否定语境容忍「不要有/不要出现」这类量词隔断——2026-12-12 验收脚本实测探针：
+# 「绝非广告感」「不要有字幕」「画面里不要出现字幕」三种最常见说法全部漏登记。
 _EXCLUSION_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"禁字幕|不要字幕|无字幕|不加字幕|no\s+subtitles?|without\s+subtitles?",
+    (r"禁字幕|不要(?:有|出现)?字幕|无字幕|不加字幕|no\s+subtitles?|without\s+subtitles?",
      "No subtitles"),
-    (r"禁水印|不要水印|无水印|不加水印|no\s+watermarks?|without\s+watermarks?",
+    (r"禁水印|不要(?:有|出现)?水印|无水印|不加水印|no\s+watermarks?|without\s+watermarks?",
      "No watermark"),
     # 「广告」只在**否定语境**里算排除项：裸「广告感」也会命中「要有广告感」这种
     # 正面要求，把用户的诉求反过来锁死（Q4「只认显式」的同一条精神）。
-    (r"(?:绝不是?|不像|不要|别|禁止|避免|不想|拒绝|no|not)\s*[^，。,\n]{0,8}"
+    (r"(?:绝(?:不是?|非|不要)|不像|不要|别|禁止|避免|不想|拒绝|no|not)\s*[^，。,\n]{0,8}"
      r"(?:广告|ad(?:vertisement)?)",
      "Not a glossy advertisement"),
-    (r"禁旁白|不要旁白|无旁白|no\s+narration|without\s+narration|no\s+voice-?over",
+    (r"禁旁白|不要(?:有)?旁白|无旁白|no\s+narration|without\s+narration|no\s+voice-?over",
      "No narration"),
-    (r"禁美颜|不要美颜|美颜滤镜|no\s+beauty\s+filters?",
+    (r"禁美颜|不要(?:有)?美颜|美颜滤镜|no\s+beauty\s+filters?",
      "No beauty filter"),
-    (r"禁花字|不要花字|不出现画面文字|no\s+on-screen\s+text",
+    (r"禁花字|不要(?:有)?花字|不出现画面文字|不要出现画面文字|no\s+on-screen\s+text",
      "No on-screen text"),
-    (r"禁对白|不要对白|无对白|no\s+dialogue|without\s+dialogue",
+    (r"禁对白|不要(?:有)?对白|无对白|no\s+dialogue|without\s+dialogue",
      "No dialogue"),
 )
 

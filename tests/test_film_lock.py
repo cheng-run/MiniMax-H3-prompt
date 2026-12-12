@@ -17,6 +17,7 @@ from minimax_h3_prompt.film_lock import (
     FilmLockCard,
     apply_film_lock,
     build_film_lock_card,
+    register_exclusions,
     register_music_intent,
     render_readonly_block,
     split_lock_block,
@@ -115,6 +116,20 @@ def test_build_card_reads_user_exclusions_and_art_director_block():
     assert card.appearance == ("The skirt stays knee-length.",
                                "The flower stays in the bag mouth.")
     assert card.defects == ("handheld shake", "autofocus hunting")
+
+
+def test_exclusion_wordlist_covers_common_chinese_negations():
+    """排除词表覆盖最常见中文否定形态（2026-12-12 验收探针抓出的漏登记）。
+
+    「绝非广告感」（词表里只有「绝不是」）、「不要有字幕」「画面里不要出现字幕」
+    （否定词与对象之间隔量词）是用户最自然的说法——登记漏掉等于排除项根本没上卡。
+    反向仍要守：正面「要有广告感」不得误登记成排除项（Q4「只认显式」同精神）。
+    """
+    assert "Not a glossy advertisement" in register_exclusions("绝非广告感")
+    assert "No subtitles" in register_exclusions("画面里不要出现字幕")
+    assert "No watermark" in register_exclusions("不要有水印")
+    assert "No on-screen text" in register_exclusions("不要出现画面文字")
+    assert register_exclusions("要有广告感的质感") == ()
 
 
 def test_lock_block_is_stripped_from_the_design_body():

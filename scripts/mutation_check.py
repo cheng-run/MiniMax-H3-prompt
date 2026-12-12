@@ -3713,6 +3713,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         "不递上游登记正文＝修复环只认来源名单却看不到登记内容，补全照样被删回"
         "（#400 复审）",
     ),
+    # --- #400 验收探针：排除词表覆盖「绝非/不要有/不要出现」等常见否定形态 ---
+    Mutation(
+        "film_lock_exclusion_wordlist_narrows",
+        "src/minimax_h3_prompt/film_lock.py",
+        "    (r\"禁字幕|不要(?:有|出现)?字幕|无字幕|不加字幕|no\\s+subtitles?|without\\s+subtitles?\",",
+        "    (r\"禁字幕|无字幕|不加字幕|no\\s+subtitles?|without\\s+subtitles?\",  # 变异：去掉「不要（有/出现）字幕」形态\n",
+        ("tests/test_film_lock.py"
+         "::test_exclusion_wordlist_covers_common_chinese_negations",),
+        "「不要有字幕/画面里不要出现字幕」漏登记＝排除项根本没上卡，模型照常加字幕"
+        "（2026-12-12 验收探针实测漏登记）",
+    ),
 )
 
 
