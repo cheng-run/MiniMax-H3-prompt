@@ -5147,10 +5147,8 @@ def _resume_ref_handoff(session: SessionState) -> int:
     """
     from ..generation import ref_asset_registry
     from ..model_factory import build_chat_model
-    from ..ref_segments import (
-        load_ref_segments_for_resume,
-        read_ref_handoff_progress,
-    )
+    from ..ref_segments import read_ref_handoff_progress
+    from .wizard_director import load_ref_resume_job
 
     directory = session.directory
     brief = session.brief
@@ -5162,9 +5160,9 @@ def _resume_ref_handoff(session: SessionState) -> int:
             llm = None
             print(f"[提示] 模型构造失败（{exc}）：续跑时还没写过的段改走机械拼装。")
         registry = ref_asset_registry(session.stage_state, brief)
-        job = load_ref_segments_for_resume(
-            directory, total_s=brief.duration, llm=llm,
-            ref_meta=[(r.picture, r.name, r.description) for r in registry])
+        job = load_ref_resume_job(
+            directory, brief=brief, llm=llm, registry=registry,
+            state=session.stage_state)
         passed = read_ref_handoff_progress(directory, total_segments=len(job.plans))
         # 已通过的段必须有段文件：账说「这段过了」，词却不见了＝落盘物互相矛盾。
         # 未轮到的段缺文件是**正常形态**（按需写段：没轮到就不写），不在此列。

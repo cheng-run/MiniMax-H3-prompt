@@ -16,7 +16,7 @@ if TYPE_CHECKING:  # 只为注解：运行时走函数内的延迟导入，别�
 
 
 def write_context_blocks(state: dict, shot_table: str) -> dict[str, Any]:
-    """导演台写段请求的两个上下文块（#299／#300）：画面决策按段渲染、修订单份。
+    """导演台写段请求的上下文块（#299／#300／#404）：画面决策按段渲染、修订单份、锁定卡。
 
     为什么住这里：``ui/wizard.py`` 的体量受 ``tests/test_wizard_size.py`` 的闸管着，
     纯渲染／纯组装按仓库纪律搬进 ``wizard_*.py``。首写（``_run_director_flow``）与
@@ -25,14 +25,34 @@ def write_context_blocks(state: dict, shot_table: str) -> dict[str, Any]:
 
     逐字节等价：两个值只由本会话的 ``stage_state`` 决定，与原先在两个调用点各写一次
     的表达式相同；搬迁前后用记录型桩模型对照过出站请求，diff 为空。
+
+    ``film_lock``（#404）：全片锁定卡也从这里取——首写与改词、向导与工作台都经这一处，
+    不各自从 state 再读一遍（空卡时组装器不注入，请求逐字节不变）。
     """
     from ..director.prompts import visual_decision_source
+    from ..film_lock import FilmLockCard
     from ..segment_prompts import render_revision_context
 
     return {
         "revision_context": render_revision_context(state),
         "visual_decision": visual_decision_source(state, shot_table),
+        "film_lock": FilmLockCard.from_state(state),
     }
+
+
+def load_ref_resume_job(directory, *, brief, llm, registry, state):
+    """续跑重建多参写段作业，并把全片锁定卡（#404）一起带回来。
+
+    为什么搬进本模块：``ui/wizard.py`` 的体量受 ``tests/test_wizard_size.py`` 的闸管着；
+    把「素材登记 → ref_meta + 锁定卡」的取值集中在这一处，向导调用点只留一行。锁定卡
+    必须随续跑带回——否则还没轮到的段现场写时会退回逐段重写漂移，且不报错。
+    """
+    from ..ref_segments import load_ref_segments_for_resume
+
+    return load_ref_segments_for_resume(
+        directory, total_s=brief.duration, llm=llm,
+        ref_meta=[(r.picture, r.name, r.description) for r in registry],
+        film_lock=dict(state or {}).get("film_lock"))
 
 
 def persist_director_plan(session_dir: str | Path, plan: DirectorPlan,

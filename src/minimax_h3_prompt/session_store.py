@@ -131,6 +131,9 @@ _STATE_KEYS = (
     # 丢掉它，下一段的写段请求就退回「图片是唯一事实源」——桥接链在中断处断掉且不报错。
     "bridge_frame_descriptions",
     "sound_design", "music", "final_prompt", "_progress",
+    # 全片锁定卡（#404）：四字段的整片级产物。不在白名单 → 中断续跑后写段组装器读到
+    # 空卡、段词退回逐段重写漂移（裙长/花位/朝向三处实测形态复现），且不报错。
+    "film_lock",
     "user_revisions", "frame_round", "asset_proofreads", "asset_loop",
     "resume_answers", "asset_proofread_progress",
     # 尺寸差一档的确认记录（#176）：向导侧键、不进图。键名住在

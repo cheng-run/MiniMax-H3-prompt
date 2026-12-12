@@ -36,6 +36,7 @@ if TYPE_CHECKING:  # 只用于段级注入卡写入口的签名，运行时按�
 from .. import step_machine
 from ..brief_parser import is_director_mode, is_ref_mode, route_uses_asset_ledger
 from ..errors import error_code
+from ..film_lock import FilmLockCard
 from ..kinds import KIND_AUDIO, KIND_PICTURE, KIND_VIDEO
 from ..segment_validation import segment_submission_problems
 from ..session_store import (
@@ -3957,7 +3958,9 @@ class JobRunner:
                 # ``len(plan.segments)``，子 plan 会把「Segment 1/2」写成「1/1」、
                 # 把「用户提供的首帧图」写成「全片只有这一段」。
                 written = self._write_director_opening_segment(
-                    plan, missing[0], context, directory)
+                    plan, missing[0], context, directory,
+                    # #404：单段入口也带同一张锁定卡，别让首轮第 1 段落成「无卡」。
+                    film_lock=FilmLockCard.from_state(state))
                 # 从这里直接收尾：余下的整表路径不该把第 1 段再写一次（已落盘）。
                 if cancel_event.is_set():
                     raise JobCancelled(DIRECTOR_WRITE_NODE)
@@ -3983,6 +3986,9 @@ class JobRunner:
                 visual_decision=context.visual_decision,
                 # 续跑只补缺的段：已在盘上的段词是用户已经看过的产物，不重写、不重付。
                 only_missing=True,
+                # 全片锁定卡（#404）：首写与续写、单段与整表都从同一份 state 取卡，
+                # 造型锁定/排除项/无配乐/缺陷按段轮转逐字注入每段官方字段。
+                film_lock=FilmLockCard.from_state(state),
             )
         if cancel_event.is_set():
             raise JobCancelled(DIRECTOR_WRITE_NODE)
@@ -4107,7 +4113,7 @@ class JobRunner:
 
     def _write_director_opening_segment(
         self, plan: Any, segment: Any, context: _DirectorWriteContext,
-        directory: Path,
+        directory: Path, *, film_lock: FilmLockCard | None = None,
     ) -> list[Any]:
         """只写第 1 段（i2v 多段首轮，#386）：走与批量写段同一套校验与硬失败。
 
@@ -4142,13 +4148,13 @@ class JobRunner:
             start_frame=context.start_frame,
             start_frame_description=context.start_frame_description,
             revision_context=context.revision_context,
-            visual_decision=visual)
+            visual_decision=visual, film_lock=film_lock)
         result = _write_validated(
             plan, segment, llm=build_chat_model(), base_request=request,
             sections=sections, role=DIRECTOR_SEGMENT_WRITER_ROLE,
             label=f"第 {segment.index} 段导演台写段",
             registry=context.registry, budget=context.budget,
-            previous_text="")
+            previous_text="", film_lock=film_lock)
         if result is None:
             raise RuntimeError(
                 f"第 {segment.index} 段导演台写段调用失败："
@@ -5459,7 +5465,9 @@ class JobRunner:
             session_id, job_id, node, "started", stage=step_machine.STEP_SEGMENTING)
         self._write_active_job(session_id, job_id, node)
         job = load_ref_segments_for_resume(
-            directory, total_s=session.brief.duration, llm=llm, ref_meta=ref_meta)
+            directory, total_s=session.brief.duration, llm=llm, ref_meta=ref_meta,
+            # 全片锁定卡（#404）：续跑/逐段写段时从会话状态带回来，别让后写的段丢掉它。
+            film_lock=dict(session.stage_state).get("film_lock"))
         if number > len(job.plans):
             raise RuntimeError(f"段表里找不到第 {number} 段")
         text, _issues = job.write_segment(number)

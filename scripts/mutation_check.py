@@ -3608,6 +3608,50 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_lock_decision_text_carries_the_criteria_audit",),
         "锁定决策不带【判据核对】＝最高缝拿不到核对结果，缺项被静默放行（#402）",
     ),
+    # --- 全片锁定卡透传（#404）：每处变异都让一条「真实写段路径」的用例变红 ---
+    Mutation(
+        "film_lock_music_na_not_forced",
+        "src/minimax_h3_prompt/film_lock.py",
+        "    if card.music_intent == NO_MUSIC:\n"
+        "        out = _force_music_na(out)",
+        "    if card.music_intent == NO_MUSIC:\n"
+        "        out = out  # 变异：无配乐不强制置 N/A（#404）",
+        ("tests/test_film_lock.py"
+         "::test_base_write_six_segments_force_na_and_inject_lock",),
+        "登记了无配乐却不覆盖 non_diegetic_music＝写段器写的配乐把整片锁死的静音吞掉"
+        "（#404 AC1）",
+    ),
+    Mutation(
+        "film_lock_appearance_not_injected",
+        "src/minimax_h3_prompt/film_lock.py",
+        "    parts = list(card.appearance) + _visual_exclusions(card)",
+        "    parts = _visual_exclusions(card)  # 变异：造型锁定不注入（#404）",
+        ("tests/test_film_lock.py"
+         "::test_appearance_lock_is_byte_present_and_precedes_writer_drift",),
+        "锁句不进官方字段＝裙长/花位/朝向逐段重写漂走且无断言（#404 AC2/AC3）",
+    ),
+    Mutation(
+        "film_lock_defect_not_rotated",
+        "src/minimax_h3_prompt/film_lock.py",
+        "        return self.defects[int(segment_index) % len(self.defects)]",
+        "        return self.defects[0]  # 变异：缺陷不按段轮转（#404）",
+        ("tests/test_film_lock.py"
+         "::test_defects_rotate_per_segment_and_never_stack_all",),
+        "每段都写同一个缺陷＝全片同一特效重复叠加，不是设备真实手感（#404 AC5）",
+    ),
+    Mutation(
+        "film_lock_readonly_block_dropped",
+        "src/minimax_h3_prompt/film_lock.py",
+        "    if card.empty:\n"
+        "        return \"\"\n"
+        "    lines = [\"\\n【全片锁定卡（只读",
+        "    if True:  # 变异：只读块永远为空（#404）\n"
+        "        return \"\"\n"
+        "    lines = [\"\\n【全片锁定卡（只读",
+        ("tests/test_film_lock.py"
+         "::test_readonly_block_carries_the_locks_and_the_segment_defect",),
+        "写段请求不带只读卡＝写段器不知道有锁，自行重写漂移（#404 AC2 的请求侧）",
+    ),
 )
 
 

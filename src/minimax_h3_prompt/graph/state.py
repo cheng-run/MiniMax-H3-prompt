@@ -74,6 +74,11 @@ class PipelineState(TypedDict, total=False):
     # 声音（并行）
     sound_design: str  # 对白表 + 环境声
     music: str  # 配乐
+    # 全片锁定卡（#404，父 spec #400）：音乐意图/排除清单/造型锁定/介质缺陷分配四字段
+    # 合并的一张整片级产物，由美术统筹节点登记、写段组装器逐字注入官方字段。**必须在这里
+    # 声明**：LangGraph 只搬运 schema 里声明过的键，漏声明就是「美术统筹写了、写段读不到」
+    # 的静默断链；同时要进 ``session_store`` 白名单，否则续跑后锁定卡静默消失、段词退回漂移。
+    film_lock: dict
 
     # 组装 / 质检
     final_prompt: str

@@ -1040,6 +1040,8 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
 
 def _make_art_director_node(agents: dict) -> Callable:
     def node(state: PipelineState) -> dict:
+        from ..film_lock import build_film_lock_card, split_lock_block
+
         brief: Brief = state["brief"]
         refs = format_ref_meta(brief.refs) if brief.refs else "（无）"
         msg = "请统筹并裁决最终美术设计：\n" + _ctx(
@@ -1053,7 +1055,13 @@ def _make_art_director_node(agents: dict) -> Callable:
             道具设计=state.get("prop_design", ""),
             参考资产=refs if brief_uses_refs(brief) else "",
         )
-        return {"art_design": run_agent(agents["art_director"], msg)}
+        reply = run_agent(agents["art_director"], msg)
+        # 全片锁定卡（#404）：四字段合并一处登记。造型锁定与缺陷词表取美术统筹回复末尾
+        # 的 ```film-lock 机器可读块（英文，逐字注入）；音乐意图与排除清单取用户输入。
+        # 块从 art_design 里摘掉——JSON 漏进设计正文会被下游当设计读（同章异议块的做法）。
+        body, _block = split_lock_block(reply)
+        card = build_film_lock_card(brief, reply)
+        return {"art_design": body, "film_lock": card.to_dict()}
     return node
 
 

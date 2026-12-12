@@ -77,6 +77,7 @@ from .segment_refs import (
     scope_ref_sections,
     scope_retention_to_shots,
 )
+from .film_lock import FilmLockCard, apply_film_lock
 from .segment_prompts import (
     _shot_blocks,
     assemble_ref_segment,
@@ -199,6 +200,13 @@ class RefSegmentJob:
     # 只读占位：``format_ref_segment_report`` 与 ``RefSegmentResult`` 同形取数。按需
     # 写段下校验结论在**写那一段时**才产生，报告里这一项恒为空（结论走段级 [] 提醒行）。
     issues: list[list] = field(default_factory=list)
+    # 全片锁定卡（#404）：整片四字段产物，写单段时由组装器逐字注入官方字段。按需
+    # 写段的续跑要从会话 state 带回来——空卡等于段词退回逐段重写漂移且不报错。
+    film_lock: dict | None = None
+
+    @property
+    def _film_card(self) -> FilmLockCard:
+        return FilmLockCard.from_dict(self.film_lock)
 
     def segment_path(self, position: int) -> Path:
         """第 ``position`` 段（1 起）的提示词文件路径。"""
@@ -307,7 +315,8 @@ class RefSegmentJob:
             text = write_ref_segment_v2(
                 plan, self.plans, sections=sections, shot_texts=shot_texts,
                 task_type=self.task_type, llm=self.llm, total_s=self.total_s,
-                ref_meta=ref_meta, subject_scope=subject_scope)
+                ref_meta=ref_meta, subject_scope=subject_scope,
+                film_lock=self._film_card)
         else:
             text = None
             if self.llm is not None:
@@ -318,7 +327,8 @@ class RefSegmentJob:
                 raw = rewrite_ref_segment_prompt(
                     base_prompt=base_prompt, plan=plan,
                     total_segments=total_segments, total_s=self.total_s,
-                    shot_texts=shot_texts, llm=self.llm)
+                    shot_texts=shot_texts, llm=self.llm,
+                    film_lock=self._film_card)
                 if raw:
                     text = normalize_ref_segment_output(
                         raw, sections=sections, plan=plan,
@@ -328,7 +338,11 @@ class RefSegmentJob:
             # 机械拼装是诚实地板：写段失败也照出完整产物，由段级 [提醒] 行把问题打出来。
             text = _mechanical_segment(sections, plan, total_segments,
                                        self.total_s, shot_texts, self.task_type)
-        return text
+        # 组装器逐字注入（#404）：v2／回退／机械三条产出路径都在这里盖同一张卡——
+        # 无配乐字段置 N/A、造型锁定与排除项进 detailed_description、缺陷按段轮转。
+        # 三条路径各调一次会让「规划一失败锁定卡就掉档」重现，所以只留这一个出口。
+        return apply_film_lock(
+            text, self._film_card, route="ref", segment_index=plan.index)
 
 
 def format_segment_issue_lines(position: int, issues) -> list[str]:
@@ -531,7 +545,10 @@ def _build_ref_job(*, whole_prompt: str, total_s: float, out_dir: Path,
     job = prepare_ref_segmentation(
         whole_prompt=whole_prompt, total_s=total_s, out_dir=out_dir, llm=llm,
         ref_meta=[(r.picture, r.name, r.description) for r in registry],
-        asset_paths=asset_paths or None)
+        asset_paths=asset_paths or None,
+        # 全片锁定卡从会话 state 取（#404）：美术统筹在阶段 1 登记，写单段时逐字注入。
+        # 取不到就传 None，空卡路径逐字节不变。
+        film_lock=(state or {}).get("film_lock"))
     return job, notes
 
 
@@ -962,7 +979,8 @@ def passed_segment_rows(directory: str | Path) -> dict[int, dict]:
 # --- 逐段陪跑续跑（issue #58）--------------------------------------------------
 def load_ref_segments_for_resume(directory: str | Path, *, total_s: float,
                                  llm=None,
-                                 ref_meta: list[tuple[int, str, str]] | None = None
+                                 ref_meta: list[tuple[int, str, str]] | None = None,
+                                 film_lock: dict | None = None,
                                  ) -> RefSegmentJob:
     """按盘上的段表重建「按需写段」作业——续跑**不重写已落盘的段**（issue #58/#70）。
 
@@ -977,6 +995,7 @@ def load_ref_segments_for_resume(directory: str | Path, *, total_s: float,
     复用、零 LLM）。段表缺失/读不出仍照旧抛——那一段已通过指的是哪几段，无从谈起。
 
     已通过段的文件在不在，由调用方拿 ``passed`` 核（它才知道哪几段已通过）。
+    film_lock：全片锁定卡从会话 state 带回来（#404），未轮到的段现场写时照样注入。
     """
     directory = Path(directory)
     try:
@@ -1015,7 +1034,10 @@ def load_ref_segments_for_resume(directory: str | Path, *, total_s: float,
         used_fallback=False,
         annotated=not is_single_segment_route(total_s),
         # 续跑的核心语义（#58）：已落盘的段直接复用，不再付一次 LLM。
-        reuse_written=True)
+        reuse_written=True,
+        # 全片锁定卡（#404）：续跑后面几段还没写，轮到它们时同样要注入同一张卡——
+        # 不从这里带回来，续跑出来的段会退回逐段重写漂移，且没有任何地方报错。
+        film_lock=film_lock)
 
 
 def rotate_segment_ledger(directory: str | Path) -> Path | None:
@@ -1301,6 +1323,7 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
                              asset_paths: dict[int, str] | None = None,
                              refs_per_segment: int | None = None,
                              film_media: Sequence[ReferenceItem] | None = None,
+                             film_lock: dict | None = None,
                              ) -> RefSegmentJob:
     """规划/准备（issue #46）：切点 → 段边界（规划式，失败回退机械打包）→ 段表与顺序卡。
 
@@ -1311,6 +1334,8 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
     ref_meta：素材登记（(picture, name, description)），供「定义逐段重复」校验。
     asset_paths：原号 → 正本路径（台账口径；新台账是库内绝对路径），进每段接线卡。
     refs_per_segment：每段参考图上限；None → 读工作流配置（``config/workflow.yaml``）。
+    film_lock：全片锁定卡（#404 整片四字段产物）。写单段时由 ``apply_film_lock`` 逐字
+    注入官方字段；None/空卡＝不注入（旧盘面与无卡流程逐字节不变）。
 
     **准备阶段就把每段的素材子集算好并写进 plan.json**（issue #75）：超限的片子在这里
     当场报错，不必等用户花几小时生成到第 5 段才发现第 5 段接不下；续跑也照这张表改写。
@@ -1376,7 +1401,8 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
         plans=list(plans), sections=sections, blocks=blocks, whole_prompt=whole_prompt,
         total_s=total_int, task_type=task_type, out_dir=Path(out_dir), llm=llm,
         ref_meta=ref_meta, used_fallback=used_fallback,
-        planning_failure=planning_failure, refs_per_segment=int(refs_per_segment))
+        planning_failure=planning_failure, refs_per_segment=int(refs_per_segment),
+        film_lock=film_lock)
     seg_dir = Path(out_dir) / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
     _write_plan_file(seg_dir, job.plans)

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from .. import film_language
+from ..film_lock import FilmLockCard, apply_film_lock, render_readonly_block
 from ..ref_capacity import MAX_PICTURES
 from ..text_patterns import AT_TIMESTAMP as _AT_TIME_RE
 from ..writing_disciplines import (
@@ -1097,7 +1098,8 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           segment_start_descriptions: Mapping[int, str] | None = None,
                           budget: SegmentBudget | None = None,
                           revision_context: str = "",
-                          visual_decision: str = "") -> str:
+                          visual_decision: str = "",
+                          film_lock: FilmLockCard | None = None) -> str:
     """组装一段的写段请求（入参全部显式，不依赖 state——issue #26 的教训）。
 
     请求里的时间轴提示句取 ``render_timeline_note`` 与 ``absolutize_timestamps`` 的
@@ -1135,21 +1137,32 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
         start_s=segment.start_frame / FPS,
         duration_s=segment.export_frames / FPS,
     )
-    return "".join(provider(ctx) for provider in _SEGMENT_REQUEST_BLOCKS)
+    request = "".join(provider(ctx) for provider in _SEGMENT_REQUEST_BLOCKS)
+    # 全片锁定卡只读块（#404）：与 base/ref 同一份纪律——写段器读得到、但被告知
+    # 不要重写，组装器随后逐字注入官方字段。空卡时返回空串，请求逐字节不变。
+    if film_lock is not None:
+        request += render_readonly_block(film_lock, segment.index - 1)
+    return request
 
 
 def normalize_segment_output(text: str, *, plan: DirectorPlan,
                              segment: DirectorSegment,
-                             sections: dict[str, str] | None = None) -> str:
+                             sections: dict[str, str] | None = None,
+                             film_lock: FilmLockCard | None = None) -> str:
     """LLM 产出 → 自包含的段提示词：定义块取请求给定、注记按帧注入、时间戳换算成成片坐标。
 
     r2v 复用 ``assemble_ref_segment``（纯字符串拼装，没有多参的段序/时间轴判据）；
     单段模式直接把注记置顶。模型的服从性不参与这两件事——它们是代码性质，
     同 ``normalize_ref_segment_output`` 的理由。
+
+    ``film_lock``（#404）：非空时在归一之后、校验之前把锁定卡逐字注入官方字段——
+    写段器改写锁句不生效。r2v 落 ``detailed_description``，三条单段模式落
+    ``integrated_multimodal_description``（与各自官方外壳同源）。空/None 时逐字节不变。
     """
     _require_write_mode(plan.mode)
     raw = str(text or "").strip()
     note = render_timeline_note(plan, segment)
+    route = "ref" if plan.mode == "r2v" else "director"
     if plan.mode == "r2v":
         sections = _require_r2v_sections(sections)
         parts = split_ref_sections(raw)
@@ -1160,7 +1173,7 @@ def normalize_segment_output(text: str, *, plan: DirectorPlan,
         detailed = absolutize_timestamps(
             _strip_self_written_notes(parts.get("detailed_description", "")),
             segment.start_frame)
-        return assemble_ref_segment(
+        assembled = assemble_ref_segment(
             subject_definitions=sections["subject_definitions"],
             retention_analysis=sections["retention_analysis"],
             task_type=task_type or _REF_TASK_TYPE,
@@ -1170,8 +1183,11 @@ def normalize_segment_output(text: str, *, plan: DirectorPlan,
             non_diegetic_music=parts.get("non_diegetic_music", ""),
             annotations=note,
         )
+        return apply_film_lock(assembled, film_lock or FilmLockCard(),
+                               route=route, segment_index=segment.index - 1)
     body = absolutize_timestamps(_strip_self_written_notes(raw), segment.start_frame)
-    return f"{note}\n{body}".strip()
+    return apply_film_lock(f"{note}\n{body}".strip(), film_lock or FilmLockCard(),
+                           route=route, segment_index=segment.index - 1)
 
 
 def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
@@ -1179,7 +1195,8 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                      role: str, label: str,
                      registry: Sequence[Sequence] = (),
                      budget: SegmentBudget | None = None,
-                     previous_text: str = ""
+                     previous_text: str = "",
+                     film_lock: FilmLockCard | None = None
                      ) -> tuple[str, tuple[ValidationIssue, ...], list[dict] | None] | None:
     """首写与改词共用的循环：请求 → 直调 → 归一 → 校验 → 有界重写。
 
@@ -1215,7 +1232,8 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
         raw = _direct_write(llm, request, role=role, label=label)
         if raw is None:
             return None
-        text = normalize_segment_output(raw, plan=plan, segment=segment, sections=sections)
+        text = normalize_segment_output(
+            raw, plan=plan, segment=segment, sections=sections, film_lock=film_lock)
         issues = tuple(validate_director_segment(
             text, plan.mode, plan=plan, segment=segment,
             previous_text=previous_text))
@@ -1236,6 +1254,12 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                 errors = [overflow]
             else:
                 # 裁完的正文换了图号，再走一遍同一条校验器（标号改了，悬空与否重算）。
+                # 子集重建会重新拼装六节，锁定卡在这里再盖一遍（幂等）——保证校验器
+                # 看到的永远是「已注入锁定卡」的最终正文，而不是重建前的中间态（#404）。
+                text = apply_film_lock(
+                    text, film_lock or FilmLockCard(),
+                    route=("ref" if plan.mode == "r2v" else "director"),
+                    segment_index=segment.index - 1)
                 issues = tuple(validate_director_segment(
                     text, plan.mode, plan=plan, segment=segment,
                     previous_text=previous_text))
@@ -1269,7 +1293,8 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                            film_end_description: str = "",
                            segment_start_descriptions: Mapping[int, str] | None = None,
                            revision_context: str = "",
-                           visual_decision: VisualDecisionSource = "") -> str | None:
+                           visual_decision: VisualDecisionSource = "",
+                           film_lock: FilmLockCard | None = None) -> str | None:
     """写一段（直调看门狗 + 有界重写）。调用失败返回 None（调用方据此大声报错）。
 
     契约与 ``write_ref_segment_v2`` 同形：**调用失败**返回 None；**内容不合格**带着
@@ -1288,11 +1313,13 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
         film_end_description=film_end_description,
         segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context,
-        visual_decision=_resolve_visual_decision(visual_decision, segment))
+        visual_decision=_resolve_visual_decision(visual_decision, segment),
+        film_lock=film_lock)
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_WRITER_ROLE,
-        label=f"第 {segment.index} 段导演台写段", registry=registry)
+        label=f"第 {segment.index} 段导演台写段", registry=registry,
+        film_lock=film_lock)
     return None if result is None else result[0]
 
 
@@ -1331,7 +1358,8 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           segment_start_descriptions: Mapping[int, str] | None = None,
                           revision_context: str = "",
                           feedback: str = "",
-                          visual_decision: VisualDecisionSource = "") -> str:
+                          visual_decision: VisualDecisionSource = "",
+                          film_lock: FilmLockCard | None = None) -> str:
     """一轮改词的请求（#113）：**同一份写段上下文** ＋ 当前段提示词 ＋ 只改正文的要求。
 
     为什么直接复用 ``build_segment_request`` 而不是另写一份精简请求：改词的落笔纪律与
@@ -1360,7 +1388,8 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
         start_frame_description=start_frame_description,
         segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context,
-        visual_decision=_resolve_visual_decision(visual_decision, segment))
+        visual_decision=_resolve_visual_decision(visual_decision, segment),
+        film_lock=film_lock)
     start_s = segment.start_frame / FPS
     relative_current = relativize_timestamps(current_text, segment.start_frame)
     opinion = str(feedback or "").strip()
@@ -1393,7 +1422,8 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
                              segment_start_descriptions: Mapping[int, str] | None = None,
                              revision_context: str = "",
                              feedback: str = "",
-                             visual_decision: VisualDecisionSource = "") -> RewriteOutcome:
+                             visual_decision: VisualDecisionSource = "",
+                             film_lock: FilmLockCard | None = None) -> RewriteOutcome:
     """按「看过成片、不满意」重写一段（#113）：与 ``write_director_segment`` 同形。
 
     同形之处就是票面要的「同一份写段指令与同一个校验器」：请求从
@@ -1425,11 +1455,11 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
         start_frame_description=start_frame_description,
         segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context, feedback=feedback,
-        visual_decision=visual_decision)
+        visual_decision=visual_decision, film_lock=film_lock)
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_REVISER_ROLE,
-        label=f"第 {segment.index} 段导演台改词")
+        label=f"第 {segment.index} 段导演台改词", film_lock=film_lock)
     if result is None:
         return RewriteOutcome(text=None)
     text, issues, _record = result
@@ -1556,7 +1586,8 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
                             segment_start_descriptions: Mapping[int, str] | None = None,
                             revision_context: str = "",
                             visual_decision: VisualDecisionSource = "",
-                            only_missing: bool = False) -> list[WrittenSegment]:
+                            only_missing: bool = False,
+                            film_lock: FilmLockCard | None = None) -> list[WrittenSegment]:
     """逐段写并落盘 ``GENxxx/director/segment-NN.md``（1 起）。
 
     出错就**停下并点名段号**：调用失败（``RuntimeError``）与模式不可写（``ValueError``）
@@ -1634,12 +1665,14 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
             segment_start_descriptions=segment_start_descriptions,
             budget=segment_budget,
             revision_context=revision_context,
-            visual_decision=_resolve_visual_decision(visual_decision, segment))
+            visual_decision=_resolve_visual_decision(visual_decision, segment),
+            film_lock=film_lock)
         result = _write_validated(
             plan, segment, llm=llm, base_request=base_request,
             sections=global_sections, role=DIRECTOR_SEGMENT_WRITER_ROLE,
             label=f"第 {segment.index} 段导演台写段", registry=registry_rows,
-            budget=segment_budget, previous_text=previous_text)
+            budget=segment_budget, previous_text=previous_text,
+            film_lock=film_lock)
         if result is None:
             raise RuntimeError(
                 f"第 {segment.index} 段导演台写段调用失败（已落盘 {len(written)} 段）："

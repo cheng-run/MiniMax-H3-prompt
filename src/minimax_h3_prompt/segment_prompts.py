@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import film_language
+from .film_lock import FilmLockCard, apply_film_lock, render_readonly_block
 from .text_patterns import (
     AT_TIMESTAMP as _AT_TIME_RE,
     LEADING_TIMESTAMP as _BARE_TIMESTAMP_LINE,
@@ -557,11 +558,21 @@ def rewrite_segment_prompt(
         # 段号取本段的镜头号：回退路径的段是单镜头机械拆分段。
         f"{_visual_decision_block_for_request(state or {}, (segment.shot_number,))}"
         f"\n完整提示词：\n{full_prompt}"
+        # 全片锁定卡只读块（#404）：回退路径与 v2 同一份纪律，漏一处就等于
+        # 「规划一失败锁定卡就掉一个档次」。
+        f"{render_readonly_block(FilmLockCard.from_state(state or {}), position_index or 0)}"
     )
-    return _direct_write(
+    text = _direct_write(
         llm, request, role=SEGMENT_REWRITER_ROLE,
         label=(f"第 {position_index + 1} 段回退写段" if position_index is not None
                else "本段回退写段"))
+    if text is None:
+        return None
+    # 组装器逐字注入（#404）：写段器只读不写，无配乐/造型锁定/排除项/本段缺陷都
+    # 由这里盖进官方字段——写段器改写锁定句在这条路径上同样不生效。
+    return apply_film_lock(
+        text, FilmLockCard.from_state(state or {}), route="base",
+        segment_index=position_index or 0)
 
 
 # ---------------------------------------------------------------------------
@@ -829,6 +840,9 @@ def build_segment_v2_request(
         # 原文在前、最终取舍在后，冲突时写段器最后读到的是**改过的那一版**。
         # 层级不靠位置承载：块内引 PRIORITY_TIERS 明说它低于画面与修订。
         f"{_visual_decision_block_for_request(state, plan.shots_in_segment)}"
+        # 全片锁定卡只读块（#404）：写段器读得到、但被告知不要重写——组装器随后
+        # 逐字注入官方字段（Q20）。空卡时返回空串，请求逐字节不变。
+        f"{render_readonly_block(FilmLockCard.from_state(state), plan.index)}"
     )
 
 
@@ -911,6 +925,11 @@ def write_segment_v2(
             # 调用失败（卡住到上限/中流断流/其他异常）：病因已由 ``_direct_write``
             # 当面打出，这里照老契约返回 None 让调用方回退，但不静默（issue #70）。
             return None
+        # 组装器逐字注入（#404）：在**校验之前**盖卡，validator 看到的就是最终正文；
+        # 写段器改写锁定句不生效（无配乐字段直接置 N/A，锁句盖在正文首句）。
+        text = apply_film_lock(
+            text, FilmLockCard.from_state(state), route="base",
+            segment_index=plan.index)
         errors = segment_errors(text, duration, start_s)
         if not errors:
             return text
@@ -1242,7 +1261,8 @@ def _ref_defs_request_block(sections: dict[str, str]) -> str:
 def build_ref_segment_v2_request(plan, all_plans: list, *,
                                  sections: dict[str, str],
                                  shot_texts: list[str],
-                                 total_s: float) -> str:
+                                 total_s: float,
+                                 film_lock: FilmLockCard | None = None) -> str:
     """组装多参 v2 写段请求（issue #46）。
 
     入参全部显式（不依赖 state）：多参段的锚定素材是**本段**定义块＋本段镜头原文，
@@ -1281,11 +1301,15 @@ def build_ref_segment_v2_request(plan, all_plans: list, *,
         f"{future_block}\n"
         f"\n{shots_block}"
         f"{_ref_defs_request_block(sections)}"
+        # 全片锁定卡只读块（#404）：多参段同样只读；排除项/无配乐/造型锁定由组装器
+        # 在归一之后逐字注入（官方六节内部，不另造集中结构）。
+        f"{render_readonly_block(film_lock or FilmLockCard(), plan.index)}"
     )
 
 
 def rewrite_ref_segment_prompt(*, base_prompt: str, plan, total_segments: int,
-                               total_s: int, shot_texts: list[str], llm) -> str | None:
+                               total_s: int, shot_texts: list[str], llm,
+                               film_lock: FilmLockCard | None = None) -> str | None:
     """回退式（规划失败）：LLM 把整片六段式重写为本段时间窗的独立提示词；失败返回 None。
 
     调用走直调看门狗（issue #70）：卡住会重试，失败那句把病因与尝试次数打给用户，
@@ -1320,6 +1344,7 @@ def rewrite_ref_segment_prompt(*, base_prompt: str, plan, total_segments: int,
         f"{_ref_defs_request_block(sections)}"
         f"\n完整提示词（按本段参考素材裁剪后的六段式，供你取材；只准取本段时间窗内的内容）："
         f"\n{base_prompt}"
+        f"{render_readonly_block(film_lock or FilmLockCard(), plan.index)}"
     )
     return _direct_write(
         llm, request, role=REF_SEGMENT_REWRITER_ROLE,
@@ -1379,6 +1404,7 @@ def write_ref_segment_v2(plan, all_plans: list, *, sections: dict[str, str],
                          total_s: float,
                          ref_meta: list[tuple[int, str, str]] | None = None,
                          subject_scope: tuple[int, ...] | list[int] | None = None,
+                         film_lock: FilmLockCard | None = None,
                          ) -> str | None:
     """多参 v2 写段（issue #46）：LLM 细写 → 归一化 → 校验，有界重写。
 
@@ -1392,7 +1418,7 @@ def write_ref_segment_v2(plan, all_plans: list, *, sections: dict[str, str],
     """
     base_request = build_ref_segment_v2_request(
         plan, all_plans, sections=sections,
-        shot_texts=shot_texts, total_s=total_s)
+        shot_texts=shot_texts, total_s=total_s, film_lock=film_lock)
     request = base_request
     text: str | None = None
     for attempt in range(MAX_SEGMENT_ATTEMPTS):

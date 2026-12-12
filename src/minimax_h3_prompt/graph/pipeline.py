@@ -18,6 +18,7 @@ from ..brief_parser import FRAME_VARIANTS, Brief, is_ref_mode, route_emits_asset
 from ..clarification import as_block
 from ..config import Config
 from ..errors import error_code
+from ..film_lock import FilmLockCard, render_card_text
 from ..generation import KIND_LABELS
 from ..kinds import ASSET_MANIFEST_FIELDS
 from ..observability import (
@@ -76,6 +77,10 @@ def _qa_upstream_sources(state: dict) -> dict[str, str]:
     return {
         "导演阐述": str(state.get("director_brief") or ""),
         "创意锁定": str(state.get("creative_lock") or ""),
+        # 全片锁定卡（#404 / spec #400 Q19）：造型锁定、排除清单与缺陷分配也是上游登记
+        # 产物——短题面下编剧/美术按它补全的细节同样不该被判「无中生有」。卡片为空时
+        # 这一项渲染成空串、在 ``frame_sanity._upstream_line`` 里被跳过，请求不多一个字。
+        "全片锁定卡": render_card_text(FilmLockCard.from_state(state)),
     }
 
 # 线性执行顺序（独立子任务在组合节点内并发，整图保持线性、每个节点恰好一次）
@@ -255,7 +260,7 @@ class Stage1RerunPlan:
 _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "screenwriter": ("分场剧本",),
     "parallel_designers": ("人物形象设计", "背景设计", "道具设计"),
-    "art_director": ("美术统筹",),
+    "art_director": ("美术统筹", "全片锁定卡"),
     # 三类**资产图**的生图提示词（人物/道具/场景），与「关键帧生图提示词」是两件事：
     # 前者是拿去生成资产参考图的，后者是视频首尾帧（人物/道具/场景已融合在一张里）。
     "parallel_image_prompts": ("人物资产图提示词", "道具资产图提示词", "场景资产图提示词"),
