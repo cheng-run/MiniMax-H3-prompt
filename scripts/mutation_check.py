@@ -2702,6 +2702,39 @@ MUTATIONS: tuple[Mutation, ...] = (
         "不追随下游的分支照样返回整条尾巴＝i2v 只换第 1 段却把第 2..N 段的缓存"
         "一并删掉、通过行一并作废，用户重跑重付（ADR 0043 决定 3 / #384）",
     ),
+    # 改词收尾 ``_drop`` 按波及区间滤掉下游未决视频待办后，段行仍 waiting_video；
+    # 步进机没有补挂分支时下游段永远无入口（#394 真实验收：第 6 段）。本变异把
+    # 「无 pending 待办也当 DONE」短路掉，补挂用例必须咬住这一判定。
+    Mutation(
+        "director_wait_video_todo_not_rehung",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            if has_pending_video:\n"
+        "                return (DIRECTOR_STEP_DONE, number)\n"
+        "            return (DIRECTOR_STEP_WAIT_VIDEO, number)\n",
+        "            if True:  # 变异：假设视频待办恒在、永不补挂（#394）\n"
+        "                return (DIRECTOR_STEP_DONE, number)\n"
+        "            return (DIRECTOR_STEP_WAIT_VIDEO, number)\n",
+        ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
+         "test_fake_i2v_rewrite_rehangs_downstream_waiting_video_todo",),
+        "waiting_video 当前段无待办时仍 DONE 收尾＝改词滤掉的下游待办永不长回，"
+        "前端无交视频入口（#394 真实验收第 6 段）",
+    ),
+    Mutation(
+        # 对账补挂（#394 真实验收第 6 段）：死局盘面下段 job 不自启，启动对账是
+        # 唯一唤醒点；此变异把「无 pending 待办」判据改成恒假（永不触发补挂支），
+        # 对应新用例 test_fake_i2v_startup_reconcile_rehangs_stranded_waiting_video_todo。
+        "director_reconcile_rehang_skipped",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                if (not session.brief.is_director\n"
+        "                        or any(str(item.get(\"status\")) == \"pending\"\n"
+        "                               for item in session.action_items)):\n"
+        "                    continue\n",
+        "                if True:  # 变异：对账永不补挂，死局盘面重启也救不回（#394）\n"
+        "                    continue\n",
+        ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
+         "test_fake_i2v_startup_reconcile_rehangs_stranded_waiting_video_todo",),
+        "awaiting_human 无待办死局重启仍无待办＝第 6 段交视频入口永不恢复",
+    ),
     Mutation(
         "director_segment_still_aspect_skipped",
         "src/minimax_h3_prompt/director/aspect_flow.py",

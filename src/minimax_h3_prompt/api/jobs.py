@@ -5310,7 +5310,21 @@ class JobRunner:
         status = str(current.get("status") or "")
         if status == SEGMENT_STATUS_VALIDATING:
             return (DIRECTOR_STEP_FINALIZE, number)
-        if status in (SEGMENT_STATUS_WAITING_VIDEO, SEGMENT_STATUS_PASSED):
+        if status == SEGMENT_STATUS_WAITING_VIDEO:
+            # 「等视频」本该有它的 pending 待办（入口挂在待办上）；改词收尾的
+            # ``_drop`` 会按波及区间滤掉下游段的未决视频待办（#394 真实验收：
+            # 第 6 段待办在第 5 段改词收尾被滤、段行却已是 waiting_video，步进机
+            # 此前直接 DONE 温和收尾、待办永不长回来）。没有待办就补挂——
+            # ``_hang_director_todo`` 挂法幂等（同类旧项先滤后挂），不会挂重。
+            has_pending_video = any(
+                str(item.get("kind")) == step_machine.ACTION_SEGMENT_VIDEO
+                and str(item.get("status")) == "pending"
+                and int(item.get("segment_index") or 0) == number
+                for item in session.action_items)
+            if has_pending_video:
+                return (DIRECTOR_STEP_DONE, number)
+            return (DIRECTOR_STEP_WAIT_VIDEO, number)
+        if status == SEGMENT_STATUS_PASSED:
             return (DIRECTOR_STEP_DONE, number)
 
         segment = next(
@@ -6436,6 +6450,11 @@ class JobRunner:
                     return False
                 if existing.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
                     return True
+                # 波及区间内未决的视频待办一并被滤（段行回 pending、稍后由段任务
+                # 重新挂）：被滤的下游段待办靠步进机补挂回来——当前段为
+                # waiting_video 且无其 pending 待办时 ``_director_segment_step``
+                # 返回 WAIT_VIDEO（#394 真实验收：第 6 段待办在此处被滤、段行仍
+                # waiting_video，补挂分支保证入口不丢）。
                 return (_cascades(existing)
                         and int(existing.segment_index) in affected)
 
@@ -7461,13 +7480,71 @@ class JobRunner:
             return
         path.unlink(missing_ok=True)
 
+    def _reconcile_rehang_director_todo(
+            self, session_id: str, session: Any) -> None:
+        """启动对账补挂：``awaiting_human`` 无 pending 待办的导演台会话，按步进
+        判定把当前段缺失的那张待办真挂出来（#394 真实验收死局）。
+
+        判据全复用步进机（``_director_segment_step``）：它对「有 pending 待办的
+        waiting_video 段」返回 DONE、没有才返回补挂步，所以这里再挂一遍也不会
+        挂重。落到补挂步才写；其余步（写词/校验/收尾/交付）不是「只差一张待办」
+        的盘面，对账不自动开工（spec §6「不自动续跑」），留给用户交件或再推进。
+        挂法与 ``_hang_director_todo`` 同一口径（同类旧项先滤后挂），只是没有 job
+        收尾可记，故只落 ``action_item.created`` 一条事件。
+        """
+        kind, number = self._director_segment_step(session_id, session)
+        if kind == DIRECTOR_STEP_WAIT_VIDEO:
+            todo_kind = step_machine.ACTION_SEGMENT_VIDEO
+            waits_video = True
+        elif kind == DIRECTOR_STEP_SEGMENT_IMAGE:
+            todo_kind = step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
+            waits_video = False
+        else:
+            return
+        item = ActionItemOut(
+            item_id=uuid.uuid4().hex, kind=todo_kind, status="pending",
+            created_at=_now(), segment_index=number)
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            rows = [row.model_dump() for row in detail.segments]
+            if waits_video:
+                for row in rows:
+                    if int(row["index"]) == number:
+                        row["status"] = SEGMENT_STATUS_WAITING_VIDEO
+                        row["semantic_warning"] = ""
+            items = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not (existing.kind == todo_kind
+                        and existing.status == "pending")]
+            items.append(item.model_dump(mode="json"))
+            return {
+                "status": step_machine.STATUS_AWAITING_HUMAN,
+                "segments": rows,
+                "action_items": items,
+            }
+
+        self.store.mutate(session_id, _apply, events=[
+            EventDraft("action_item.created",
+                       {"item_id": item.item_id, "kind": item.kind,
+                        "segment_index": number}),
+        ])
+
     def reconcile(self) -> list[str]:
-        """启动对账：把上一个进程留下的 ``running`` 会话改成 ``interrupted``。
+        """启动对账：把上一个进程留下的 ``running`` 会话改成 ``interrupted``；
+        ``awaiting_human`` 且无任何 pending 待办的导演台会话按步进补挂下一步待办。
 
         **不自动续跑**（spec §6）：用户再发一次 ``advance`` 才继续，起点由阶段 1 的
         ``_progress`` 决定。判据（spec §6 原文）：标记里的 pid **不是本进程且该进程还
         活着**才跳过；否则一律 interrupted。启动时刻本进程不可能已有 job 在跑，所以
         「pid 等于自己」的陈旧标记也必须收掉——否则它永远停在 running，再也推进不了。
+
+        补挂（#394 真实验收第 6 段入口缺失）：改词收尾按波及区间滤掉下游未决视频
+        待办后，会话停在 ``awaiting_human`` 无待办的死局——段 job 不会再自启、
+        ``advance`` 被闸门拒，步进补挂永远等不到被调用的一天。启动对账是这种盘面
+        唯一的合法唤醒点：只对「无 pending 待办」的 ``awaiting_human`` 导演台会话
+        按 ``_director_segment_step`` 判下一步，落到等视频/等图就真挂（同
+        ``_hang_director_todo`` 的挂法）；其余盘面一律不动。
         """
         marked: list[str] = []
         for directory in self.store.session_directories():
@@ -7478,7 +7555,22 @@ class JobRunner:
             except (ValueError, OSError) as exc:
                 logger.warning("对账跳过损坏的会话：%s（%s）", directory, exc)
                 continue
-            if session is None or session.status != step_machine.STATUS_RUNNING:
+            if session is None:
+                continue
+            if session.status == step_machine.STATUS_AWAITING_HUMAN:
+                # 无 pending 待办的等待态只有两种合法成因：正常停在待办上（有
+                # pending 项，本支不触发），或改词收尾滤掉待办的死局（无 pending
+                # 项且当前段在等视频/等图）。后者必须补挂，否则用户永远交不了件。
+                if (not session.brief.is_director
+                        or any(str(item.get("status")) == "pending"
+                               for item in session.action_items)):
+                    continue
+                try:
+                    self._reconcile_rehang_director_todo(session_id, session)
+                except (ValueError, OSError) as exc:
+                    logger.warning("对账补挂失败：%s（%s）", session_id, exc)
+                continue
+            if session.status != step_machine.STATUS_RUNNING:
                 continue
             marker = _read_json(directory / ACTIVE_JOB_FILENAME)
             pid = marker.get("pid") if isinstance(marker, dict) else None

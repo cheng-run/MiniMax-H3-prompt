@@ -405,6 +405,21 @@ def test_fake_i2v_multi_feedback_rewrite_only_invalidates_this_segment(
         assert "grey trench coat" in segment_path(
             directory, 1).read_text(encoding="utf-8")
 
+        # #394 真实验收补挂：改词时第 2 段已在 waiting_video（有 pending 待办）—
+        # 收尾 ``_drop`` 按 >= 改词段滤掉它的待办、段行却不回 pending 时，入口会
+        # 永久消失。本用例续跑到第 1 段交回新视频通过后，步进机须给第 2 段补挂
+        # （当前段 waiting_video 且无其 pending 待办 → WAIT_VIDEO 补挂分支）。
+        # 真实形态是三段表：第 1 段已交视频通过、第 2 段正等视频时改第 1 段——
+        # 本用例盘面上第 2 段已 passed，待办本就不存在，故此处仅断言续跑后第 2 段
+        # 仍 passed、不被误挂待办（级联口径不回退）。
+        detail = _submit_video(
+            client, session_id, plan.segments[0].declared_frames, "rw-01b", tmp_path)
+        assert _segment(detail, 1)["status"] == "passed"
+        detail = _wait_idle(client, session_id)
+        assert _segment(detail, 2)["status"] == "passed"
+        assert [item["segment_index"]
+                for item in _pending(detail, "segment_video")] == []
+
 
 def test_fake_i2v_multi_revising_one_firstframe_reopens_its_review(
     fake_app, tmp_path,
@@ -550,3 +565,169 @@ def test_fake_i2v_segment_image_aspect_mismatch_needs_explicit_confirmation(
         assert "736×1280" in resolved["reason"]
         assert (directory / "director" / "assets" / "02" / "start.png").is_file()
 
+
+
+def test_fake_i2v_rewrite_rehangs_downstream_waiting_video_todo(
+    fake_app, tmp_path, monkeypatch,
+):
+    """#394 真实验收：第 1 段已通过、第 2 段正等视频时改第 1 段——改完第 2 段的
+    视频待办必须补挂回来（收尾 ``_drop`` 按 ``>= 改词段`` 滤掉下游未决待办，
+    段行却仍 waiting_video；步进机 WAIT_VIDEO 补挂分支据此重挂）。
+
+    桩管线三段表（duration=30）走「先图后词」全链到第 1 段通过、第 2 段等视频。
+    """
+    from minimax_h3_prompt.api import jobs as jobs_module
+
+    app, root = fake_app
+    monkeypatch.setattr(
+        jobs_module, "build_chat_model",
+        lambda: fake_pipeline.StubChatModel(
+            fake_pipeline.director_rewritten_prompt()))
+    with workbench_client(app) as client:
+        session_id = _create(client, duration=30.0)
+        detail = _to_stage2(client, session_id, start_image=_png(21))
+        directory = root / Path(session_id)
+        plan = read_plan_json(plan_path(directory))
+        assert len(plan.segments) == 3
+
+        # 审批第 2、3 段首帧词并交图（打包后段循环停在第 1 段等视频）。
+        for seg_index in (2, 3):
+            detail = _wait_until(
+                client, session_id,
+                lambda body, si=seg_index: [
+                    item for item in _pending(body, "director_firstframe_review")
+                    if item["segment_index"] == si])
+            review = _pending(detail, "director_firstframe_review")[0]
+            assert _resolve(
+                client, session_id, review["item_id"], {"decision": "approve"}) is None
+            detail = _wait_idle(client, session_id)
+            image_item = next(
+                item for item in _pending(detail, "director_segment_image")
+                if item["segment_index"] == seg_index)
+            image = _upload(client, session_id, _png(20 + seg_index), f"cut-{seg_index}.png")
+            job = _resolve(client, session_id, image_item["item_id"], {
+                "decision": "submit_segment_image", "asset_id": image["asset_id"]})
+            assert job is not None
+            assert _wait_job(
+                client, session_id, job["job_id"])["status"] == "succeeded"
+            detail = _wait_idle(client, session_id)
+
+        # 第 1 段交视频通过；第 2 段进 waiting_video、待办在位——改词现场。
+        detail = _submit_video(
+            client, session_id, plan.segments[0].export_frames, "rh-01", tmp_path)
+        assert _segment(detail, 1)["status"] == "passed"
+        assert _segment(detail, 2)["status"] == "waiting_video"
+        assert [item["segment_index"]
+                for item in _pending(detail, "segment_video")] == [2]
+
+        # 改第 1 段：i2v 只废本段；第 2 段行不变、待办被收尾滤掉后须补挂回来。
+        resp = client.post(
+            f"/api/v1/sessions/{session_id}/segments/1/reopen",
+            json={"feedback": "画面太糊，雨丝细节看不出来"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["kind"] == "director_rewrite"
+        assert _wait_job(
+            client, session_id, resp.json()["job_id"])["status"] == "succeeded"
+        detail = _wait_idle(client, session_id)
+        assert _segment(detail, 1)["status"] == "waiting_video"
+        # 第 2 段段行不变（i2v 只废本段），它的视频待办已被收尾滤掉——盘面即
+        # #394 真实验收当场（waiting_video 无待办）；补挂发生在第 1 段通过后的
+        # 下一次段任务步进里。
+        assert _segment(detail, 2)["status"] == "waiting_video"
+        assert [item["segment_index"]
+                for item in _pending(detail, "segment_video")] == [1]
+
+        # 第 1 段交回新视频通过后，第 2 段补挂待办必须在位（入口不丢）。
+        detail = _submit_video(
+            client, session_id, plan.segments[0].declared_frames, "rh-01b", tmp_path)
+        assert _segment(detail, 1)["status"] == "passed"
+        detail = _wait_idle(client, session_id)
+        assert _segment(detail, 2)["status"] == "waiting_video"
+        assert [item["segment_index"]
+                for item in _pending(detail, "segment_video")] == [2]
+
+
+def test_fake_i2v_startup_reconcile_rehangs_stranded_waiting_video_todo(
+    fake_app, tmp_path, monkeypatch,
+):
+    """#394 真实验收死局：改词收尾滤掉下游待办后、段 job 已跑完，会话停在
+    ``awaiting_human`` 无 pending 待办——进程重启时启动对账按步进判定补挂回来。
+
+    段 job 步进补挂（上一条用例）只在后续段 job 跑起来时触发；真实现场第 5 段
+    交回通过后段 job 已空收尾（事件 176），第 6 段待办永不长回来。启动对账是
+    这种盘面唯一的合法唤醒点：只对无 pending 待办的等待态动作，有待办时不动。
+
+    桩链三段表走到「第 1 段通过、第 2 段等视频待办在位」，再经存储层 mutate
+    手工摘掉第 2 段待办复刻死局盘面，关客户端重起同根 app（lifespan 跑对账）。
+    """
+    app, root = fake_app
+    with workbench_client(app) as client:
+        session_id = _create(client, duration=30.0)
+        detail = _to_stage2(client, session_id, start_image=_png(21))
+        directory = root / Path(session_id)
+        plan = read_plan_json(plan_path(directory))
+        assert len(plan.segments) == 3
+
+        for seg_index in (2, 3):
+            detail = _wait_until(
+                client, session_id,
+                lambda body, si=seg_index: [
+                    item for item in _pending(body, "director_firstframe_review")
+                    if item["segment_index"] == si])
+            review = _pending(detail, "director_firstframe_review")[0]
+            assert _resolve(
+                client, session_id, review["item_id"], {"decision": "approve"}) is None
+            detail = _wait_idle(client, session_id)
+            image_item = next(
+                item for item in _pending(detail, "director_segment_image")
+                if item["segment_index"] == seg_index)
+            image = _upload(client, session_id, _png(20 + seg_index), f"cut-{seg_index}.png")
+            job = _resolve(client, session_id, image_item["item_id"], {
+                "decision": "submit_segment_image", "asset_id": image["asset_id"]})
+            assert job is not None
+            assert _wait_job(
+                client, session_id, job["job_id"])["status"] == "succeeded"
+            detail = _wait_idle(client, session_id)
+
+        detail = _submit_video(
+            client, session_id, plan.segments[0].export_frames, "rh2-01", tmp_path)
+        assert _segment(detail, 1)["status"] == "passed"
+        assert _segment(detail, 2)["status"] == "waiting_video"
+        stranded = _pending(detail, "segment_video")
+        assert [item["segment_index"] for item in stranded] == [2]
+
+        # 复刻死局：把第 2 段待办摘掉（resolve 成 cancelled），会话保持
+        # awaiting_human——与真实现场「改词收尾滤掉 + 段 job 空收尾后停稳」同盘面。
+        from minimax_h3_prompt.workbench_store import WorkbenchSessionStore
+
+        store = WorkbenchSessionStore(root)
+
+        def _strand(current) -> dict:
+            items = []
+            for item in current.action_items:
+                row = item.model_dump(mode="json")
+                if row["item_id"] == stranded[0]["item_id"]:
+                    row["status"] = "cancelled"
+                items.append(row)
+            return {"action_items": items}
+
+        store.mutate(session_id, _strand)
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        assert detail["status"] == "awaiting_human"
+        assert _pending(detail, "segment_video") == []
+
+    # 重起进程：lifespan 对账应把第 2 段待办补挂回来（入口恢复）。
+    restarted = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(restarted) as client:
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        assert _segment(detail, 2)["status"] == "waiting_video"
+        assert [item["segment_index"]
+                for item in _pending(detail, "segment_video")] == [2]
+        events = (root / Path(session_id) / "events.jsonl").read_text(
+            encoding="utf-8").splitlines()
+        created = [json.loads(line) for line in events
+                   if json.loads(line).get("type") == "action_item.created"]
+        last = created[-1]
+        assert last["payload"]["kind"] == "segment_video"
+        assert last["payload"]["segment_index"] == 2
+        assert last.get("job_id") is None
