@@ -2748,6 +2748,20 @@ MUTATIONS: tuple[Mutation, ...] = (
         normalize_newlines=False,
     ),
     Mutation(
+        # provider 兜底（#393）：期望字面量漂回旧的 dashscope 时，旧用例在主树 YAML
+        # 有 provider 的盘面照绿、测不到兜底分支；新用例用缺 provider 的临时 YAML
+        # 真跑兜底（期望与 _detect_provider() 同源），扰动期望必红。锚在用例侧而非
+        # 实现侧——同源派生下改实现回落期望会跟随、不会红（2026-12-12 实测存活）。
+        "primary_provider_fallback_expectation_drifts",
+        "tests/test_config.py",
+        "    assert cfg.primary_model.provider == config_module._detect_provider()\n    assert cfg.primary_model.model ==",
+        '    assert cfg.primary_model.provider == "dashscope"  # 变异：期望漂回旧字面量\n    assert cfg.primary_model.model ==',
+        ("tests/test_config.py::"
+         "test_primary_provider_falls_back_to_detected_when_yaml_omits_it",),
+        "期望字面量与实现兜底不一致时照绿＝YAML 缺 provider 的真实实例走错网关名而无人知",
+        normalize_newlines=False,
+    ),
+    Mutation(
         "director_segment_still_aspect_skipped",
         "src/minimax_h3_prompt/director/aspect_flow.py",
         "    if actual_size is None or declared is None:\n"

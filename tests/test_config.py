@@ -40,7 +40,11 @@ def test_loads_primary_and_vision_from_yaml(config_without_env):
     # 直接引用 YAML 中的值，而不是硬编码模型名——YAML 改模型，测试无需同步改。
     yaml_primary = cfg.raw.get("models", {}).get("primary", {})
     yaml_vision = cfg.raw.get("models", {}).get("vision", {})
-    assert cfg.primary_model.provider == yaml_primary.get("provider", "dashscope")
+    # 兜底与实现同源（#393）：YAML 缺 provider 时走 _detect_provider()，不另抄一份字面量——
+    # 夹具已删净相关环境变量，该探测在本用例环境下恒为 deepseek；实现改兜底时用例自动跟随。
+    assert cfg.primary_model.provider == (
+        yaml_primary.get("provider") or config_module._detect_provider()
+    )
     assert cfg.primary_model.model == yaml_primary.get("model")
     assert cfg.primary_model.base_url == yaml_primary.get("base_url")
     # 视觉档的 provider 是协议标签、不是配置项（2026-11-02 体检 P3 删掉该键）：
@@ -94,3 +98,21 @@ def test_anthropic_auth_token_fallback(config_without_env, monkeypatch):
         purpose="测试",
     )
     assert cfg.resolve_api_key(settings) == "test-token"
+
+
+def test_primary_provider_falls_back_to_detected_when_yaml_omits_it(
+    config_without_env, tmp_path, monkeypatch,
+):
+    """YAML 缺 provider 时走 _detect_provider() 兜底（#393）：夹具已删净相关环境
+    变量，探测恒为 deepseek。旧用例的字面量兜底在主树 YAML 有 provider 时永不
+    触发、测不到这条分支——本用例用临时 YAML 真跑兜底，再扰动期望即红。
+    """
+    minimal = tmp_path / "agent.yaml"
+    minimal.write_text(
+        "models:\n  primary:\n    model: probe-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_PATH", minimal)
+    cfg = config_without_env()
+    assert cfg.primary_model.provider == config_module._detect_provider()
+    assert cfg.primary_model.model == "probe-model"
