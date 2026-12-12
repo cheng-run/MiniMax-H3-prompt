@@ -772,6 +772,7 @@ async function onSessionDeleted(): Promise<void> {
           :artifacts="data.artifacts ?? []"
           :director-notes="data.director_notes ?? []"
           :director-mode="data.brief.director_mode ?? ''"
+          :jobs="data.jobs ?? []"
           @refresh="invalidateSnapshot"
         />
       </section>

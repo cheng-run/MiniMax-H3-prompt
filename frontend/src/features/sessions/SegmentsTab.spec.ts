@@ -7,6 +7,7 @@ import {
   type ActionItemOut,
   type ArtifactInfo,
   type Asset,
+  type JobSummary,
   type SegmentOut,
 } from '@/api/client'
 import { server } from '@/test/server'
@@ -57,6 +58,21 @@ function makeArtifact(name: string, kind: string): ArtifactInfo {
   }
 }
 
+// 改词 job 的摘要（#398）：只用到 job_id / kind / status / detail，其余字段照契约补齐。
+function makeJob(overrides: Partial<JobSummary> = {}): JobSummary {
+  return {
+    job_id: 'job-rewrite-1',
+    kind: 'director_rewrite',
+    status: 'running',
+    detail: '',
+    error_code: null,
+    started_at: '2026-12-12T00:00:00Z',
+    finished_at: '',
+    cancel_requested: false,
+    ...overrides,
+  }
+}
+
 function mountTab(
   overrides: {
     mode?: string
@@ -66,6 +82,7 @@ function mountTab(
     artifacts?: ArtifactInfo[]
     directorNotes?: string[]
     directorMode?: string
+    jobs?: JobSummary[]
   } = {},
 ) {
   return mount(SegmentsTab, {
@@ -269,6 +286,10 @@ describe('SegmentsTab 换一段（#258）', () => {
     return wrapper.findAll('button').some((button) => button.text() === '换一段')
   }
 
+  function reopenButton(wrapper: ReturnType<typeof mountTab>) {
+    return wrapper.findAll('button').find((button) => button.text() === '换一段')!
+  }
+
   it('ref 的已通过段显示「换一段」', () => {
     const wrapper = mountTab({
       mode: 'ref',
@@ -365,6 +386,131 @@ describe('SegmentsTab 换一段（#258）', () => {
     // 文案必须与后端 `affected_segments(follow_downstream=False)` 同口径：只废本段。
     expect(wrapper.text()).toContain('只会作废本段')
     expect(wrapper.text()).not.toContain('正在准备本段按需词')
+  })
+
+  // 意见入口（#398 / spec #394）：只挂在导演台的已通过段。ref 的换一段只换视频、
+  // 不动段词，后端对带意见的 ref 请求回 409 `segment_resubmit_unsupported`，所以
+  // 界面也不摆一个必然失败的入口。
+  it('导演台的已通过段出现意见输入框，未通过段与 ref 不出现', () => {
+    const passed = mountTab({
+      mode: 'director',
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    expect(passed.find('[data-feedback]').exists()).toBe(true)
+
+    const waiting = mountTab({
+      mode: 'director',
+      segments: [makeSegment({ status: 'waiting_video', segment_type: 'ending' })],
+    })
+    expect(waiting.find('[data-feedback]').exists()).toBe(false)
+
+    const ref = mountTab({
+      mode: 'ref',
+      segments: [makeSegment({ status: 'passed' })],
+    })
+    expect(ref.find('[data-feedback]').exists()).toBe(false)
+  })
+
+  it('空意见提交走现行换一段：不带请求体，提示沿用现行准备文案', async () => {
+    let body = 'unset'
+    server.use(
+      http.post(reopenUrl, async ({ request }) => {
+        body = await request.text()
+        return HttpResponse.json(null)
+      }),
+    )
+
+    const wrapper = mountTab({
+      mode: 'director',
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    await reopenButton(wrapper).trigger('click')
+    await settle()
+
+    // 空意见必须与 #398 之前的请求逐字一致：没有 feedback 请求体，服务端走原级联。
+    expect(body).toBe('')
+    expect(wrapper.text()).toContain('正在准备本段按需词')
+    expect(wrapper.text()).not.toContain('按意见改写')
+  })
+
+  it('带意见提交走改词路径：请求体带 feedback，卡片显示按意见改写', async () => {
+    let body: unknown = null
+    server.use(
+      http.post(reopenUrl, async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json(makeJob())
+      }),
+    )
+
+    const wrapper = mountTab({
+      mode: 'director',
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    await wrapper.find('[data-feedback]').setValue('  画面糊，人物脸崩  ')
+    await reopenButton(wrapper).trigger('click')
+    await settle()
+
+    // 意见两端空白由前端收掉（与后端受理时的 strip 同口径），正文原样进入 feedback。
+    expect(body).toEqual({ feedback: '画面糊，人物脸崩' })
+    expect(wrapper.text()).toContain('正在按你的意见改写本段提示词')
+    expect(wrapper.text()).toContain('按意见改写')
+  })
+
+  it('改词提交中重复点击只发一次请求', async () => {
+    let calls = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.post(reopenUrl, async () => {
+        calls += 1
+        await gate
+        return HttpResponse.json(makeJob())
+      }),
+    )
+
+    const wrapper = mountTab({
+      mode: 'director',
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    await wrapper.find('[data-feedback]').setValue('按意见改')
+    const button = reopenButton(wrapper)
+    await button.trigger('click')
+    await button.trigger('click')
+    // 第一发请求还在门后挂着：等它到达 handler，再断言第二下没有多发。
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toBe(1)
+
+    release()
+    await settle()
+    expect(calls).toBe(1)
+  })
+
+  it('改词失败时错误原样呈现，段状态仍为已通过', async () => {
+    const detail = '改词产出未通过校验（重写预算 3 次已用尽）；本段提示词保持原样'
+    server.use(http.post(reopenUrl, () => HttpResponse.json(makeJob())))
+
+    const wrapper = mountTab({
+      mode: 'director',
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    await wrapper.find('[data-feedback]').setValue('画面糊')
+    await reopenButton(wrapper).trigger('click')
+    await settle()
+    expect(wrapper.text()).toContain('正在按你的意见改写本段提示词')
+
+    // 失败发生在后台 job 里：快照把该 job 标成 failed，卡片按 job_id 认领并显示原话。
+    await wrapper.setProps({
+      jobs: [makeJob({ status: 'failed', detail, error_code: 'SegmentRewriteFailed' })],
+    })
+    await settle()
+
+    expect(wrapper.find('[role="alert"]').text()).toContain(detail)
+    expect(wrapper.text()).not.toContain('正在按你的意见改写本段提示词')
+    // 前端不自行改段状态：快照仍说 passed，卡片就仍显示已通过、入口仍可重提。
+    expect(wrapper.text()).toContain('已通过')
+    expect(wrapper.find('[data-feedback]').exists()).toBe(true)
   })
 
   it('reopen 被拒时原样呈现服务端原因', async () => {

@@ -12,6 +12,7 @@ import {
   type ActionItemOut,
   type ArtifactInfo,
   type Asset,
+  type JobSummary,
   type SegmentOut,
 } from '@/api/client'
 import Button from '@/components/ui/Button.vue'
@@ -49,6 +50,9 @@ const props = defineProps<{
   // 与后端 `cascade.affected_segments(follow_downstream=...)` 的判据同步，否则界面
   // 会告诉用户「后面全废了」，而实际后面的通过行还在。
   directorMode?: string
+  // 会话快照里的 job 列表（#398）：带意见改词是后台 job，失败原因只在该 job 的
+  // `detail` 里。卡片按提交时拿到的 job_id 认领，失败时原样显示服务端那句。
+  jobs?: JobSummary[]
 }>()
 
 const emit = defineEmits<{ refresh: [] }>()
@@ -98,20 +102,36 @@ function shotsLabel(shots: number[] | undefined): string {
   return shots && shots.length > 0 ? shots.map((shot) => `镜头 ${shot}`).join('、') : '—'
 }
 
-// 换一段（D7 §5.5 / #258；D8 §11 / #265）：两条新路线能力不同构——ref 只换视频，
-// 段词与段内参考素材子集一个字都不动；导演台是级联，第 N..末段一起作废。重交后
-// 照样重过双闸门。base 走不到这里（按钮不渲染，服务端也会 409）。
+// 换一段（D7 §5.5 / #258；D8 §11 / #265；#398 意见入口）：两条新路线能力不同构——
+// ref 只换视频，段词与段内参考素材子集一个字都不动；导演台是级联，第 N..末段一起
+// 作废。重交后照样重过双闸门。base 走不到这里（按钮不渲染，服务端也会 409）。
 const reopening = ref(false)
 const reopenError = ref<string | null>(null)
+// 意见原话（#398）：只在导演台已通过段出现。留空＝现行原词重掷；填写＝带意见改词。
+// ref 的换一段只换视频、不动段词，后端对带意见的 ref 请求回 409，所以入口按
+// isDirector 收起，不在 ref 上摆一个必然失败的键。
+const feedback = ref('')
+// 改词是后台 job：POST 只拿到 job 摘要，成败要等后续快照里的同一 job_id。这两个
+// 本地量只做「自己提交的那轮 job 的认领与提示」，不是新的业务状态——段状态仍只
+// 来自快照，失败时前端不改它（spec #394「段保持已通过」）。
+const rewriteJobId = ref<string | null>(null)
+const rewriting = ref(false)
 // 导演台换段没有立刻返回的待办：段任务在后台重生成按需词，然后才挂视频待办。
 // 待办出现（或段进入等视频）就收起这句提示，刷新本身仍由快照/SSE 驱动。
 const preparing = ref(false)
 // i2v 多段的重跑不级联（#384 / #386）：第 k 段重出只作废自己，后面的段保持通过。
-const preparingHint = computed(() =>
-  props.directorMode === 'i2v'
+// 改词轮（#398）复用同一个「准备中」提示通道，文案点名正在按意见改写——两句都
+// 是展示层文字，背后没有第二套状态机。
+const preparingHint = computed(() => {
+  if (rewriting.value) {
+    // 票面字面「正在按你的意见改写本段提示词」原样给用户；后半句让「按意见改写」
+    // 这个短语也出现在文案里（AC 明确要求含这四个字），并说明这段时间在干什么。
+    return '正在按你的意见改写本段提示词…按意见改写需要几分钟，完成后会重新打包并挂出本段视频待办。'
+  }
+  return props.directorMode === 'i2v'
     ? '正在重出本段按需词…只会作废本段，其余段仍算通过。完成后会挂出本段视频待办。'
-    : '正在准备本段按需词…完成后会挂出本段视频待办。',
-)
+    : '正在准备本段按需词…完成后会挂出本段视频待办。'
+})
 
 async function reopen(): Promise<void> {
   if (reopening.value) {
@@ -119,11 +139,26 @@ async function reopen(): Promise<void> {
   }
   reopening.value = true
   reopenError.value = null
+  // 两端空白由前端先收掉（与后端受理时的 strip 同口径）：空/纯空白一律按空意见
+  // 走现行级联，只有真有内容才进 feedback 请求体。
+  const opinion = feedback.value.trim()
+  rewriting.value = opinion !== ''
+  rewriteJobId.value = null
   try {
-    await reopenSegment(props.sessionId, props.segment.index, newIdempotencyKey())
+    const result = await reopenSegment(
+      props.sessionId,
+      props.segment.index,
+      newIdempotencyKey(),
+      opinion,
+    )
+    if (rewriting.value && result !== null && 'job_id' in result) {
+      // 带意见走改词 job：响应是 job 摘要（ActionItemOut 带 item_id，不会混淆）。
+      rewriteJobId.value = result.job_id
+    }
     preparing.value = props.isDirector
     emit('refresh')
   } catch (error) {
+    rewriting.value = false
     // 服务端原因原样呈现：会话忙、段未通过、路线不支持、路径越界各有各的话。
     reopenError.value = errorMessage(error, '换一段失败，请稍后重试。')
   } finally {
@@ -131,10 +166,44 @@ async function reopen(): Promise<void> {
   }
 }
 
+// 改词 job 的结果只认自己提交的那一个：job 摘要里没有段号，按 job_id 认领最稳。
+// 失败显示该 job 的 `detail` 原文（服务端给全的校验/调用原因）；成功收起提示并清空
+// 意见——这一段已经按它改过了，留着会让下一轮误以为是新意见。
+const rewriteJob = computed(() => {
+  if (rewriteJobId.value === null) {
+    return null
+  }
+  return (props.jobs ?? []).find((job) => job.job_id === rewriteJobId.value) ?? null
+})
+
+watch(rewriteJob, (job) => {
+  if (job === null) {
+    return
+  }
+  if (job.status === 'succeeded') {
+    rewriting.value = false
+    preparing.value = false
+    feedback.value = ''
+    return
+  }
+  if (job.status === 'failed' || job.status === 'cancelled' || job.status === 'interrupted') {
+    rewriting.value = false
+    preparing.value = false
+    // 服务端原话原样呈现；没记 detail 时退回错误码，不留一块空白装成界面漏了。
+    reopenError.value = job.detail?.trim() || job.error_code || '改词失败，服务端未记录原因。'
+  }
+})
+
 watch(
   () => [props.segment.status, props.item?.item_id] as const,
   ([status, itemId]) => {
     if (itemId || status === 'waiting_video') {
+      preparing.value = false
+    }
+    // 改词成功时段会离开 passed（回 pending，随后挂新待办）。即便快照里还没出现
+    // 那条 succeeded 的 job，也不能继续挂着「正在改写」；空意见换段的旧路径不变。
+    if (rewriting.value && props.segment.status !== 'passed') {
+      rewriting.value = false
       preparing.value = false
     }
   },
@@ -302,6 +371,18 @@ async function submitVideo(): Promise<void> {
         {{ reopening ? '正在换段…' : '换一段' }}
       </Button>
     </header>
+    <!-- 意见入口（#398 / spec #394）：只在导演台的已通过段出现。留空＝现行「换一段」
+         原词重掷；填写＝改词 job。未通过段维持交视频路径，ref 不摆这条边（后端回 409）。 -->
+    <label v-if="canResubmit && segment.status === 'passed' && isDirector" class="field feedback">
+      <span>对这段成片的意见（留空＝原词重掷，填写＝按意见改词）</span>
+      <textarea
+        v-model="feedback"
+        data-feedback
+        rows="2"
+        :disabled="reopening"
+        placeholder="例如：人物脸部糊、运镜太快、背景穿帮…"
+      ></textarea>
+    </label>
     <ErrorNotice v-if="reopenError" :message="reopenError" />
     <p v-if="preparing" role="status" class="muted">{{ preparingHint }}</p>
     <!-- 导演台的帧执行契约（#262）：声明帧 → 导出帧两个数都给；引导与给图清单都从
@@ -673,6 +754,27 @@ async function submitVideo(): Promise<void> {
   flex-direction: column;
   gap: var(--space-1);
   max-width: 22rem;
+}
+/* 意见输入（#398）：与「换一段」同一条操作带；沿用 .field 的竖排标签，输入框用
+   发光线描边而不是实底，与片段落的铭牌语法一致。 */
+.feedback {
+  max-width: 34rem;
+}
+.feedback textarea {
+  padding: var(--space-2);
+  border: 1px solid var(--color-rule-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  resize: vertical;
+}
+.feedback textarea:focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 2px;
+}
+.feedback textarea:disabled {
+  opacity: 0.6;
 }
 .upload {
   display: flex;

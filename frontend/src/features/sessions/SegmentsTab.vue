@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { ActionItemOut, ArtifactInfo, Asset, SegmentOut } from '@/api/client'
+import type { ActionItemOut, ArtifactInfo, Asset, JobSummary, SegmentOut } from '@/api/client'
 
 import {
   bridgeFrameName,
@@ -27,6 +27,9 @@ const props = defineProps<{
   directorNotes?: string[]
   // 导演台生成模式（#386）：i2v 多段重跑只作废本段，段落文案要按模式区分。
   directorMode?: string
+  // 会话快照里的 job 列表（#398）：段卡按提交时拿到的 job_id 认领改词 job，失败时
+  // 原样显示服务端原因。可选——既有 base/ref 用例与调用方不传它。
+  jobs?: JobSummary[]
 }>()
 
 const passedCount = computed(
@@ -120,6 +123,7 @@ function startFrameFor(index: number): ArtifactInfo | null {
           :can-resubmit="canResubmit"
           :is-director="isDirector"
           :director-mode="directorMode ?? ''"
+          :jobs="jobs ?? []"
           @refresh="emit('refresh')"
         />
       </li>
