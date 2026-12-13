@@ -74,9 +74,17 @@ def _png(seed: int = 0) -> bytes:
 def _stage1_state(names: tuple[str, ...]) -> dict:
     return {
         "script": "分场剧本：橘猫蹲在窗台，台灯亮着。",
+        # 镜头行正文走**语义名**（段子集判据的种子口）：写英文 the cat/the lamp
+        # 子集就只剩标签种子、算不出逐段子集；subject_defs 补同形定义块
+        # （#410 后取材从 state 现拼，夹具必须带齐这两份事实）。
         "shot_table": (
-            "[Shot 1] At 00:00.000, a medium shot of the cat by the window.\n"
-            "[Shot 2] At 00:09.000, a closer shot of the lamp flickering."),
+            "[Shot 1] At 00:00.000, a medium shot of 橘猫 by the window.\n"
+            "[Shot 2] At 00:09.000, a closer shot of 台灯 flickering."),
+        "subject_defs": (
+            "<Subject 1> 橘猫:\n"
+            "a photo of <Picture 1>, an orange cat sitting on the windowsill.\n"
+            "<Subject 2> 台灯:\n"
+            "a photo of <Picture 2>, a warm desk lamp."),
         "character_image_prompts": [
             {"name": name, "positive_prompt": f"{name} 的画面",
              "negative_prompt": "", "locked_features": []}
@@ -264,10 +272,10 @@ def ref_app(tmp_path, monkeypatch):
     def fake_stage1(brief, config, **kwargs):
         return _stage1_state((CAT, LAMP)), None, None
 
-    def fake_stage2(state, brief, config, **kwargs):
-        updated = dict(state)
-        updated["final_prompt"] = WHOLE_PROMPT
-        return updated, WHOLE_PROMPT
+    # run_stage2 已于 #410 全删（墓碑存根）：本 fixture 不再桩它。收尾取材走
+    # _ref_material_text 从 state 现拼（shot_table/subject_defs 已在夹具里），
+    # 桩 WHOLE_PROMPT 的旧 final_prompt 回填面不存在，留着只会误导后来人
+    # 以为段规划还读它。
 
     def fake_plan_segments(shot_table, total_s, llm, *, mode="base", **kwargs):
         harness.plan_calls.append({"mode": mode, "kwargs": kwargs})
@@ -284,7 +292,6 @@ def ref_app(tmp_path, monkeypatch):
             "overall_soundscape:\nrain\n\nnon_diegetic_music:\nN/A\n")
 
     monkeypatch.setattr(pipeline, "run_stage1", fake_stage1)
-    monkeypatch.setattr(pipeline, "run_stage2", fake_stage2)
     # ref_segments 在模块导入时绑定了 plan_segments，必须打在它那份引用上
     # （打 ``segment_planner.plan_segments`` 不会影响已绑定的名字）。
     monkeypatch.setattr(ref_segments, "plan_segments", fake_plan_segments)
@@ -328,14 +335,28 @@ def test_ref_planning_uses_ref_route_and_writes_segment_product(ref_app):
 
 
 def test_ref_short_film_is_a_single_segment_direct_output(ref_app):
-    """12 秒 ref 走「1 段」：规划不拆段，段词就是整片提示词原样。"""
+    """12 秒 ref 走「1 段」：不调规划模型直出，段词即取材全文原样（#410 后形态）。
+
+    原断言钉「段词 == 整片 WHOLE_PROMPT」——整片组装已于 #410 删除，直出段词
+    改为 ``_ref_material_text`` 从 state 现拼的取材文本（六段头从常量派生、
+    段落空节只剩段头）。断言面改钉三件事：不调规划（plan_calls 空）、段词含
+    两镜镜头行原文（切点事实源没丢）、六段头顺序与 REF_SECTIONS 同源常量
+    一致——取材拼错任一节头都会红，不再钉整片字面量。
+    """
+    from minimax_h3_prompt.tools.h3_validator import REF_SECTIONS
+
     harness, _app = ref_app
     detail = harness.to_segment_todo(12.0, (CAT, LAMP))
 
     assert len(detail["segments"]) == 1
     segment = detail["segments"][0]
     assert (segment["start_s"], segment["end_s"]) == (0, 12)
-    assert harness.artifact_text("segments/segment-01.md") == WHOLE_PROMPT
+    text = harness.artifact_text("segments/segment-01.md")
+    assert text.strip()
+    heads = [line.split(":", 1)[0] for line in text.splitlines()
+             if line.startswith(tuple(f"{name}:" for name in REF_SECTIONS))]
+    assert heads == list(REF_SECTIONS)
+    assert "橘猫 by the window" in text and "台灯 flickering" in text
     assert harness.plan_calls == []
 
 
@@ -531,9 +552,12 @@ def test_rebuild_ref_job_reads_plan_from_disk_without_replanning(
 
     prepared = ref_segments.prepare_ref_segmentation(
         whole_prompt=WHOLE_PROMPT, total_s=18, out_dir=tmp_path, llm=None)
-    (tmp_path / "video-prompt.md").write_text(WHOLE_PROMPT, encoding="utf-8")
+    # 续跑取材双口径（#410）：盘上存档优先、缺了用传入的 whole_prompt 现拼。
+    # 本条钉「不调规划模型重建」这一件，取材走传入面（与工作台 ``_ref_material_text``
+    # 输出同形）——旧会话 video-prompt.md 兼容读法由 test_wizard_ref_resume 钉住，
+    # 这里不落存档文件，避免把已删交付形态误钉成现行路径。
     rebuilt = ref_segments.load_ref_segments_for_resume(
-        tmp_path, total_s=18, llm=None)
+        tmp_path, total_s=18, llm=None, whole_prompt=WHOLE_PROMPT)
 
     assert [plan.to_dict() for plan in rebuilt.plans] == [
         plan.to_dict() for plan in prepared.plans]
