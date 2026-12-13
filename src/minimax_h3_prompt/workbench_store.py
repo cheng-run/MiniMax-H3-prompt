@@ -94,6 +94,11 @@ _LEGACY_STATUS = {
 # 让「按什么形态读」与「算不算产物」各说各话。
 # 产物名字是契约的一部分：登记表、执行器写盘与用例都从这些常量取，不各写一份字面量
 # （「守卫形态要从常量派生」——字面重抄在改名时会静默指到旧名字）。
+# ``video-prompt.md`` 与下面两件摘要曾是阶段 2 交付三件套；整片组装出口随
+# #410 全删后**已无当前生产者**（``api.jobs._execute_stage2`` 明说三件套不再产）。
+# 常量与登记条目保留只作旧会话兼容读路径：盘面已有旧文件仍可列清单、可读正文；
+# 若在此摘登记，旧会话的最终提示词与摘要会从清单消失、content 端点回 404。
+# 新增生产者不许复活这三个名字——新口径是逐镜文件与段文件（见上 ``per_shot_prompt``）。
 ARTIFACT_VIDEO_PROMPT = "video-prompt.md"
 # 新主干逐镜产物（#406 / ADR 0045）：每镜一份 ``shots/shot-NN.md``，kind
 # ``per_shot_prompt``。它不是 ``segment_prompt``（那是旧链整片机械拆段的执行段
@@ -118,6 +123,8 @@ ARTIFACT_SHOT_TABLE = "shot-table.md"
 ARTIFACT_FIRST_FRAME_PROMPT = "first-frame-prompt.md"
 ARTIFACT_LAST_FRAME_PROMPT = "last-frame-prompt.md"
 # 阶段 2 的中文摘要两件：``video-prompt.md`` 的展示层提炼（向导与工作台共用同一格式）。
+# 同 ``ARTIFACT_VIDEO_PROMPT`` 的兼容保留口径——当前管线不再产出，登记条目只保
+# 旧盘面文件可列可读（#412）。
 ARTIFACT_SUMMARY_MARKDOWN = "summary-zh.md"
 ARTIFACT_SUMMARY_JSON = "summary-zh.json"
 # 成片（D6 §9）：拼接成功后登记，仍是既有 ``video`` kind 与 ``video/mp4`` 媒体类型。

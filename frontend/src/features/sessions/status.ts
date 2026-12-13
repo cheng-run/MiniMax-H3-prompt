@@ -85,8 +85,11 @@ export function stepLabel(step: string | null | undefined): string | null {
 }
 
 // 内部节点名 → 中文标签的**唯一映射**（#272）：节点名来自 `job.progress` 的
-// `node`，取值与后端 `graph.pipeline._STAGE1_CHAIN` / `_STAGE2_CHAIN` 及各
-// `*_NODE` 常量同源。未知节点一律回退原名（不隐藏），所以这张表只补「认得出来的」。
+// `node`，取值与后端 `graph.pipeline._STAGE1_CHAIN` / `_MAIN_STREAM_STAGE1_CHAIN`
+// 及各 `*_NODE` 常量同源。未知节点一律回退原名（不隐藏），所以这张表只补
+// 「认得出来的」。整片组装两节点（``prompt_engineer`` / ``finalize``）已随
+// #410 全删，标签同批摘除——留着只会让已完成会话的旧进度事件还翻得出中文名，
+// 看起来像这两个节点还在管线里。
 const NODE_LABELS: Record<string, string> = {
   producer: '制片',
   director: '导演',
@@ -97,8 +100,13 @@ const NODE_LABELS: Record<string, string> = {
   storyboard: '分镜',
   parallel_visual: '视听设计',
   fl2va_frame_prompts: '首尾帧提示词',
-  prompt_engineer: '视频正文',
-  finalize: '终检',
+  // 新主干链（#406/#407）：镜头表定版 → QC 三门 → 逐镜写词，节点名与
+  // ``_MAIN_STREAM_STAGE1_CHAIN`` 同源；缺标签时进度行只剩英文原名。
+  mainstream_shots: '镜头表定版',
+  qc_pre: 'QC 前检',
+  qc_post: 'QC 词检',
+  qc_sequence: 'QC 序列检',
+  per_shot_prompts: '逐镜写词',
   asset_write: '素材出词',
   asset_proofread: '素材校对',
   asset_reword: '素材改词',

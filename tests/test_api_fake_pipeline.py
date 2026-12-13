@@ -84,7 +84,7 @@ def test_fake_pipeline_is_off_by_default(workbench, monkeypatch):
 
 def test_fake_pipeline_runs_both_stages_without_building_any_model(
         workbench, monkeypatch):
-    """开桩后 FL2VA 全闭环：阶段 1 出 4 个产物、交帧后阶段 2 出提示词，全程不建模型。"""
+    """开桩后 FL2VA 全闭环：阶段 1 出 4 个产物、交帧后完成且零整片产物，全程不建模型。"""
     monkeypatch.setenv(ENV, "1")
     root, _model = workbench
 
@@ -137,25 +137,20 @@ def test_fake_pipeline_runs_both_stages_without_building_any_model(
         _wait_job(client, session_id, submitted.json()["job_id"])
 
         final = client.get(f"/api/v1/sessions/{session_id}").json()
-        prompt = client.get(
-            f"/api/v1/artifacts/{session_id}/video-prompt.md/content")
-        summary_md = client.get(
-            f"/api/v1/artifacts/{session_id}/summary-zh.md/content")
-        summary_json = client.get(
-            f"/api/v1/artifacts/{session_id}/summary-zh.json/content")
 
     assert final["status"] == "completed"
-    assert prompt.status_code == 200 and "桩管线" in prompt.text
-    # D4-AC14 的交付三件套在桩上同样成立：摘要两件与提示词一起登记、正文可读。
+    # 整片三件套已随 #410 全删（#412 收口）：桩与真实同口径——完成且零整片
+    # 产物，而不是「桩上仍成立」。只翻期望不断言缺席，会漏掉桩偷偷还产的回归。
     names = {item["name"] for item in final["artifacts"]}
-    assert {"video-prompt.md", "summary-zh.md", "summary-zh.json"} <= names
-    assert summary_md.status_code == 200 and "桩管线摘要" in summary_md.text
-    assert summary_json.status_code == 200
-    assert json.loads(summary_json.text)["overall"].startswith("《雨夜旧信》")
-    # 桩读图读的是用户提交的帧位：首尾都交了，两条描述都在。
+    assert {"video-prompt.md", "summary-zh.md", "summary-zh.json"}.isdisjoint(names)
+    assert {"script.md", "shot-table.md",
+            "first-frame-prompt.md", "last-frame-prompt.md"} <= names
+    # 交帧事实记进 ``frame_images``（#412）：整片删除后收尾不再读图回写
+    # ``fl2va_frame_descriptions``（ADR 0045 决定 4），断言对象随口径换到帧记录；
+    # 两条都在才算「首尾都交了」被收尾如实记下。
     state = json.loads(
         (root / Path(session_id) / SESSION_FILENAME).read_text(encoding="utf-8"))
-    roles = {entry["role"] for entry in state["stage_state"]["fl2va_frame_descriptions"]}
+    roles = {entry["role"] for entry in state["stage_state"]["frame_images"]}
     assert roles == {"first", "last"}
 
 

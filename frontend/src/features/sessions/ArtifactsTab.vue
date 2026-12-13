@@ -28,18 +28,18 @@ const props = defineProps<{
 interface FileEntry {
   name: string
   label: string
-  primary?: boolean
   artifact: ArtifactInfo
 }
 
 const byName = computed(() => new Map(props.artifacts.map((item) => [item.name, item])))
 
+// 不再标「主文件」（#412）：整片出口删除后没有一份当前生产的主提示词，
+// 旧会话的 ``video_prompt`` 只作兼容读路径——标主会误导以为它仍是交付正本。
 function grouped(group: ArtifactGroup): FileEntry[] {
   return sortArtifacts(props.artifacts.filter((item) => artifactGroup(item) === group)).map(
     (artifact) => ({
       name: artifact.name,
       label: artifactLabel(artifact),
-      primary: artifact.kind === 'video_prompt',
       artifact,
     }),
   )
@@ -200,12 +200,7 @@ function noteDownload(name: string): void {
         class="group"
       >
         <h2>交付文本</h2>
-        <article
-          v-for="file in deliverableFiles"
-          :key="file.name"
-          class="artifact"
-          :class="{ 'artifact--primary': file.primary }"
-        >
+        <article v-for="file in deliverableFiles" :key="file.name" class="artifact">
           <header class="artifact__head">
             <h3>
               {{ file.label }}<span class="file-name">{{ file.name }}</span>
@@ -221,12 +216,11 @@ function noteDownload(name: string): void {
             <button
               type="button"
               class="copy"
-              :class="{ 'copy--primary': file.primary }"
               :data-copy="file.name"
               :disabled="states[file.name]?.loading || Boolean(states[file.name]?.error)"
               @click="copyArtifact(file.name)"
             >
-              {{ copiedName === file.name ? '已复制' : file.primary ? '复制最终提示词' : '复制' }}
+              {{ copiedName === file.name ? '已复制' : '复制' }}
             </button>
             <a
               class="download"
@@ -353,10 +347,6 @@ function noteDownload(name: string): void {
   padding-top: var(--space-3);
   border-top: 1px solid var(--color-rule);
 }
-/* 主产物是要抄走的那一份：上缘换成钠黄，仍是一条线而不是盒子。 */
-.artifact--primary {
-  border-top-color: var(--color-signal);
-}
 .artifact__head {
   display: flex;
   align-items: baseline;
@@ -412,16 +402,6 @@ function noteDownload(name: string): void {
 }
 .copy:disabled {
   cursor: not-allowed;
-}
-/* 主复制按钮：钠黄描边 + 钠黄字，仍是 2px 圆角的小碑，不做实心块。 */
-.copy--primary {
-  border-color: var(--color-signal);
-  color: var(--color-signal);
-  font-weight: 500;
-}
-.copy--primary:hover {
-  color: var(--color-signal);
-  border-color: var(--color-signal);
 }
 .download {
   text-decoration: none;

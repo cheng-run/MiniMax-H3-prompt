@@ -21,6 +21,9 @@ function makeArtifact(name: string, kind: string): ArtifactInfo {
   }
 }
 
+// video_prompt 与摘要两件是**旧会话兼容夹具**（#412）：当前管线自 #410 起
+// 不再生产它们，但旧盘面文件仍要能列出与复制——留夹具是验这条读路径，
+// 不是暗示它们还在产出（无生产者断言在后端用例里）。
 const ARTIFACTS: ArtifactInfo[] = [
   makeArtifact('script.md', 'script'),
   makeArtifact('shot-table.md', 'shot_table'),
@@ -85,7 +88,7 @@ describe('产物分区', () => {
     expect(wrapper.get('[data-group="deliverable"]').text()).toContain('最终提示词')
   })
 
-  it('复制最终提示词写入剪贴板并给出成功反馈', async () => {
+  it('复制交付文本写入剪贴板并给出成功反馈（旧整片词夹具仍可复制）', async () => {
     const { wrapper } = await mountTab()
     await vi.waitFor(() => {
       expect(wrapper.text()).toContain('H3 视频提示词')

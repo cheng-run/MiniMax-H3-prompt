@@ -148,19 +148,19 @@ describe('buildProgress：base 短视频', () => {
         actionItems: actions('stage1_review', 'resolved'),
         artifacts: [
           {
-            artifact_id: 'sess-1/video-prompt.md',
-            name: 'video-prompt.md',
-            kind: 'video_prompt',
+            artifact_id: 'sess-1/segments/shot-01.md',
+            name: 'segments/shot-01.md',
+            kind: 'segment_prompt',
             bytes: 10,
             created_at: new Date(start).toISOString(),
           },
         ],
         progress: {
-          stage: 'stage2',
-          node: 'finalize',
+          stage: 'stage1',
+          node: 'qc_sequence',
           status: 'done',
           startedAt: null,
-          previousNode: 'prompt_engineer',
+          previousNode: 'qc_post',
         },
       }),
     )
@@ -464,7 +464,7 @@ describe('buildProgress：ref 路线', () => {
         status: 'running',
         refs: refItems(2),
         actionItems: [assetAction(1, 'resolved'), assetAction(2, 'resolved')],
-        artifacts: [artifact('video_prompt', 'video-prompt.md')],
+        artifacts: [artifact('segment_prompt', 'segments/shot-01.md')],
       }),
     )
 
@@ -534,7 +534,7 @@ describe('buildProgress：ref 路线', () => {
           assetAction(2, 'resolved'),
           ...actions('segment_video'),
         ],
-        artifacts: [artifact('video_prompt', 'video-prompt.md')],
+        artifacts: [artifact('segment_prompt', 'segments/shot-01.md')],
       }),
     )
 

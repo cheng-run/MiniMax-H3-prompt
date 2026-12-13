@@ -393,8 +393,10 @@ const pendingMainstreamPromptReview = computed(
       (item) => item.kind === 'mainstream_prompt_review' && item.status === 'pending',
     ) ?? null,
 )
+// 按 kind 取镜头表（#412）：文件名住在后端登记表，前端按名字找等于第二份
+// 契约，改名时这里会静默取空（守卫 ``test_frontend_artifact_names`` 钉此）。
 const mainstreamShotTableArtifact = computed(
-  () => (data.value?.artifacts ?? []).find((artifact) => artifact.name === 'shot-table.md') ?? null,
+  () => (data.value?.artifacts ?? []).find((artifact) => artifact.kind === 'shot_table') ?? null,
 )
 const perShotPromptArtifacts = computed(() =>
   (data.value?.artifacts ?? [])

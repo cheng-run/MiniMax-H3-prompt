@@ -99,26 +99,34 @@ def _wait_job(client: TestClient, session_id: str, job_id: str,
 # 阶段 2 交付：产物登记与文本内容读取（D2-AC7）
 # ---------------------------------------------------------------------------
 
-def test_completed_session_registers_video_prompt_and_content_matches_disk(workbench):
+def test_completed_session_no_longer_registers_whole_film_trio(workbench):
+    """整片组装出口已随 #410 全删（#412 收口）：完成会话盘面不许再有整片三件套。
+
+    断言落在**盘面集合**上而不是接口自证：阶段 1 产物（script/shot-table）仍在，
+    而 video-prompt.md 与摘要两件既不在清单里、文件也不落盘——只断言接口没列
+    会漏掉「接口没列但文件偷偷写了」的半删状态。
+    """
     app, _model, root = workbench
     with workbench_client(app) as client:
         session_id = _run_to_completed(client)
 
         detail = client.get(f"/api/v1/sessions/{session_id}").json()
-        artifact = {item["name"]: item for item in detail["artifacts"]}["video-prompt.md"]
-        on_disk = (root / Path(session_id) / "video-prompt.md").read_text(encoding="utf-8")
+        names = {item["name"]: item for item in detail["artifacts"]}
 
-        resp = client.get(
-            f"/api/v1/artifacts/{artifact['artifact_id']}/content")
-
+    session_dir = root / Path(session_id)
+    for retired in ("video-prompt.md", "summary-zh.md", "summary-zh.json"):
+        assert retired not in names, f"已删整片产物仍在清单里：{retired}"
+        assert not (session_dir / retired).exists(), f"已删整片产物仍落盘：{retired}"
+    assert {"script.md", "shot-table.md"} <= set(names)
+    # 阶段 1 文本产物仍走 content 端点读回且与盘面一致（登记读路径未断）。
+    script = names["script.md"]
+    on_disk = (session_dir / "script.md").read_text(encoding="utf-8")
+    with workbench_client(app) as client:
+        resp = client.get(f"/api/v1/artifacts/{script['artifact_id']}/content")
     assert resp.status_code == 200, resp.text
-    assert resp.headers["content-type"].startswith("text/plain")
-    assert resp.text == on_disk
-    assert artifact["artifact_id"] == f"{session_id}/video-prompt.md"
-    assert artifact["kind"] == "video_prompt"
-    assert artifact["bytes"] == len(on_disk.encode("utf-8"))
-    assert artifact["created_at"]
-    assert on_disk.strip()
+    assert resp.text == on_disk and on_disk.strip()
+    assert script["artifact_id"] == f"{session_id}/script.md"
+    assert script["kind"] == "script"
 
 
 def test_artifact_created_event_is_recorded_with_the_registered_id(workbench):
@@ -131,19 +139,23 @@ def test_artifact_created_event_is_recorded_with_the_registered_id(workbench):
         encoding="utf-8").splitlines()
     events = [json.loads(line) for line in lines if line.strip()]
     created = [event for event in events if event["type"] == "artifact.created"]
-    video_prompt = [event for event in created
-                    if event["payload"]["name"] == "video-prompt.md"]
+    script_events = [event for event in created
+                     if event["payload"]["name"] == "script.md"]
 
-    # D4 起阶段 1 也会登记中间产物（script.md 等），所以这里不数总数，
-    # 只钉住阶段 2 交付物那一条。
-    assert len(video_prompt) == 1
-    assert video_prompt[0]["session_id"] == session_id
-    assert video_prompt[0]["seq"] <= detail["last_event_seq"]
-    assert video_prompt[0]["payload"] == {
-        "artifact_id": f"{session_id}/video-prompt.md",
-        "kind": "video_prompt",
-        "name": "video-prompt.md",
+    # 整片出口删除后（#410/#412）阶段 2 不再登记交付物：这里钉阶段 1 的
+    # script.md 那一条，并同时钉已删三件套零事件——只翻期望不断言缺席，
+    # 半删状态（还发事件、接口没列）会从这条用例里漏出去。
+    assert len(script_events) == 1
+    assert script_events[0]["session_id"] == session_id
+    assert script_events[0]["seq"] <= detail["last_event_seq"]
+    assert script_events[0]["payload"] == {
+        "artifact_id": f"{session_id}/script.md",
+        "kind": "script",
+        "name": "script.md",
     }
+    retired_names = {"video-prompt.md", "summary-zh.md", "summary-zh.json"}
+    assert not [event for event in created
+                if event["payload"]["name"] in retired_names]
     # 产物事件在阶段 2 的 job.succeeded 之前：先有交付物，才有「完成」。
     types = [event["type"] for event in events]
     assert types.index("artifact.created") < len(types) - 1
@@ -151,20 +163,24 @@ def test_artifact_created_event_is_recorded_with_the_registered_id(workbench):
 
 
 def test_text_artifact_over_one_mib_is_413(workbench):
-    """上限是 spec §10 的 1 MiB；边界值按字面取，不跟实现常量走。"""
+    """上限是 spec §10 的 1 MiB；边界值按字面取，不跟实现常量走。
+
+    钉在 script.md 上（#412）：整片词已删，拿它当被测文本产物会先 KeyError
+    在前置断言上，测不到上限本身。
+    """
     app, _model, root = workbench
     limit = 1024 * 1024
     with workbench_client(app) as client:
         session_id = _run_to_completed(client)
-        path = root / Path(session_id) / "video-prompt.md"
+        path = root / Path(session_id) / "script.md"
 
         path.write_text("a" * (limit + 1), encoding="utf-8")
         too_large = client.get(
-            f"/api/v1/artifacts/{session_id}/video-prompt.md/content")
+            f"/api/v1/artifacts/{session_id}/script.md/content")
 
         path.write_text("a" * limit, encoding="utf-8")
         at_limit = client.get(
-            f"/api/v1/artifacts/{session_id}/video-prompt.md/content")
+            f"/api/v1/artifacts/{session_id}/script.md/content")
 
     assert too_large.status_code == 413
     assert too_large.headers["content-type"].startswith("application/problem+json")
@@ -191,8 +207,9 @@ def test_video_artifact_is_listed_and_readable(workbench):
 
     assert listed.status_code == 200, listed.text
     by_name = {item["name"]: item for item in listed.json()}
-    # 阶段 1 的中间产物也在清单里（D4）；这里只钉住阶段 2 交付物与成片两条。
-    assert {"video-prompt.md", "final.mp4"} <= set(by_name)
+    # 阶段 1 中间产物与成片同列（整片三件套自 #410 起不再产，#412）。
+    assert {"script.md", "shot-table.md", "final.mp4"} <= set(by_name)
+    assert "video-prompt.md" not in by_name
     assert by_name["final.mp4"]["kind"] == "video"
     assert by_name["final.mp4"]["bytes"] == len(payload)
     assert by_name["final.mp4"]["artifact_id"] == f"{session_id}/final.mp4"

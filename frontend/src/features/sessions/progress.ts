@@ -174,7 +174,11 @@ interface RouteFacts {
   hasResolvedReview: boolean
   hasResolvedStart: boolean
   scriptArtifact: boolean
-  videoPromptArtifact: boolean
+  // 阶段 2 已发生的产物事实：旧整片词（#410 已删出口，只作旧会话兼容）与
+  // 现行段词（``segment_prompt``，段规划/写段后落盘）同属这一档——新会话
+  // 永远没有整片词那一件，主锚点仍是段词与 ``totalSegments``；整片词只兜
+  // 旧盘面的「阶段 2 已发生」读数，不因它在而假装整片词还在产（#412）。
+  stage2Artifact: boolean
   directorPackArtifact: boolean
   totalSegments: number
   passedSegments: number
@@ -205,7 +209,9 @@ function routeFacts(input: ProgressInput): RouteFacts {
     hasResolvedReview: hasResolved(input.actionItems, 'stage1_review'),
     hasResolvedStart: hasResolved(input.actionItems, 'director_start_image'),
     scriptArtifact: input.artifacts.some((artifact) => artifact.kind === 'script'),
-    videoPromptArtifact: input.artifacts.some((artifact) => artifact.kind === 'video_prompt'),
+    stage2Artifact: input.artifacts.some(
+      (artifact) => artifact.kind === 'video_prompt' || artifact.kind === 'segment_prompt',
+    ),
     directorPackArtifact: input.artifacts.some((artifact) => artifact.kind === 'director_pack'),
     totalSegments: input.segments.length,
     passedSegments: input.segments.filter((segment) => segment.status === 'passed').length,
@@ -254,8 +260,8 @@ function baseCurrentKey(input: ProgressInput, facts: RouteFacts): string | null 
       facts.pendingFrame ||
       facts.pendingSegmentVideo ||
       total > 0 ||
-      facts.videoPromptArtifact)
-  const stage2Done = stageRank >= 4 || total > 0 || facts.videoPromptArtifact
+      facts.stage2Artifact)
+  const stage2Done = stageRank >= 4 || total > 0 || facts.stage2Artifact
 
   if (facts.pendingReview) {
     return 'review'
@@ -315,7 +321,7 @@ function refCurrentKey(input: ProgressInput, facts: RouteFacts): string | null {
     return 'segment_loop'
   }
   // 阶段 2 已经开始（产物或流上最后一条阶段标签都算）。
-  if (facts.videoPromptArtifact || stageRank >= 2) {
+  if (facts.stage2Artifact || stageRank >= 2) {
     return 'stage2'
   }
   // 补交待办出现过且已不在等（不 pending）＝循环走完、补交也落定了：下一步就是
@@ -406,7 +412,7 @@ function refAssetProgress(
   if (pending) {
     // 等待的这件还没交：已过件数就是它前面那几件。
     passed = (pending.asset_index ?? 1) - 1
-  } else if (facts.videoPromptArtifact || facts.totalSegments > 0) {
+  } else if (facts.stage2Artifact || facts.totalSegments > 0) {
     // 已进阶段 2／段循环：素材循环整个收尾了。
     passed = total
   } else if (facts.progressActive && facts.node === 'asset_proofread') {
