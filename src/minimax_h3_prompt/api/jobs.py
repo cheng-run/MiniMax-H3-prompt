@@ -3037,15 +3037,19 @@ class JobRunner:
         """线程里跑的阶段 1；节点边界同时是取消检查点与增量落盘点。"""
         if self.fake_pipeline:
             return self._execute_stage1_fake(session_id, job_id, cancel_event)
-        from ..graph.pipeline import _STAGE1_CHAIN, run_stage1
+        from ..graph.pipeline import _stage1_chain_for, run_stage1
 
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
+        # 链按 brief 选（#406）：续跑落点、进度节拍与真实图必须认同一条链。
+        # 这份链还被 ``_resume_step`` 的事实判定复用（同一函数、同一份数据），
+        # 只在执行点选链会让进度条认旧链、图认新链（两套口径）。
+        full_chain = _stage1_chain_for(session.brief)
         state = dict(session.stage_state)
         last_completed = str((state.get("_progress") or {}).get("last_completed_node", ""))
-        planned = step_machine.stage1_resume(tuple(_STAGE1_CHAIN), last_completed)
+        planned = step_machine.stage1_resume(tuple(full_chain), last_completed)
         resume_from = (
             planned.node if planned.reason == step_machine.RESUME_FROM_NODE else None)
         # 链上已跑完且没有常识质检要补：没有剩下的事可做，别再整条重跑（D2-AC9）。
@@ -3053,7 +3057,7 @@ class JobRunner:
                 and not getattr(self.config, "common_sense_qa", False))
 
         # 本次真正会跑的节点：续跑时从断点之后开始，起点与 ``run_stage1`` 的算法同源。
-        chain = list(_STAGE1_CHAIN)
+        chain = list(full_chain)
         if resume_from is not None:
             chain = chain[chain.index(resume_from):]
         # 进度事件的节拍器：节点开始时发 started、完成时发 done。起点取自链而不是
@@ -3122,16 +3126,16 @@ class JobRunner:
         """桩阶段 1：按真实链的节点名发进度事件，状态由 ``fake_pipeline`` 固定给出。
 
         进度事件照真实路径成对发（started/done）——浏览器 E2E 要验证「当前节点」
-        真的在动；节点名取自 ``_STAGE1_CHAIN``，不另写一份名字清单。
+        真的在动；节点名取自所选链（#406 新链会话报新链名），不另写一份名字清单。
         """
-        from ..graph.pipeline import _STAGE1_CHAIN
+        from ..graph.pipeline import _stage1_chain_for
         from .fake_pipeline import stage1_state
 
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
-        for name in _STAGE1_CHAIN:
+        for name in _stage1_chain_for(session.brief):
             self._emit_progress(session_id, job_id, name, "started")
             if cancel_event.is_set():
                 raise JobCancelled(name)
@@ -3160,6 +3164,14 @@ class JobRunner:
             text = str(state.get(key) or "")
             if text.strip():
                 self.store.write_text_artifact(session_id, name, text, job_id=job_id)
+        # 新主干镜头表与逐镜词（#406）：镜头表在新链上住独立键，落到同一个
+        # ``shot-table.md`` 产物名——前端审查面读的是产物不是 state 键，新旧链
+        # 的分镜表在界面上同名同形，不需要第二套读取。逐镜词按镜一份落盘。
+        mainstream_table = str(state.get("mainstream_shot_table") or "")
+        if mainstream_table.strip():
+            self.store.write_text_artifact(
+                session_id, ARTIFACT_SHOT_TABLE, mainstream_table, job_id=job_id)
+        self._write_per_shot_artifacts(session_id, job_id, state)
         bundle = state.get("fl2va_prompt_bundle")
         if not isinstance(bundle, dict):
             return
@@ -3173,6 +3185,30 @@ class JobRunner:
             if rendered.strip():
                 self.store.write_text_artifact(
                     session_id, name, rendered, job_id=job_id)
+
+    def _write_per_shot_artifacts(self, session_id: str, job_id: str,
+                                  state: dict[str, Any]) -> None:
+        """逐镜词落盘为逐镜独立文件（#406）：每镜一份 ``shots/shot-NN.md``。
+
+        只认 state 里的 ``per_shot_prompts`` 条目——旧链会话没有这一键（或为空
+        列表），这里整批跳过，旧链产物集合一字不变。每条要求镜号为正整数且正文
+        非空；坏条目直接报错而不是静默少落一份（少一份逐镜文件＝那一镜从盘上
+        消失，用户复制时拿不到，无人报错就是静默丢镜头）。
+        """
+        rows = state.get("per_shot_prompts") or []
+        if not rows:
+            return
+        from ..workbench_store import per_shot_prompt_name
+
+        for row in rows:
+            number = int(row.get("number", 0)) if isinstance(row, dict) else 0
+            text = str(row.get("prompt") or "") if isinstance(row, dict) else ""
+            if number < 1 or not text.strip():
+                raise RuntimeError(
+                    f"逐镜词条目坏了（第 {number} 镜正文为空或镜号非法）：{row!r}")
+            self.store.write_text_artifact(
+                session_id, per_shot_prompt_name(number), text.strip() + "\n",
+                job_id=job_id)
 
     def _stage2_frame_paths(self, state: dict[str, Any]) -> dict[str, str]:
         """阶段 2 要用哪两张帧图：先看本次提交的交接键，再看已入库的帧记录。

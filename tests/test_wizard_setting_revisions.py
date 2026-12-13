@@ -285,10 +285,16 @@ def test_every_rerun_plan_node_has_an_artifact_label():
 
     确认门那句「下列产物会被替换」就取这张表：链上加了节点而表没跟着加，门会**少报**
     一件被替换的产物——用户凭这份清单决定要不要跑，少报等于骗他做决定。
+
+    新链两节点（#406）不在设定级重跑计划的起点切片里（重跑计划只对旧链成立）
+    ——但它们的产物标签必须还在表里：新链的镜头表/逐镜词被替换时确认门要能念
+    出来（``stage1_rerun_plan`` 的链上现推只覆盖旧链，表里多出新链节点是
+    显式声明，不是漂移）。
     """
     planned = {name for spec in SETTING_LAYERS
                for name in stage1_rerun_plan(spec.value).nodes}
-    assert planned == set(_NODE_ARTIFACTS), \
+    mainstream_nodes = {"mainstream_shots", "per_shot_prompts"}
+    assert planned | mainstream_nodes == set(_NODE_ARTIFACTS), \
         f"重跑计划的节点与产物标签表对不上：{planned ^ set(_NODE_ARTIFACTS)}"
 
 

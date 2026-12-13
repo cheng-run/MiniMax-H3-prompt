@@ -133,6 +133,36 @@ _STAGE2_CHAIN = [
 ]
 _LINEAR_CHAIN = _STAGE1_CHAIN + _STAGE2_CHAIN
 
+# 新主干平行链（#406 / ADR 0045）：制片→导演→编剧→设计→美术统筹（含全片锁定登记，
+# 旧链的 ``art_director`` 节点同时登记 film_lock）→镜头表定版→逐镜全量词。
+# **expand 平行接入**：这条链与旧 ``_STAGE1_CHAIN`` 并列存在，只有
+# ``is_mainstream_brief`` 为真（开关＋base+T2VA）时阶段 1 才走它；旧链的圆桌、
+# 独立声音‖配乐、整片组装（``prompt_engineer``）全部保留不动——删除与出口切换
+# 是 #407/#408 的事，本票不拆旧链。新链没有阶段 2 节点：逐镜产物即最终产物，
+# QC 三门与确定性拼装交付在 #407 落地。
+_MAIN_STREAM_STAGE1_CHAIN = (
+    "producer",
+    "director",
+    "screenwriter",
+    "parallel_designers",  # 全局身份设计：人物‖背景‖道具（产一次、跨镜复用）
+    "art_director",        # 美术统筹＋全片锁定登记（同一节点，ADR 0045 设计分两层）
+    "mainstream_shots",    # 镜头表定版（在写任何逐镜提示词之前）
+    "per_shot_prompts",    # 逐镜全量词：每镜一条自包含提示词
+)
+
+
+def _stage1_chain_for(brief: Brief) -> list[str]:
+    """按 brief 选阶段 1 链（#406）：新主干开关只认 ``is_mainstream_brief`` 一处。
+
+    返回新列表（调用方会切片截断，改元组会抛错）。其余组合一律旧链——包括
+    帧变体带开关的旧会话文件（创建口已 422 拒掉，这里只兜住读回后的回退）。
+    """
+    from ..brief_parser import is_mainstream_brief
+
+    if is_mainstream_brief(brief):
+        return list(_MAIN_STREAM_STAGE1_CHAIN)
+    return list(_STAGE1_CHAIN)
+
 # 组合节点 → 它折叠的子节点名（``make_nodes`` 里的键）。**折叠这件事只声明在这里一处**：
 # ``_combined_node`` 据此组装并行组合、``_FOLDED_NODES`` 由它现推。理由是这张清单曾经**说谎**：
 # 三个资产图节点写在 ``_FOLDED_NODES`` 里、注释声称「已折叠进并行组合节点」，而没有任何组合
@@ -179,7 +209,8 @@ def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
 
     if chain is None:
         if stage == 1:
-            chain = _STAGE1_CHAIN
+            # 阶段 1 按 brief 选链（#406）：新主干会话走新链，其余走旧链。
+            chain = _stage1_chain_for(brief)
         elif stage == 2:
             chain = _STAGE2_CHAIN
         else:
@@ -297,6 +328,11 @@ _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "parallel_visual": ("画面细化", "参考一致性素材"),
     "fl2va_frame_prompts": ("关键帧生图提示词（首/尾帧）",),
     "parallel_sound": ("对白与环境声", "配乐"),
+    # 新主干两节点（#406）：不在任何设定级重跑计划的起点切片里（重跑计划只对旧链
+    # 的节点面成立，见 ``stage1_rerun_plan`` 的链上现推）——但标签表与链面必须
+    # 对齐：新链加了节点而这里没加，确认门念的替换清单就会少报（同上条纪律）。
+    "mainstream_shots": ("镜头表",),
+    "per_shot_prompts": ("逐镜全量描述词",),
 }
 
 # base 模式下这些产物根本不产出：身份评审与参考一致性节点直接返回空串
@@ -369,8 +405,10 @@ def _run_stage1(brief: Brief, config: Config, *, on_node=None,
     model = build_chat_model()
     ref_meta = to_tuple(brief.refs)
 
-    # 确定从哪个节点开始跑；中断续跑时跳过已完成节点
-    chain = list(_STAGE1_CHAIN)
+    # 确定从哪个节点开始跑；中断续跑时跳过已完成节点。链按 brief 选（#406）：
+    # 新主干会话走新链，旧链会话走旧链——``resume_from_node`` 的合法性也按所选
+    # 链判（在别条链上的节点名进来必须报错，不静默当成从头跑）。
+    chain = _stage1_chain_for(brief)
     if resume_from_node:
         if resume_from_node not in chain:
             raise ValueError(f"resume_from_node 不在阶段 1 链中：{resume_from_node}")

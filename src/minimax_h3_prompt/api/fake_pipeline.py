@@ -293,6 +293,34 @@ def _fake_assets(brief: Any, refs: list[Any]) -> list[tuple[int, str]]:
     return [(int(ref.picture), str(ref.name)) for ref in refs]
 
 
+def _mainstream_per_shot_prompts(brief: Any, round_no: int) -> list[dict[str, Any]]:
+    """桩逐镜词（#406）：两镜两份自包含正文，与 ``stage1_state`` 的两镜分镜同号。
+
+    桩只替「谁写这句话」：条目形状与真实逐镜节点一致（``number``/``prompt``），
+    落盘仍走 ``jobs._write_per_shot_artifacts`` 那一份真实路径，所以工作台看到的
+    逐镜文件形状与真实跑完全一致。第 N 镜的正文带第 N 镜的标记——E2E 要能断言
+    「改的是这一镜、文件是这一镜的」。
+    """
+    return [
+        {"number": 1, "prompt": (
+            "integrated_multimodal_description:\n"
+            "[Shot 1] At 00:00.000, a medium shot of the woman with a black umbrella "
+            f"crossing the rainy street（桩管线第 {round_no} 稿逐镜词）。\n\n"
+            "overall_soundscape:\n"
+            "雨声与脚步声（桩管线）。\n\n"
+            "non_diegetic_music:\n"
+            "低频弦乐铺底（桩管线）。")},
+        {"number": 2, "prompt": (
+            "integrated_multimodal_description:\n"
+            "[Shot 2] At 00:00.000, a closer shot as she lowers the umbrella and "
+            f"looks up（桩管线第 {round_no} 稿逐镜词）。\n\n"
+            "overall_soundscape:\n"
+            "雨声渐弱，伞面收拢的水声（桩管线）。\n\n"
+            "non_diegetic_music:\n"
+            "低频弦乐铺底（桩管线）。")},
+    ]
+
+
 def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
     """固定阶段 1 的 state；轮次与用户意见从 ``previous`` 里现读。
 
@@ -372,6 +400,15 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
     bundle = _frame_bundle(brief, round_no)
     if bundle is not None:
         update["fl2va_prompt_bundle"] = bundle
+    # 新主干平行链（#406）：桩与真实图同源——开关命中时同时给出镜头表独立键与
+    # 逐镜条目，落盘走 ``jobs._write_stage1_artifacts`` 的真实路径（镜头表落
+    # ``shot-table.md``、逐镜落 ``shots/shot-NN.md``）。判据走
+    # ``is_mainstream_brief`` 这一处，不另抄一份路线判断。
+    from ..brief_parser import is_mainstream_brief
+
+    if is_mainstream_brief(brief):
+        update["mainstream_shot_table"] = "\n".join(shot_lines)
+        update["per_shot_prompts"] = _mainstream_per_shot_prompts(brief, round_no)
     state.update(update)
     return state
 

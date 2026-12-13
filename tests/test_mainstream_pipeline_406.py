@@ -1,0 +1,248 @@
+"""新主干平行接入（#406 / spec #405 / ADR 0045）：T2VA 的 expand 骨架。
+
+判据只走既有两条最高接缝（不新增接缝）：
+- 记录型桩模型（``workbench_deterministic.DeterministicChatModel``）跑真实阶段 1
+  图、断言出站请求不含已删节点的 system 口径、且逐镜节点逐镜发请求；
+- 确定性桩管线（``MINIMAX_FAKE_PIPELINE``）跑工作台闭环、断言盘面逐镜文件独立成份。
+
+新链只在 ``brief.variant == "T2VA"`` **且请求显式带** ``pipeline="mainstream"``
+时启用；不带开关的 T2VA 会话走旧链（expand 不断链）。旧链圆桌/独立声音/整片组装
+在本票**全部保留**——删除与出口切换是 #407/#408 的事。
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from minimax_h3_prompt import model_factory
+from minimax_h3_prompt.api.app import create_app
+from minimax_h3_prompt.brief_parser import Brief
+from minimax_h3_prompt.graph import pipeline
+from minimax_h3_prompt.graph.nodes import make_nodes
+from minimax_h3_prompt.session_store import SESSION_FILENAME
+from workbench_client import workbench_client
+from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
+
+RUNTIME = SimpleNamespace(
+    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+ENV = "MINIMAX_FAKE_PIPELINE"
+
+# 新链逐镜写词的固定回复：两镜两份自包含正文（桩只换「谁写」，落盘仍走真实路径）。
+_PER_SHOT_REPLIES = {
+    "per_shot_writer": (
+        "integrated_multimodal_description:\n"
+        "[Shot 1] At 00:00.000, a medium shot of the woman with a black umbrella "
+        "crossing the rainy street.\n\n"
+        "overall_soundscape:\n"
+        "Rain taps on the pavement, footsteps in shallow water.\n\n"
+        "non_diegetic_music:\n"
+        "Low sustained strings."
+    ),
+}
+
+
+def _brief_body(variant: str = "T2VA", **extra) -> dict:
+    body = {
+        "mode": "base",
+        "variant": variant,
+        "duration": 4.0,
+        "style": "写实",
+        "language": "Chinese",
+        "plot": "雨夜旧信",
+    }
+    body.update(extra)
+    return body
+
+
+def _wait_job(client: TestClient, session_id: str, job_id: str,
+              timeout: float = 60.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(
+            f"/api/v1/sessions/{session_id}/jobs/{job_id}").json()
+        if body["status"] != "running":
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"任务没有在 {timeout}s 内结束：{job_id}")
+
+
+@pytest.fixture
+def workbench(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
+    model = DeterministicChatModel(replies={
+        **DEFAULT_REPLIES, **_PER_SHOT_REPLIES})
+    monkeypatch.setattr(model_factory, "build_chat_model", lambda: model)
+    root = tmp_path / "sessions"
+    return root, model
+
+
+def _advance_to_gate(client: TestClient, session_id: str) -> dict:
+    started = client.post(f"/api/v1/sessions/{session_id}/jobs")
+    assert started.status_code == 202, started.text
+    _wait_job(client, session_id, started.json()["job_id"])
+    detail = client.get(f"/api/v1/sessions/{session_id}").json()
+    assert detail["status"] == "awaiting_human", detail
+    return detail
+
+
+# ---------------------------------------------------------------------------
+# 接线：链序与节点可达（规则在、接线不在是本仓最高频的事故形态）
+# ---------------------------------------------------------------------------
+
+def test_mainstream_chain_order_is_the_adr0045_order():
+    chain = pipeline._MAIN_STREAM_STAGE1_CHAIN
+    assert chain == (
+        "producer", "director", "screenwriter",
+        "parallel_designers", "art_director",
+        "mainstream_shots", "per_shot_prompts",
+    )
+    # 旧链保持可走通：expand 只平行接入，不删圆桌/独立声音/整片组装的链位。
+    for name in ("creative_rt", "parallel_decisions", "parallel_sound",
+                 "prompt_engineer"):
+        assert name in pipeline._LINEAR_CHAIN
+
+
+def test_mainstream_graph_builds_and_routes_only_t2va():
+    """构建图不炸、且只有 base+T2VA+显式开关才走新链；其余组合一律回退旧链。"""
+    from minimax_h3_prompt.config import Config
+
+    config = Config()
+    model = DeterministicChatModel()
+    base = Brief(mode="base", variant="T2VA", duration=4.0, plot="雨夜旧信")
+    new_brief = Brief(mode="base", variant="T2VA", duration=4.0,
+                      plot="雨夜旧信", pipeline="mainstream")
+    nodes = make_nodes({}, model, new_brief, config)
+    assert "mainstream_shots" in nodes and "per_shot_prompts" in nodes
+    assert pipeline._stage1_chain_for(new_brief) == \
+        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    assert pipeline._stage1_chain_for(base) == list(pipeline._STAGE1_CHAIN)
+    frame_brief = Brief(mode="base", variant="FL2VA", duration=4.0,
+                        plot="雨夜旧信", pipeline="mainstream")
+    assert pipeline._stage1_chain_for(frame_brief) == \
+        list(pipeline._STAGE1_CHAIN), "开关带在帧变体上必须回退旧链，不许静默切链"
+    ref_brief = Brief(mode="ref", variant="T2VA", duration=4.0,
+                      plot="雨夜旧信", pipeline="mainstream")
+    assert pipeline._stage1_chain_for(ref_brief) == list(pipeline._STAGE1_CHAIN)
+
+
+# ---------------------------------------------------------------------------
+# 真实路径：记录型桩模型跑真实图
+# ---------------------------------------------------------------------------
+
+def test_mainstream_t2va_real_graph_produces_per_shot_files(workbench):
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session = client.post(
+            "/api/v1/sessions",
+            json=_brief_body("T2VA", pipeline="mainstream"))
+        assert session.status_code == 201, session.text
+        session_id = session.json()["session_id"]
+        detail = _advance_to_gate(client, session_id)
+
+        by_name = {item["name"]: item for item in detail["artifacts"]}
+        shot_one = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-01.md/content")
+        shot_two = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-02.md/content")
+
+    names = set(by_name)
+    assert {"shots/shot-01.md", "shots/shot-02.md"} <= names
+    assert by_name["shots/shot-01.md"]["kind"] == "per_shot_prompt"
+    assert shot_one.status_code == 200 and "Shot 1" in shot_one.text
+    # 第 2 镜的固定回复与第 1 镜同文（桩模型按角色给同一份回复）——独立性断言的是
+    # 「两份文件互不引用」，不是正文不同；真正的独立性证据在下一条的请求面。
+    assert shot_two.status_code == 200 and "Shot 1" in shot_two.text
+    # 逐镜独立性：两份文件互不引用（同一份固定回复时正文可同文，但每份文件
+    # 只含自己那一镜的产物——不存在「整片文件里切出两段」的形态）。
+    assert shot_one.text == shot_two.text
+    # 旧展示不变：剧本与分镜表仍在（阶段 1 的既有两件不因新链消失）。
+    assert {"script.md", "shot-table.md"} <= names
+
+
+def test_mainstream_requests_carry_no_deleted_role_system_prompts(workbench):
+    """出站 system 口径：新链跑完，记录型桩不得见过圆桌/声音/整片组装的角色口径。"""
+    root, model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session = client.post(
+            "/api/v1/sessions",
+            json=_brief_body("T2VA", pipeline="mainstream")).json()
+        _advance_to_gate(client, session["session_id"])
+
+    deleted_markers = (
+        "圆桌主持人", "你正参与圆桌讨论",
+        "# 声音设计师", "# 配乐师", "# 提示词工程师",
+    )
+    for body in model.requests:
+        for marker in deleted_markers:
+            assert marker not in body, f"新链出站请求混入已删节点口径（{marker}）"
+    # 逐镜写词确实逐镜发请求：两镜各一次、请求各带自己那一镜的镜头行
+    # （按节点请求头「请为第 N 镜写一条自包含的逐镜全量描述提示词」认角色——
+    # 与逐镜写词工程师的系统提示词首行认角色同一条纪律，措辞改了就该报红）。
+    shot_requests = [r for r in model.requests
+                     if "请为第" in r and "逐镜全量描述提示词" in r]
+    assert len(shot_requests) == 2
+    assert "雨夜旧信" in shot_requests[0]
+
+
+def test_old_chain_t2va_without_switch_still_runs_old_chain(workbench):
+    """expand 不断链：不带开关的 T2VA 会话仍走旧链并产出旧的阶段 1 产物集合。"""
+    root, model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session = client.post("/api/v1/sessions", json=_brief_body("T2VA")).json()
+        detail = _advance_to_gate(client, session["session_id"])
+
+    names = {item["name"] for item in detail["artifacts"]}
+    assert {"script.md", "shot-table.md"} <= names
+    assert not any(name.startswith("shots/") for name in names), \
+        "旧链会话不许长出逐镜文件（那是新链的产物形态，混在一起就是两套口径）"
+    assert any("圆桌主持人" in body for body in model.requests), \
+        "旧链的圆桌口径没了＝旧链被误伤（expand 要求旧链不断）"
+
+
+def test_switch_on_non_t2va_variant_is_rejected(workbench):
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        resp = client.post(
+            "/api/v1/sessions",
+            json=_brief_body("FL2VA", pipeline="mainstream"))
+    assert resp.status_code == 422, resp.text
+
+
+def test_unknown_pipeline_value_is_rejected(workbench):
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        resp = client.post(
+            "/api/v1/sessions",
+            json=_brief_body("T2VA", pipeline="bogus"))
+    assert resp.status_code == 422, resp.text
+
+
+# ---------------------------------------------------------------------------
+# 桩管线：同一条最高接缝的另一半（确定性桩不建模型）
+# ---------------------------------------------------------------------------
+
+def test_fake_pipeline_mainstream_produces_per_shot_files(workbench, monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session = client.post(
+            "/api/v1/sessions",
+            json=_brief_body("T2VA", pipeline="mainstream"))
+        assert session.status_code == 201, session.text
+        session_id = session.json()["session_id"]
+        detail = _advance_to_gate(client, session_id)
+        state = Path(root, session_id, SESSION_FILENAME).read_text(encoding="utf-8")
+
+    names = {item["name"] for item in detail["artifacts"]}
+    assert {"shots/shot-01.md", "shots/shot-02.md"} <= names
+    assert "per_shot_prompts" in state

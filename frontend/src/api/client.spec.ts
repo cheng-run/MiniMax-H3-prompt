@@ -175,6 +175,7 @@ const detailFixture: SessionDetail = {
   brief: {
     mode: 'base',
     variant: 'FL2VA',
+    pipeline: '',
     duration: 5,
     style: 'Cinematic',
     language: 'Chinese',

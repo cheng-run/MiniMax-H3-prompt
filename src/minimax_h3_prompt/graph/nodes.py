@@ -1150,6 +1150,117 @@ def _make_storyboard_node(agents: dict) -> Callable:
     return node
 
 
+def _make_mainstream_shots_node(agents: dict) -> Callable:
+    """新主干镜头表节点（#406）：分镜师在编剧与全片锁定之后定版镜头表。
+
+    与旧链 ``storyboard`` 节点共用同一个分镜师角色与均分时长重试——新链的镜头表
+    就是旧链分镜表的同一件产物，只是排在圆桌之前（ADR 0045「镜头表在写任何逐镜
+    提示词之前定版」）。另写一份节点的原因是落点键不同：新链的镜头表住独立键
+    ``mainstream_shot_table``，写回 ``shot_table`` 会让旧链的续跑书签分不清这条
+    会话走的是哪条链。均分重试逻辑与旧节点同源（同一条「均分＝偷懒」纪律），
+    这里只多一件事：把分镜师输入里的美术统筹换成全片锁定只读块——锁定不是
+    给分镜师读的素材，是写词时逐字引用的不变式，分镜阶段只需要知道它存在。
+    """
+
+    def node(state: PipelineState) -> dict:
+        from ..film_lock import FilmLockCard, render_card_text
+        from ..segment_prompts import is_degenerate_durations
+
+        brief: Brief = state["brief"]
+        scale = derive_shot_scale(brief.duration)
+        card_text = render_card_text(FilmLockCard.from_state(state))
+        msg = (
+            "请给出镜头表（视频总时长 "
+            + f"{brief.duration}s，{scale.describe()}）：\n"
+            + _ctx(原始剧情=brief.plot, 起步澄清=brief.clarifications,
+                   分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),
+                   全片锁定卡=card_text,
+                   人物设计=state.get("character_design", ""),
+                   背景设计=state.get("background_design", ""),
+                   道具设计=state.get("prop_design", ""))
+        )
+        shot_table = run_agent(agents["storyboard"], msg)
+        durations = _shot_durations_from_table(shot_table, brief.duration)
+        if is_degenerate_durations(durations):
+            retry_msg = msg + (
+                "\n\n[质检退回] 上轮所有镜头时长完全相同（"
+                + f"{durations[0]:.1f}s × {len(durations)}），属于均分偷懒。"
+                "请按情节节拍重新分配镜头时长（可以长短不一），并以相同格式重出镜头表。"
+            )
+            shot_table = run_agent(agents["storyboard"], retry_msg)
+        return {"mainstream_shot_table": shot_table}
+    return node
+
+
+def _per_shot_request(state: PipelineState, brief: Brief, *,
+                      shot_number: int, row_text: str) -> str:
+    """一镜一次请求的拼装（#406）：本镜行 + 锁定只读块 + 导演阐述，逐镜独立。
+
+    锁定块走 ``render_readonly_block`` 同一条口径（与三条写段路径同源）——
+    逐镜词只许逐字引用锁定句，不另立第二份身份设定（ADR 0045 设计分两层）。
+    缺陷按镜轮转分配（``segment_index`` 以镜号-1 计），与段轮转同纪律。
+    """
+    from ..film_lock import FilmLockCard, render_readonly_block
+
+    card = FilmLockCard.from_state(state)
+    return (
+        f"请为第 {shot_number} 镜写一条自包含的逐镜全量描述提示词。\n"
+        + _ctx(
+            用户原始主题=brief.plot,
+            起步澄清=brief.clarifications,
+            导演阐述=state.get("director_brief", ""),
+            本镜行=row_text,
+            # 逐镜声音写进该镜词（ADR 0045）：声音素材不在独立节点产出时，
+            # 本镜的环境声/对白事实只能从旧链的 sound_design 里取——新链没有
+            # parallel_sound，state 里这一键恒空，写进来也只是空串跳过。
+            本镜声音事实=str(state.get("sound_design") or ""),
+        )
+        + render_readonly_block(card, shot_number - 1)
+    )
+
+
+def _make_per_shot_prompts_node(agents: dict) -> Callable:
+    """逐镜写词节点（#406）：镜头表定版后逐镜各发一次请求，产出逐镜独立文件。
+
+    每镜一条请求、互不等待（与 ``make_parallel`` 同一线程池形态）——「任意一镜
+    可单独返工」的前提就是写词时各镜不共享上下文：请求里只带本镜行，另一镜的
+    正文进不来，改一镜不会牵连他镜。镜头行从 ``mainstream_shot_table`` 按
+    ``_shot_blocks`` 切（与分镜表同源解析），时间戳归零由请求明示（单镜视频
+    从 0 秒起，与 ``split_shots_from_prompt`` 的单镜口径同源）。
+    """
+
+    def node(state: PipelineState) -> dict:
+        from ..segment_prompts import _shot_blocks
+
+        brief: Brief = state["brief"]
+        table = str(state.get("mainstream_shot_table") or "")
+        blocks = _shot_blocks(table) if table.strip() else []
+        if not blocks:
+            raise ValueError(
+                "逐镜写词前镜头表没有可切的镜头行（mainstream_shot_table 为空或无 "
+                "[Shot N] 标记）——先修镜头表，不要拿空表硬写。")
+        agent = agents["per_shot_writer"]
+
+        def write_one(block: tuple[int, float, str]) -> dict[str, Any]:
+            number, _start, text = block
+            request = _per_shot_request(
+                state, brief, shot_number=number, row_text=text)
+            return {"number": number,
+                    "prompt": run_agent(agent, request).strip()}
+
+        with ThreadPoolExecutor(max_workers=max(2, len(blocks))) as ex:
+            results = list(ex.map(write_one, blocks))
+        prompts = [
+            {"number": item["number"], "prompt": item["prompt"]}
+            for item in sorted(results, key=lambda entry: entry["number"])
+            if item["prompt"]
+        ]
+        if not prompts:
+            raise ValueError("逐镜写词没有任何一镜产出，拒绝落一份空产物。")
+        return {"per_shot_prompts": prompts}
+    return node
+
+
 def _make_roundtable_node(rt: CompiledStateGraph, lock_field: str, topic: str,
                           context_getter: Callable[[PipelineState], str]) -> Callable:
     def node(state: PipelineState) -> dict:
@@ -1378,6 +1489,12 @@ def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, C
         "reference_consistency": _make_reference_consistency_node(agents),
         "sound_designer": _make_sound_designer_node(agents),
         "composer": _make_composer_node(agents),
+        # 新主干两节点（#406）：只在新链的链上出现，旧链不装——装进 ``make_nodes``
+        # 全表是为了 ``_combined_node`` 按链位名取实现时两条链共用一张表；
+        # 旧链的链上没有这两个名字，构造了也不会被调用（死构造的成本是一次
+        # 工厂调用，不是一次模型调用）。
+        "mainstream_shots": _make_mainstream_shots_node(agents),
+        "per_shot_prompts": _make_per_shot_prompts_node(agents),
         "prompt_engineer": _make_prompt_engineer_node(agents),
         # qa 不在图里跑：质检精修在 pipeline.run_pipeline 的 Python 循环里用 qa agent
         "finalize": _make_finalize_node(),

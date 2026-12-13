@@ -95,6 +95,22 @@ _LEGACY_STATUS = {
 # 产物名字是契约的一部分：登记表、执行器写盘与用例都从这些常量取，不各写一份字面量
 # （「守卫形态要从常量派生」——字面重抄在改名时会静默指到旧名字）。
 ARTIFACT_VIDEO_PROMPT = "video-prompt.md"
+# 新主干逐镜产物（#406 / ADR 0045）：每镜一份 ``shots/shot-NN.md``，kind
+# ``per_shot_prompt``。它不是 ``segment_prompt``（那是旧链整片机械拆段的执行段
+# 词）：逐镜词是「先有镜头表、再逐镜写」的新链产物，同一会话目录里两种文件
+# 靠 kind 分开，前端镜头表分区只认这一 kind。
+PER_SHOT_PROMPT_KIND = "per_shot_prompt"
+SHOTS_DIRNAME = "shots"
+_PER_SHOT_PROMPT_FILENAME = r"shot-\d{2}\.md"
+
+
+def per_shot_prompt_name(position: int) -> str:
+    """第 ``position`` 镜（1 起）的逐镜词产物名（#406）。
+
+    落盘（``api.jobs``）与用例都从这一处取名；正则模式与名字函数各写一份时，
+    改一处就会让产物清单里没有刚落的词（同段词的纪律）。
+    """
+    return f"{SHOTS_DIRNAME}/shot-{position:02d}.md"
 # 阶段 1 的中间产物（D4 spec §7）：剧本与分镜表每次阶段 1 完成都落；首/尾帧词只有
 # 帧链会话（bundle 里真有那一帧）才落，两个文件同 kind ``frame_prompt``。
 ARTIFACT_SCRIPT = "script.md"
@@ -258,6 +274,11 @@ _BRIDGE_FRAME_FILENAME = (
 # ``picture-NN.md`` 不会互相认领——两边各自按自己的命名规则判定。
 ASSETS_DIRNAME = "assets"
 _PATTERN_ARTIFACT_SPECS: tuple[tuple[str, str, ArtifactSpec], ...] = (
+    # 新主干逐镜词先于段词注册（#406）：``shots/`` 与 ``segments/`` 是两个目录，
+    # 模式不重叠，顺序只为可读性——逐镜文件排在段词前面是因为新链在旧链之前
+    # 被人看见（镜头表分区在产物分区里排在分段之前）。
+    (SHOTS_DIRNAME, _PER_SHOT_PROMPT_FILENAME,
+     ArtifactSpec(PER_SHOT_PROMPT_KIND)),
     (SEGMENTS_DIRNAME, _SEGMENT_PROMPT_FILENAME, _SEGMENT_PROMPT_SPEC),
     (SEGMENTS_DIRNAME, _SEGMENT_INJECTION_CARD_FILENAME, _SEGMENT_INJECTION_CARD_SPEC),
     # 桥接帧（#277）：目录在 ``segments/`` 之下，命名规则与 ``bridge_frame_name``
@@ -1380,6 +1401,9 @@ class BriefOut(BaseModel):
     mode: str
     variant: str
     director_mode: str = ""
+    # 管线开关（#406）：创建时显式选的新链在详情里回显，空串＝旧链。前端据此决定
+    # 要不要等逐镜产物；不回显时新链会话和旧链会话在界面上长得一模一样。
+    pipeline: str = ""
     # 导演台三个打包参数（D8 §4.2）：创建时问齐、落 Brief，详情页据此回显。空串＝
     # 不是导演台路线（非 director 带它们会在创建口被 422 拒掉）。
     director_node_id: str = ""
@@ -2052,6 +2076,7 @@ def _brief_out(brief: Brief,
         mode=brief.mode,
         variant=brief.variant,
         director_mode=brief.director_mode,
+        pipeline=brief.pipeline,
         director_node_id=brief.director_node_id,
         director_cache_name=brief.director_cache_name,
         director_continuity_mode=brief.director_continuity_mode,
@@ -3664,6 +3689,8 @@ __all__ = [
     "ARTIFACT_DIRECTOR_FINAL_PACK", "ARTIFACT_DIRECTOR_FINAL_FILM",
     "ArchiveInvalid", "FinalFilmMismatch", "extract_archive_zip",
     "SEGMENT_INJECTION_CARD_KIND", "segment_injection_card_name",
+    # 新主干逐镜词（#406）：kind 与名字函数同段词一起导出，落盘与用例都从这里取。
+    "PER_SHOT_PROMPT_KIND", "SHOTS_DIRNAME", "per_shot_prompt_name",
     "Asset", "AssetTooLarge",
     "AssetDuplicate", "AssetImageInvalid", "AssetLocked", "AssetNameInvalid",
     "AssetReopenUnsupported", "AssetNotReopenable",

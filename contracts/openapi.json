@@ -435,6 +435,11 @@
             "title": "Mode",
             "type": "string"
           },
+          "pipeline": {
+            "default": "",
+            "title": "Pipeline",
+            "type": "string"
+          },
           "plot": {
             "title": "Plot",
             "type": "string"
@@ -1394,6 +1399,17 @@
             "default": "base",
             "title": "Mode",
             "type": "string"
+          },
+          "pipeline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline"
           },
           "plot": {
             "minLength": 1,

@@ -20,6 +20,7 @@ from .brief_parser import (
     is_director_mode,
     route_emits_asset_prompts,
     validate_director_mode,
+    validate_pipeline,
     validate_route_mode,
 )
 from .kinds import ASSET_MANIFEST_KEYS, ASSET_PROMPT_KEYS
@@ -134,6 +135,10 @@ _STATE_KEYS = (
     # 全片锁定卡（#404）：四字段的整片级产物。不在白名单 → 中断续跑后写段组装器读到
     # 空卡、段词退回逐段重写漂移（裙长/花位/朝向三处实测形态复现），且不报错。
     "film_lock",
+    # 新主干两键（#406）：不在白名单 → 中断续跑后镜头表/逐镜词静默消失，逐镜写词
+    # 节点退回「空表」硬失败（报错点离丢键处隔了一整轮续跑）。独立键名的理由见
+    # ``graph.state.PipelineState`` 的声明处。
+    "mainstream_shot_table", "per_shot_prompts",
     "user_revisions", "frame_round", "asset_proofreads", "asset_loop",
     "resume_answers", "asset_proofread_progress",
     # 尺寸差一档的确认记录（#176）：向导侧键、不进图。键名住在
@@ -148,6 +153,8 @@ _STATE_KEYS = (
     # ``mode``/``variant`` 的同族——路线级选择只住 brief 一份，`run_stage1` 每次从 brief
     # 现取进图 state。落一份进白名单就等于同一契约两处口径：brief 与 stage_state 一旦
     # 不一致（外人改写、旧代码写脏），节点读 state、向导读 brief，两边各说各话且不报错。
+    # 管线开关 ``pipeline``（#406）同理不在这里：它与 ``director_mode`` 同族，也是
+    # 「走哪条链」的一次性选择进图后只读，不进白名单（见 ``PERSISTENCE_EXCLUSIONS``）。
 )
 
 # 状态契约的第二半（体检 §4.2 / P3）：`PipelineState` 里**故意不持久化**的键，
@@ -173,6 +180,10 @@ PERSISTENCE_EXCLUSIONS: dict[str, str] = {
     "ref_meta": "阶段 2 由 brief.refs / ref_asset_registry 现算（graph.pipeline.run_stage2）",
     "director_mode": (
         "由 brief 承载；落一份进 stage_state 就是同一契约两处口径（issue #101）"),
+    # 管线开关（#406）：与 director_mode 同族，进图后只读 brief 那一份；落白名单
+    # 就是第二份会漂的「走哪条链」真相。
+    "pipeline": (
+        "由 brief 承载；落一份进 stage_state 就是同一契约两处口径（#406）"),
     "setting_revision": (
         "本轮那条设定级修订（user_revisions.SETTING_REVISION_KEY），只在这一次截断重跑里"
         "有效，留下来会让续接后的每次重跑都回灌同一条要求"),
@@ -314,6 +325,9 @@ def _brief_to_dict(brief: Brief) -> dict[str, Any]:
         # 导演台路线选定的生成模式（issue #101）。brief 的字段逐个显式列出，漏登记就是
         # 静默丢——重启后按模式分派（#102 段规划、#103 提示词方言）会拿不到用户选过的值。
         "director_mode": brief.director_mode,
+        # 管线开关（#406）：同上一条漏登记的后果——重启续接走错链（新链会话退回旧链，
+        # 逐镜文件就此断产），且没有任何报错。旧会话缺这个键时读回按空串（旧链）。
+        "pipeline": brief.pipeline,
         # 导演台打包参数（issue #104）：节点 id / 缓存名 / 引导模式。同上一句——漏登记
         # 就是静默丢，重启续接后 #105 找不到段缓存目录、包里也没有引导模式。
         "director_node_id": brief.director_node_id,
@@ -453,10 +467,18 @@ def _brief_from_dict(raw: dict[str, Any]) -> Brief:
     mode = validate_route_mode(str(raw.get("mode", "base")))
     director_node_id, director_cache_name, director_continuity = \
         _director_pack_settings_from_dict(raw, mode)
+    # 管线开关读回（#406）：缺键＝旧会话（旧链）；非字符串/坏值大声报错，口径与
+    # ``_director_mode_from_dict`` 同一套——静默回落旧链等于拿用户没选过的管线
+    # 续跑，报错至少让人看见文件坏了。
+    pipeline_value = raw.get("pipeline", "")
+    if not isinstance(pipeline_value, str):
+        raise ValueError(f"pipeline 必须是字符串：{pipeline_value!r}")
+    validate_pipeline(pipeline_value)
     brief = Brief(
         mode=mode,
         variant=str(raw.get("variant", "T2VA")),
         director_mode=_director_mode_from_dict(raw, mode),
+        pipeline=pipeline_value,
         director_node_id=director_node_id,
         director_cache_name=director_cache_name,
         director_continuity_mode=director_continuity,

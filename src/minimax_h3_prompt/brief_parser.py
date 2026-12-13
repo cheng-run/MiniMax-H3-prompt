@@ -74,6 +74,11 @@ class Brief:
     # （T2VA/I2VA/FL2VA/L2VA），导演台模式是导演包的任务类型（t2v/i2v/fl2v/r2v）。混用会让
     # 帧链判据（``FRAME_VARIANTS``）把一条导演台会话读成首尾帧（ADR 0024）。
     director_mode: str = ""
+    # 管线开关（#406 / spec #405 / ADR 0045）：``""``＝旧链（缺省，不带开关的会话行为
+    # 逐字不变）；``"mainstream"``＝新主干平行链，只对 base+T2VA 生效。**必须住 Brief**
+    # 而不是 state——它与 mode/variant/director_mode 同族，是「这条会话走哪条链」的
+    # 路线级选择，落一份进 stage_state 就是同一契约两处口径（同 ``director_mode`` 条）。
+    pipeline: str = ""
     # 导演台打包与会话参数（issue #104，设计 §4）：节点 id 与缓存名决定段缓存目录名
     # （插件口径是 ``<缓存名>_<节点id>``，#105 按它找段缓存），引导模式是包内
     # ``continuityMode``。三个值**只住 Brief**——复制进 state 就是第二份会变旧的真相
@@ -187,6 +192,34 @@ def validate_director_mode(value: str) -> str:
         raise UserInputError(
             f"导演台模式无效：{value!r}（应为 {'/'.join(DIRECTOR_MODES)} 之一，精确小写）")
     return value
+
+
+# 管线开关的合法值（#406 / ADR 0045）：只有「新主干」这一档，缺省空串＝旧链。
+# 与 ``DIRECTOR_MODES`` 同纪律：拼错值在入口当场报错，不静默回落旧链（回落等于
+# 拿用户没选过的管线出词），也不靠大小写扶正（``Mainstream`` 不是用户选过的值）。
+PIPELINE_MODES = ("mainstream",)
+PIPELINE_MAINSTREAM = "mainstream"
+
+
+def validate_pipeline(value: str) -> str:
+    """校验管线开关；空串（旧链）与声明值原样返回，坏值大声报错（#406）。"""
+    if value and value not in PIPELINE_MODES:
+        raise UserInputError(
+            f"管线开关无效：{value!r}（应为 {'/'.join(PIPELINE_MODES)} 之一或留空，精确小写）")
+    return value
+
+
+def is_mainstream_brief(brief: "Brief") -> bool:
+    """这条 brief 是否走新主干平行链（#406）：开关 ＋ base ＋ T2VA 三条同源判据。
+
+    **唯一判据**，所有分叉点（链选取、节点工厂、产物落盘）都从这里取，不各写一份
+    ``mode == "base" and variant == "T2VA"``——三处各写一份时少一条都是静默错链。
+    非 T2VA 变体/非 base 路线带开关时本函数返回 False：创建口已当场 422 拒掉，
+    这里的回退只兜住旧会话文件与程序内调用方，不替入口把关（那是两套口径）。
+    """
+    return (brief.pipeline == PIPELINE_MAINSTREAM
+            and brief.mode == "base"
+            and str(brief.variant).upper() == "T2VA")
 
 
 # 导演台里**产资产图提示词**的生成模式（设计 §4；父 spec #100「阶段 1 的产出随模式变化」）。

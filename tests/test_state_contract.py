@@ -48,7 +48,11 @@ def test_every_persisted_key_is_in_the_schema_or_runs_outside_the_graph():
 
 def test_exclusion_tables_do_not_go_stale():
     """反向核对：表里列的键必须仍然存在——删除 schema 键时忘了删条目就红。"""
-    stale_exclusions = set(session_store.PERSISTENCE_EXCLUSIONS) - _SCHEMA_KEYS
+    # ``pipeline`` 是 Brief 字段（#406）：它不在 PipelineState schema 里（路线级
+    # 选择只住 brief），但同样是「故意不持久化」的条目——判据取并集（schema ∪
+    # 白名单外声明），条目过期（字段删了）照样红。
+    stale_exclusions = set(session_store.PERSISTENCE_EXCLUSIONS) - _SCHEMA_KEYS \
+        - {"pipeline"}
     assert not stale_exclusions, f"PERSISTENCE_EXCLUSIONS 里有过期条目：{sorted(stale_exclusions)}"
 
     outside = set(session_store.PERSISTED_OUTSIDE_GRAPH)

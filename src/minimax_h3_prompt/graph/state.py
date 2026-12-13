@@ -80,6 +80,13 @@ class PipelineState(TypedDict, total=False):
     # 的静默断链；同时要进 ``session_store`` 白名单，否则续跑后锁定卡静默消失、段词退回漂移。
     film_lock: dict
 
+    # 新主干平行链（#406 / ADR 0045）。**必须在这里声明**：LangGraph 只搬运 schema
+    # 声明过的键——逐镜节点写了这两个键、下游（产物落盘）读不到就是静默断链。
+    # 镜头表用独立键而不是复用 ``shot_table``：复用会让旧链续跑分不清这条会话
+    # 走的是哪条链（``_progress.last_completed_node`` 的续跑落点也认不出来）。
+    mainstream_shot_table: str  # 新主干镜头表（定版后逐镜写词只读它）
+    per_shot_prompts: list[dict]  # 逐镜全量词：[{"number": int, "prompt": str}, ...]
+
     # 组装 / 质检
     final_prompt: str
     # 这两个键与 ``final_report``（同批）于 #334 删除，留一段说明免得后来者再发明一遍：

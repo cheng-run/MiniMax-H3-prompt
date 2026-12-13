@@ -36,6 +36,7 @@ export function makeDetail(overrides: Partial<SessionDetail> = {}): SessionDetai
     brief: {
       mode: 'base',
       variant: 'FL2VA',
+      pipeline: '',
       duration: 5,
       style: 'Cinematic',
       language: 'Chinese',

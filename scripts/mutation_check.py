@@ -2950,10 +2950,23 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "removed_state_keys_are_still_read",
         # 在分镜节点里加回一句读 ``qa_issues``（赋给一个不使用的局部变量，不改变行为）：
+        # 锚必须带到设定级修订行（#406）：新链分镜节点与旧节点同形，单行 ``shot_table = run_agent(...)`` 已经不唯一。
         # 纯源码 AST 守卫 ``test_removed_keys_are_not_read_or_written_anywhere_in_the_pipeline``
         # 当场红——它按 AST 找字符串常量，不看这段代码有没有副作用。
         "src/minimax_h3_prompt/graph/nodes.py",
+        '                   设定级修订=setting_revision_block(state, LAYER_STORY),\n'
+        '                   分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),\n'
+        '                   人物设计=state.get("character_design", ""),\n'
+        '                   背景设计=state.get("background_design", ""),\n'
+        '                   道具设计=state.get("prop_design", ""))\n'
+        '        )\n'
         '        shot_table = run_agent(agents["storyboard"], msg)\n',
+        '                   设定级修订=setting_revision_block(state, LAYER_STORY),\n'
+        '                   分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),\n'
+        '                   人物设计=state.get("character_design", ""),\n'
+        '                   背景设计=state.get("background_design", ""),\n'
+        '                   道具设计=state.get("prop_design", ""))\n'
+        '        )\n'
         '        _stale_qa = state.get("qa_issues")\n'
         '        shot_table = run_agent(agents["storyboard"], msg)\n',
         ("tests/test_state_single_sided_fields.py::"
@@ -3739,6 +3752,19 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_git_env_strips_hook_leaked_location_vars",),
         "git_env 透传泄漏变量＝钩子/用户 shell 导出的 GIT_DIR 劫持测试里所有 "
         "git -C 临时仓库的操作（幻影 tracked.py 进真提交、真仓被写裸，#373 同型）",
+    ),
+    # --- #406 新主干平行链：逐镜产物的模式登记 ---
+    Mutation(
+        "per_shot_prompt_filename_pattern_broken",
+        # 把逐镜文件名模式改坏一个字：登记表就认不出 shots/shot-NN.md，
+        # 产物清单里没有刚落的逐镜词——真实图用例断言 kind 当场红。
+        "src/minimax_h3_prompt/workbench_store.py",
+        "_PER_SHOT_PROMPT_FILENAME = r\"shot-\\d{2}\\.md\"\n",
+        "_PER_SHOT_PROMPT_FILENAME = r\"shotX-\\d{2}\\.md\"  # 变异：模式坏一字（#406）\n",
+        ("tests/test_mainstream_pipeline_406.py"
+         "::test_mainstream_t2va_real_graph_produces_per_shot_files",),
+        "逐镜文件名模式坏一字＝落盘的逐镜词不在清单里（kind 认不出）——"
+        "「逐镜产物登记」这条守卫必须咬住（#406）",
     ),
 )
 

@@ -47,6 +47,9 @@ function grouped(group: ArtifactGroup): FileEntry[] {
 
 const intermediateFiles = computed(() => grouped('intermediate'))
 const deliverableFiles = computed(() => grouped('deliverable'))
+// 新主干镜头表分区（#406）：逐镜词单列一区，旧三区渲染与排序不变——新链的逐镜
+// 词与旧链的段词在同一次会话里靠分区一眼分清，而不是靠文件名猜。
+const shotFiles = computed(() => grouped('shots'))
 // 媒体不需要标签：保留原样的 ArtifactInfo，模板按 kind 通用渲染。
 const mediaArtifacts = computed(() =>
   sortArtifacts(props.artifacts.filter((item) => artifactGroup(item) === 'media')),
@@ -66,7 +69,7 @@ let loadGeneration = 0
 
 async function loadTexts(): Promise<void> {
   const generation = ++loadGeneration
-  const textFiles = [...intermediateFiles.value, ...deliverableFiles.value]
+  const textFiles = [...intermediateFiles.value, ...deliverableFiles.value, ...shotFiles.value]
   await Promise.all(
     textFiles.map(async ({ name }) => {
       const artifact = byName.value.get(name)
@@ -224,6 +227,46 @@ function noteDownload(name: string): void {
               @click="copyArtifact(file.name)"
             >
               {{ copiedName === file.name ? '已复制' : file.primary ? '复制最终提示词' : '复制' }}
+            </button>
+            <a
+              class="download"
+              :href="artifactContentUrl(file.artifact.artifact_id)"
+              :download="file.name"
+              :data-download="file.name"
+              @click="noteDownload(file.name)"
+            >
+              下载
+            </a>
+            <span v-if="downloadedName === file.name" role="status" class="muted">
+              已开始下载
+            </span>
+          </div>
+        </article>
+      </section>
+
+      <section v-if="shotFiles.length" data-group="shots" aria-label="镜头表" class="group">
+        <h2>镜头表</h2>
+        <article v-for="file in shotFiles" :key="file.name" class="artifact">
+          <header class="artifact__head">
+            <h3>
+              {{ file.label }}<span class="file-name">{{ file.name }}</span>
+            </h3>
+            <span class="muted">{{ file.artifact.bytes }} 字节</span>
+          </header>
+          <p v-if="states[file.name]?.loading" role="status" class="muted">加载中…</p>
+          <p v-else-if="states[file.name]?.error" class="file-error">
+            {{ states[file.name]?.error }}
+          </p>
+          <MarkdownBlock v-else class="file-text" :text="states[file.name]?.text ?? ''" />
+          <div class="artifact__actions">
+            <button
+              type="button"
+              class="copy"
+              :data-copy="file.name"
+              :disabled="states[file.name]?.loading || Boolean(states[file.name]?.error)"
+              @click="copyArtifact(file.name)"
+            >
+              {{ copiedName === file.name ? '已复制' : '复制' }}
             </button>
             <a
               class="download"

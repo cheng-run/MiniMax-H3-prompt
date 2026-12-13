@@ -48,7 +48,9 @@ PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 # 白名单是显式的，与电影语言词表同一纪律：**不声明即拿不到**。除整片提示词工程师外没有
 # 别的角色需要它——写段那两条路径是代码拼的请求（``segment_prompts`` 直接插值常量），
 # 审查/质检角色是拿校验器工具去判，不是自己逐字符写。
-OFFICIAL_VERBATIM_ROLES = frozenset({"prompt_engineer"})
+# 逐镜写词工程师（#406）同样写最终 H3 正文：一镜一条三段式，对齐行与末句要逐字
+# 照抄，同理进白名单——它不进白名单时拿到的是「凭记忆抄官方句」，漂一字就是坏片。
+OFFICIAL_VERBATIM_ROLES = frozenset({"prompt_engineer", "per_shot_writer"})
 
 # 注入块的标题，也是角色 .md 里指针句认的字。**只有这一处定义**：块标题、指针句、测试三处
 # 各写一遍就是又一个会各自漂移的字面量——本票正是来消这个的。测试会逐字比对 .md 里的指针，
@@ -73,6 +75,10 @@ ROLE_KEYS = [
     "reference_consistency",
     "feasibility_reviewer",
     "prompt_engineer",
+    # 逐镜写词工程师（#406 / ADR 0045）：新主干逐镜全量词的唯一落笔角色。
+    # 它排在整片工程师之后、质检之前：旧链不装它时 ``make_nodes`` 里没有对应节点，
+    # 装了也只是多一个没人调的 agent（旧链链上没有 ``per_shot_prompts``）。
+    "per_shot_writer",
     "qa",
 ]
 

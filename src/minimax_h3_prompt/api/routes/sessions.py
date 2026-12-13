@@ -123,6 +123,18 @@ class DirectorContinuityInvalid(ProblemError):
     code = "director_continuity_invalid"
 
 
+class PipelineInvalid(ProblemError):
+    """管线开关不在声明表里，或带在不支持的路线/变体上（#406 / ADR 0045）。
+
+    单独一码而不是折进 ``director_mode_invalid``：它选的是链不是模式，前端的出路
+    是「去掉开关走旧链」，与「选错生成方式」不是同一件事。带在帧变体/ref/director
+    上同样落这一码——静默回落旧链等于拿用户没选过的管线出词。
+    """
+
+    status_code = 422
+    code = "pipeline_invalid"
+
+
 class ClarificationConflict(ProblemError):
     """自由文本 ``clarifications`` 与结构化问答对同时提交（#338 / spec #332 E1）。
 
@@ -176,7 +188,9 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
     错的是**请求体字段**，不是会话状态冲突，所以全部落 422 而不是 409。
     """
     from ...brief_parser import (
+        PIPELINE_MAINSTREAM,
         validate_director_mode,
+        validate_pipeline,
         validate_route_mode,
     )
     from ...director.pack import CONTINUITY_DEFAULT, validate_continuity_mode
@@ -188,6 +202,20 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
         # 未知路线（含已取消的 v2v/rv2v/mixed）：用导演台错误码而不是 pydantic 的
         # 通用 422——前端要能靠 code 把「选错路线」与「剧情为空」分开。
         raise DirectorModeInvalid(str(exc)) from exc
+
+    # 管线开关（#406）：坏值与「带在不支持的组合上」同码拒绝——开关只对 base+T2VA
+    # 有意义，带到帧变体/ref/director 上去跑等于用户选了新链、系统悄悄跑旧链。
+    # 放在路线合法性之后、导演台分支之前：三条路线都要过这一道，不漏 director。
+    pipeline_value = str(payload.pipeline or "")
+    try:
+        validate_pipeline(pipeline_value)
+    except UserInputError as exc:
+        raise PipelineInvalid(str(exc)) from exc
+    if pipeline_value == PIPELINE_MAINSTREAM and not (
+            mode == "base" and str(payload.variant).upper() == "T2VA"):
+        raise PipelineInvalid(
+            f"新主干开关只对 base+T2VA 生效（#406 / ADR 0045）：当前是 {mode} 路线、"
+            f"变体 {payload.variant!r}。去掉开关走旧链，或把变体改成 T2VA。")
 
     if mode != "director":
         extra = [name for name in _DIRECTOR_FIELDS
@@ -255,6 +283,10 @@ class SessionCreate(BaseModel):
 
     mode: str = "base"
     variant: str = "T2VA"
+    # 管线开关（#406）：留空＝旧链，``"mainstream"``＝新主干平行链（仅 base+T2VA）。
+    # 用 ``None`` 表示「没给」、空串与省略同义（落旧链），与 ``director_mode`` 的
+    # 「没给」口径同形——前端不选就是不选，不许默认翻链。
+    pipeline: str | None = None
     # 范围校验在 ``_validate_duration`` 里做（为的是拿到专用错误码）；这里不再写
     # ``gt=0``——pydantic 先拒会把 0/负数拦成没有 code 的通用 422。
     duration: float = 4.0
@@ -489,6 +521,9 @@ def _brief_from_payload(payload: SessionCreate) -> Brief:
         variant=(REF_VARIANT if payload.mode in ("ref", "director")
                  else payload.variant),
         director_mode=payload.director_mode or "",
+        # 管线开关落库（#406）：校验已在 ``_validate_route_parameters`` 做过，这里只
+        # 负责把「没给」（None/空串）落成空串——读回时空串就是旧链。
+        pipeline=str(payload.pipeline or ""),
         director_node_id=str(payload.director_node_id or "").strip(),
         director_cache_name=str(payload.director_cache_name or "").strip(),
         # 非 director 的四个字段已在上面被拒（空串与省略都算「没带」），这里一律

@@ -282,6 +282,56 @@ describe('ArtifactsTab 导演包与简报（#263）', () => {
   })
 })
 
+// #406（ADR 0045 expand）：新主干逐镜词住**新增**的镜头表分区，旧三区文案与排序不变。
+// 段词 ``segments/shot-01.md`` 按 kind 进交付区；逐镜词 ``shots/shot-01.md`` 同号不同
+// 目录——靠 kind 分开，分区靠 data-group shots。分组表漏登记 per_shot_prompt 时整件
+// 消失（artifactGroup 返回 null），这两条断言当场红。
+describe('新主干逐镜词进镜头表分区（#406）', () => {
+  it('per_shot_prompt 在镜头表分区显示，有标签且可复制', async () => {
+    server.use(
+      http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>
+        HttpResponse.text('# 逐镜词\n[Shot 1] At 00:00.000, a medium shot.'),
+      ),
+    )
+    const { wrapper } = await mountTab([
+      makeArtifact('shots/shot-01.md', 'per_shot_prompt'),
+      makeArtifact('shots/shot-02.md', 'per_shot_prompt'),
+    ])
+
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('逐镜词')
+    })
+    const shots = wrapper.get('[data-group="shots"]').text()
+    expect(shots).toContain('镜头表')
+    expect(shots).toContain('逐镜全量描述词')
+    expect(shots).toContain('shots/shot-01.md')
+    expect(shots).toContain('shots/shot-02.md')
+    expect(wrapper.find('[data-copy="shots/shot-01.md"]').exists()).toBe(true)
+    // 旧分区在这批产物下不出场：没有逐镜词时三区原样，有逐镜词只多这一区。
+    expect(wrapper.find('[data-group="deliverable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-group="intermediate"]').exists()).toBe(false)
+  })
+
+  it('段词仍在交付区、逐镜词在镜头表区：同目录会话里两种词不冒充', async () => {
+    server.use(
+      http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>
+        HttpResponse.text('段词正文 / 逐镜词正文'),
+      ),
+    )
+    const { wrapper } = await mountTab([
+      makeArtifact('segments/shot-01.md', 'segment_prompt'),
+      makeArtifact('shots/shot-01.md', 'per_shot_prompt'),
+    ])
+
+    await vi.waitFor(() => {
+      expect(wrapper.get('[data-group="shots"]').text()).toContain('shots/shot-01.md')
+    })
+    expect(wrapper.get('[data-group="deliverable"]').text()).toContain('segments/shot-01.md')
+    expect(wrapper.get('[data-group="deliverable"]').text()).not.toContain('shots/shot-01.md')
+    expect(wrapper.get('[data-group="shots"]').text()).not.toContain('segments/shot-01.md')
+  })
+})
+
 describe('产物分区不重复显示桥接帧（#277）', () => {
   it('bridge_frame 只住分段分区，不在产物分区出现', async () => {
     const { wrapper } = await mountTab([

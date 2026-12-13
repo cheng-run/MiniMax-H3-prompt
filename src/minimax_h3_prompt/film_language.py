@@ -107,6 +107,9 @@ VIDEO_SLICES: dict[str, tuple[str, ...]] = {
     ),
     # 落笔侧（issue #32）：整片提示词工程师。
     "prompt_engineer": _WRITING_SIDE_SLICES,
+    # 落笔侧（#406）：新主干逐镜写词工程师与整片工程师写的是同一件事（最终 H3 正文），
+    # **共用同一份元组**——各给一份会在词表调整时「一套有、一套没有」（同 #32 的理由）。
+    "per_shot_writer": _WRITING_SIDE_SLICES,
     # 落笔侧（issue #32）：长视频的两条写段路径（v2 规划式、规划失败回退式）。
     # 键不是角色名——这两条路径的请求由 ``segment_prompts`` 拼字符串，没有角色 agent。
     "segment_writer": _WRITING_SIDE_SLICES,

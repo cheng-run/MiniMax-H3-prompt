@@ -35,6 +35,7 @@ _ROLE_HEADINGS: tuple[tuple[str, str], ...] = (
     ("# 参考资产与一致性经理", "reference_consistency"),
     ("# 声音设计师", "sound_designer"),
     ("# 配乐师", "composer"),
+    ("# 逐镜写词工程师", "per_shot_writer"),
     ("# FL2VA 关键帧提示词工程师", "frame_prompt_engineer"),
 )
 
@@ -69,6 +70,17 @@ DEFAULT_REPLIES: dict[str, str] = {
     "reference_consistency": "一致性核对：人物与场景保持一致。",
     "sound_designer": "对白表：无对白。环境声：雨声与脚步声。",
     "composer": "non_diegetic_music：低频弦乐铺底。",
+    # 新主干逐镜写词（#406）：两镜各一份自包含正文的固定回复——桩只替「谁写」，
+    # 请求里带的是哪一镜的镜头行，用例在 ``requests`` 上对号（两镜请求各带一镜）。
+    "per_shot_writer": (
+        "integrated_multimodal_description:\n"
+        "[Shot 1] At 00:00.000, a medium shot of the woman with a black umbrella "
+        "crossing the rainy street.\n\n"
+        "overall_soundscape:\n"
+        "Rain taps on the pavement and steady footsteps.\n\n"
+        "non_diegetic_music:\n"
+        "Low sustained strings."
+    ),
     "roundtable_speaker": "同意当前方案，按情节节拍推进。",
     # 主持人回复不能以「继续」开头，否则圆桌会再开一轮——桩要让测试线性可数。
     "roundtable_moderator": "锁定决策：写实雨夜短视频，四秒，单场景。",

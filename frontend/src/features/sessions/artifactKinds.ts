@@ -5,7 +5,7 @@ import type { ArtifactInfo } from '@/api/client'
 // 分组按契约里的 `ArtifactInfo.kind` 派生（值见 `workbench_store.artifact_spec`），
 // 不在组件里抄文件名白名单：后端登记表改名或新增产物时，前端按 kind 自动跟上；
 // 按名字枚举的旧写法会在改名后静默少显示一件。
-export type ArtifactGroup = 'intermediate' | 'deliverable' | 'media'
+export type ArtifactGroup = 'intermediate' | 'deliverable' | 'media' | 'shots'
 
 // `asset_prompt` 是素材循环逐件写出的资产图词、`ref_shot_table` 是多参四列分镜表
 // （D7 §7 / §11）：两件都是阶段 1 之后、交付之前的中间产物，漏登记会让它们整件
@@ -52,10 +52,17 @@ const MEDIA_KINDS = new Set(['video', 'audio', 'director_pack', 'director_final_
 // 产物分区的任何一组，这是**有意**不显示，不是漏登记——同一张图要是在两个分区各出现
 // 一次，就有了两个来源。
 const SEGMENT_LOCAL_KINDS = new Set(['segment_injection_card', 'bridge_frame'])
+// 新主干逐镜词（#406 / ADR 0045）：``shots/shot-NN.md``，与段词同为可拿走的成品，
+// 但有它自己的镜头表分区——「先有镜头表、再逐镜写」的新链在旧链平行期靠这个
+// 分区一眼分清；落进交付或被 null 吞掉都数不上（漏登记必红，见 ArtifactsTab.spec）。
+const SHOTS_KINDS = new Set(['per_shot_prompt'])
 
 export function artifactGroup(artifact: ArtifactInfo): ArtifactGroup | null {
   if (SEGMENT_LOCAL_KINDS.has(artifact.kind)) {
     return null
+  }
+  if (SHOTS_KINDS.has(artifact.kind)) {
+    return 'shots'
   }
   if (INTERMEDIATE_KINDS.has(artifact.kind)) {
     return 'intermediate'
@@ -87,6 +94,7 @@ const KIND_ORDER = [
   'director_final_film',
   'summary_markdown',
   'summary_json',
+  'per_shot_prompt',
   'video',
   'audio',
   'director_pack',
@@ -110,6 +118,7 @@ const KIND_LABELS: Record<string, string> = {
   concat_order_card: '拼接顺序卡',
   video_prompt: '最终提示词',
   segment_prompt: '段提示词',
+  per_shot_prompt: '逐镜全量描述词',
   director_segment_prompt: '导演台段词',
   director_briefing: '导演台简报',
   director_first_frame_prompt: '导演台段首帧词',
@@ -134,6 +143,14 @@ export function isArchiveArtifact(kind: string): boolean {
 /** 归档下载按钮的文案：初始包是计划、最终包是结论，两句话不能合成一句。 */
 export function archiveDownloadLabel(kind: string): string {
   return kind === 'director_final_pack' ? '下载最终包' : '下载导演包'
+}
+
+/**
+ * 逐镜词的产物名（#406）：与后端 ``per_shot_prompt_name`` 同形，镜号两位。
+ * 镜头表分区只认这一处的名字形态——组件里再拼等于第二份契约。
+ */
+export function perShotPromptName(position: number): string {
+  return `shots/shot-${String(position).padStart(2, '0')}.md`
 }
 
 /**

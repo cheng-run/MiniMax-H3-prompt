@@ -25,7 +25,7 @@ CHOOSING_ROLES = ("storyboard", "cinematographer")
 # 落笔侧（issue #32）：写最终正文的角色。两条写段路径不是角色（请求由
 # ``segment_prompts`` 拼），它们的到达性在 ``tests/test_segment_prompts.py`` 里钉，
 # 那里能断言真实请求字符串；此处只管角色加载口这一根。
-WRITING_ROLES = ("prompt_engineer",)
+WRITING_ROLES = ("prompt_engineer", "per_shot_writer")
 # 生图侧（issue #33 关键帧 / issue #36 资产图）：静态画面是**另一份真源**，两条出站路径读它。
 # `image_prompt_engineer`（资产图那条路）在 #36 之前**不在**里面——它的三个节点从没接进链，
 # 喂进 ComfyUI 的实际是设计正文；三个节点接通后那条理由消失，它随之进白名单。
