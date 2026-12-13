@@ -113,7 +113,7 @@ def test_phase2_shows_frame_prompts_when_session_is_already_awaiting(tmp_path, m
     # 阶段 2 的图片收集与 LLM 组装在测试里短路（本测试只关心进阶段 2 前的展示）
     monkeypatch.setattr(wizard, "_collect_frame_paths", lambda variant: ("", ""))
     monkeypatch.setattr(wizard, "_confirm", lambda *a, **k: False)
-    monkeypatch.setattr(wizard, "run_stage2", _stop_phase2)
+    monkeypatch.setattr(wizard, "_base_material_text_for", _stop_phase2)
 
     with pytest.raises(_StopPhase2):
         wizard._phase2_collect_and_finish(SimpleNamespace(), session)
@@ -129,7 +129,7 @@ def test_fresh_phase1_does_not_double_print_prompts(tmp_path, monkeypatch, capsy
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_collect_frame_paths", lambda variant: ("", ""))
     monkeypatch.setattr(wizard, "_confirm", lambda *a, **k: False)
-    monkeypatch.setattr(wizard, "run_stage2", _stop_phase2)
+    monkeypatch.setattr(wizard, "_base_material_text_for", _stop_phase2)
 
     with pytest.raises(_StopPhase2):
         wizard._phase2_collect_and_finish(SimpleNamespace(), session, show_frame_prompts=False)

@@ -88,6 +88,7 @@ def _fake_inputs(monkeypatch, inputs: list[str]) -> list[str]:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "红裙女孩", "positive_prompt": "人物·红裙女孩专属生图提示词"},
@@ -143,11 +144,14 @@ def test_resumed_session_continues_the_cost_account(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_confirm", lambda *a, **k: False)  # 视频/音频一律不挂账
     monkeypatch.setattr(wizard, "_offer_resume", lambda config: load_session(generation_dir))
 
-    def fake_stage2(state, brief, config, **kwargs):
+    # run_stage2 已于 #410 删除：收尾取材经 _ref_material_text_for 同名接缝；
+    # 续跑账的记账点随之搬到取材面（原来组装那笔钱现在记在取材——
+    # 本条钉的是「续跑接上老账」，记账位置随出口迁移是同一笔钱）。
+    def fake_material(state, brief):
         token_meter.add("role_prompt_engineer", 800, 200)
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
-    monkeypatch.setattr(wizard, "run_stage2", fake_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
 
     token_meter.reset()  # ＝重启后的新进程：空表
     _fake_inputs(monkeypatch, ["4"])  # 唯一一张资产：显式放弃
@@ -240,24 +244,3 @@ def test_stage2_checkpoint_carries_the_cost_account(tmp_path):
     assert data is not None
     assert data["cost_table"]["role_prompt_engineer"] == {
         "calls": 1, "input": 3000, "output": 700}
-
-
-def test_stage2_resume_adopts_the_checkpoint_account(tmp_path, monkeypatch):
-    """断点续跑（跳过组装）时把断点里的账接回来：组装那笔钱不再凭空消失。"""
-    from minimax_h3_prompt.graph import pipeline as pipeline_module
-    from minimax_h3_prompt.stage2_checkpoint import save_checkpoint
-
-    save_checkpoint(tmp_path, prompt_draft="初稿", cost_table={
-        "role_prompt_engineer": {"calls": 1, "input": 3000, "output": 700}})
-    token_meter.reset()  # ＝新进程：空表
-    # 质检循环不是本用例的对象：校验器一律无问题，跑完就返回（不建真 LLM 客户端）
-    monkeypatch.setattr(pipeline_module, "build_role_agents", lambda *a, **k: {})
-    monkeypatch.setattr(pipeline_module, "validate_prompt", lambda *a, **k: [])
-    monkeypatch.setattr(pipeline_module, "theme_fidelity_issues", lambda *a, **k: [])
-
-    brief = Brief(mode="ref", variant="T2VA", duration=5.0, plot=TOPIC)
-    state, _ = pipeline_module.run_stage2(
-        {"script": TOPIC}, brief, _cfg(tmp_path), model=object(), checkpoint_dir=tmp_path)
-
-    assert token_meter.totals()["input"] == 3000, "断点里的账没接回来（组装那笔钱丢了）"
-    assert COST_TABLE_KEY not in state, "成本表不该由阶段写进 state（产出物是会话文件）"

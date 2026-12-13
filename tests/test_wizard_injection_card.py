@@ -75,8 +75,9 @@ def test_over_capacity_stops_the_film_before_the_expensive_assembly(tmp_path, mo
     generation_dir = tmp_path / "GEN001"
     _ledger_with_pictures(generation_dir, 10)  # 10 张 > 官方 9 图上限
     _stub_phase2_upto_injection_card(monkeypatch)
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda *a, **k: pytest.fail("超限不许再跑组装"))
+    # 取材面在注入卡之后：超限停在卡口，取材接缝不许被调（#410 后底本唯一入口）。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda *a, **k: pytest.fail("超限不许再跑收尾取材"))
 
     session = SimpleNamespace(brief=_ref_brief(8.0), stage_state={},
                               directory=generation_dir)
@@ -97,7 +98,7 @@ def test_single_segment_route_stops_when_delivery_refuses(tmp_path, monkeypatch)
     monkeypatch.setattr(wizard, "_deliver_injection_card", lambda *a, **k: True)
     monkeypatch.setattr(wizard, "_progress_scope",
                         lambda *a, **k: contextlib.nullcontext())
-    monkeypatch.setattr(wizard, "run_stage2", lambda *a, **k: ({}, _SIX_SECTION_PROMPT))
+    monkeypatch.setattr(wizard, "_ref_material_text_for", lambda *a, **k: _SIX_SECTION_PROMPT)
     monkeypatch.setattr(wizard, "save_session", lambda *a, **k: None)
     monkeypatch.setattr(wizard, "_deliver_ref_single_segment", lambda *a, **k: None)
     monkeypatch.setattr(wizard, "_run_ref_segment_handoff",
@@ -150,6 +151,7 @@ def _fake_confirms(monkeypatch, rules: list[tuple[str, bool]]) -> list[str]:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -174,12 +176,14 @@ def _cfg(tmp_path):
 def _stub_stage1(monkeypatch) -> None:
     monkeypatch.setattr(wizard, "run_stage1",
                         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                                     {"prompt_engineer": object()}))
+                                                     {"per_shot_writer": object()}))
 
 
-def _stub_stage2(monkeypatch) -> None:
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda state, brief, config, **kw: (dict(state), _SIX_SECTION_PROMPT))
+def _stub_material(monkeypatch) -> None:
+    """向导收尾取材桩（#410 翻面）：原挂 run_stage2 返回六段式底本；
+    现收尾经 _ref_material_text_for 同名接缝取材。"""
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda state, brief: _SIX_SECTION_PROMPT)
 
 
 def _write_source(tmp_path: Path, name: str, content: bytes) -> Path:
@@ -197,7 +201,7 @@ def _run_full_flow(tmp_path, monkeypatch, canvases: dict | None = None):
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: dict(canvases or {}))
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 素材循环队列序（issue #66：纯 <Picture N> 升序＝剧本出场序＝接线序）
     queue = ["红裙女孩", "秋日庭院", "青铜钥匙", "蓝衫少年"]
@@ -277,7 +281,7 @@ def test_resume_keeps_explicit_video_output_over_derivation(tmp_path, monkeypatc
 
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     brief = Brief(mode="ref", variant="T2VA", duration=5.0, plot=TOPIC,
                   canvases={"zimage": (1280, 720)},
@@ -317,7 +321,8 @@ def test_prompt_bodies_carry_no_slot_names_or_asset_files(tmp_path, monkeypatch)
     for entry in ledger.entries:
         assert str(resolve_asset_path(ledger, entry)) in card_text, \
             f"卡上没给出正本的库内路径：{entry.name}"
-    prompt = next((tmp_path / "sessions").rglob("video-prompt.md")).read_text(encoding="utf-8")
+    # #410 后交付物是段文件（单段直出底本）：读 segment-01.md 钉槽位名不泄漏。
+    prompt = next((tmp_path / "sessions").rglob("segments/segment-*.md")).read_text(encoding="utf-8")
     for leak in ("ref_image_", "ref_video_", "ref_audio_", "girl.png", "assets/",
                  "1-红裙女孩.png"):
         assert leak not in prompt, f"提示词正文泄漏了接线信息：{leak}"

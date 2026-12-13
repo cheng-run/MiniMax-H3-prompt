@@ -53,6 +53,8 @@ def _interrupted_gen(slug_dir: Path, *, done: int = 2, total: int = 4) -> Path:
     (gen / "segments").mkdir(parents=True)
     session_store.save_session(gen, _brief(), {"shot_table": "[Shot 1] 深夜空店内……"},
                                status=session_store.STATUS_SEGMENTED_RUNNING)
+    # 整片存档名保留字面写盘：只测续跑对旧会话盘面的兼容读法
+    # （#410 后新交付不再写它，续跑取材改由 state 现拼传入）。
     (gen / "video-prompt.md").write_text(
         "For the target video, at 0.00 seconds into the target video, "
         "<Picture 1> (from [Shot 1]) is fully referenced.\n", encoding="utf-8")
@@ -147,7 +149,10 @@ def test_phase2_long_form_never_writes_completed_before_segmenting(tmp_path, mon
     )
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_collect_frame_paths", lambda variant: ("", ""))
-    monkeypatch.setattr(wizard, "run_stage2", lambda *a, **k: ({}, "整条提示词"))
+    # run_stage2 已于 #410 全删：长片取材从 state 现拼——底本直接给一份
+    # 带 [Shot N] 的段头文本走现行收尾（本条只钉 completed 时机）。
+    monkeypatch.setattr(wizard, "_base_material_text_for",
+                        lambda *a, **k: "integrated_multimodal_description: [Shot 1] 深夜空店内……")
     monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *a, **k: None)
     seen: list[str] = []
     monkeypatch.setattr(wizard, "_run_long_form",
@@ -162,7 +167,7 @@ def test_phase2_long_form_never_writes_completed_before_segmenting(tmp_path, mon
 # --- 向导入口端到端 -----------------------------------------------------
 
 def test_wizard_entry_resumes_same_gen_without_rerunning_stage2(tmp_path, monkeypatch, capsys):
-    """**走向导入口**：中断后重跑向导必须落回同一 GEN，且不重做阶段 1/2。"""
+    """**走向导入口**：中断后重跑向导必须落回同一 GEN，且不重做阶段 1/取材。"""
     slug_dir = tmp_path / "深夜便利店一只橘猫推门跳上柜台蹭店员的手-a09fb116"
     gen = _interrupted_gen(slug_dir)
     _silence(monkeypatch)
@@ -170,7 +175,8 @@ def test_wizard_entry_resumes_same_gen_without_rerunning_stage2(tmp_path, monkey
     def boom(*a, **k):
         raise AssertionError("阶段 2 被重跑了——这正是 #17 要消灭的代价")
 
-    monkeypatch.setattr(wizard, "run_stage2", boom)
+    # run_stage2 已删（#410）：守卫改钉收尾取材接缝——续跑不重拼取材。
+    monkeypatch.setattr(wizard, "_base_material_text_for", boom)
     monkeypatch.setattr(wizard, "run_stage1", boom)
     routed: list[Path] = []
     monkeypatch.setattr(wizard, "_run_segmented_flow",
