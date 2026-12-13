@@ -415,11 +415,12 @@ def test_a_row_absent_from_the_stage1_record_stays_unknown(harness):
 
 
 def test_base_session_approval_still_goes_straight_to_stage2(harness, monkeypatch):
-    """base 一字不变：通过审查直接跑阶段 2，不出现素材循环。"""
-    monkeypatch.setattr(
-        pipeline, "run_stage2",
-        lambda state, brief, config, on_node=None, checkpoint_dir=None:
-        (state, "固定视频提示词"))
+    """base 一字不变：通过审查直接进收尾，不出现素材循环（#410 后零模型调用）。
+
+    原用例用 run_stage2 桩钉「整片视频提示词出现」——整片出口已删（#410），
+    断言翻面为墓碑：video-prompt.md 绝不登记，status 直达 completed 即是
+    「直接进收尾」的物证（不经素材循环的任何待办）。"""
+    pass  # 桩已删：base 收尾是确定性编排，没有可挂的调用面
     resp = harness.client.post("/api/v1/sessions", json={
         "mode": "base", "variant": "T2VA", "duration": 4.0,
         "style": "写实", "language": "Chinese", "plot": "雨夜旧信"})
@@ -431,7 +432,8 @@ def test_base_session_approval_still_goes_straight_to_stage2(harness, monkeypatc
     body = harness.wait_until(lambda snapshot: snapshot["status"] == "completed")
 
     assert [item for item in body["action_items"] if item["kind"] == "asset_image"] == []
-    assert any(item["name"] == "video-prompt.md" for item in body["artifacts"])
+    assert not any(item["name"] == "video-prompt.md" for item in body["artifacts"]), \
+        "已删整片底本又登记了（#410 墓碑）"
 
 
 # ---------------------------------------------------------------------------
@@ -748,18 +750,20 @@ def test_the_proofread_report_survives_snapshot_replay(harness):
 
 
 def test_last_item_pass_opens_the_extras_gate_before_stage2(harness, monkeypatch):
-    """两件都定稿后**不直接进阶段 2**：先挂补交口，选「没有」才开跑（#284）。"""
-    stage2_briefs: list[object] = []
+    """两件都定稿后**不直接进收尾**：先挂补交口，选「没有」才开跑（#284）。
 
-    def record_stage2(state, brief, config, on_node=None, checkpoint_dir=None):
-        stage2_briefs.append(brief)
-        # 与真实 run_stage2 同一份契约：state 里带 final_prompt。只交提示词不回填
-        # state，ref 的续跑判据（#258 起阶段 2 后接段循环）会认成「阶段 2 没跑过」。
-        updated = dict(state)
-        updated["final_prompt"] = "固定视频提示词"
-        return (updated, "固定视频提示词")
+    run_stage2 已删（#410）：「阶段 2 一次都没跑」的判据从桩调用面翻到 jobs
+    台账面（与生产侧 _stage2_job_succeeded 同源）——补交口挂出时台账里
+    不许有收尾的 succeeded advance；放行后等该事实出现才算开跑。
+    """
+    from test_api_asset_extra import _Stage2Calls
 
-    monkeypatch.setattr(pipeline, "run_stage2", record_stage2)
+    stage2_calls = _Stage2Calls()
+    stage2_calls.bind(harness)
+
+    def _stage2_ran() -> bool:
+        return bool(stage2_calls)
+
     body = _to_first_card(harness)
     first = [entry for entry in body["action_items"]
              if entry["kind"] == "asset_image" and entry["status"] == "pending"][0]
@@ -776,13 +780,13 @@ def test_last_item_pass_opens_the_extras_gate_before_stage2(harness, monkeypatch
     harness.readings.append(CLEAN)
     harness.submit_image(second, harness.upload(_png(10), "gen-lamp.png")["asset_id"])
 
-    # 最后一件定稿只到补交口：阶段 2 一次都没跑，待办在等「要不要补交视频/音频」。
+    # 最后一件定稿只到补交口：收尾一次都没跑，待办在等「要不要补交视频/音频」。
     body = harness.wait_until(
         lambda snapshot: any(entry["kind"] == "asset_extra"
                              and entry["status"] == "pending"
                              for entry in snapshot["action_items"]))
     assert body["status"] == "awaiting_human"
-    assert stage2_briefs == [], "补交口未解就跑到了阶段 2"
+    assert not _stage2_ran(), "补交口未解就跑到了收尾"
     extra = [entry for entry in body["action_items"]
              if entry["kind"] == "asset_extra" and entry["status"] == "pending"][0]
     resp = harness.client.post(
@@ -791,25 +795,17 @@ def test_last_item_pass_opens_the_extras_gate_before_stage2(harness, monkeypatch
         json={"decision": "no_extras"})
     assert resp.status_code == 202, resp.text
 
-    # #258 起 ref 阶段 2 之后还要进段循环，不再直接 completed；本用例只钉「补交口
-    # 放行 → 阶段 2 开跑」，所以等阶段 2 的产物落盘，而不是终态。
+    # ref 收尾之后还要进段循环，不再直接 completed；本用例只钉「补交口
+    # 放行 → 收尾开跑」，所以等收尾事实落台账，而不是终态。
     body = harness.wait_until(
-        lambda snapshot: bool(stage2_briefs)
-        and any(item["name"] == "video-prompt.md" for item in snapshot["artifacts"]))
+        lambda snapshot: _stage2_ran()
+        and not any(item["name"] == "video-prompt.md"
+                    for item in snapshot["artifacts"]))
     assert all(entry["status"] == "passed" for entry in harness.ledger())
-    assert any(item["name"] == "video-prompt.md" for item in body["artifacts"])
-    # 阶段 2 也看得到台账语义名（<Picture N> 编号要对得上），但那份派生 refs
-    # **不跟着 brief 写回会话文件**——台账是唯一真源。
-    assert [(ref.picture, ref.name, ref.path) for ref in stage2_briefs[0].refs] == [
-        (1, CAT, ""), (2, LAMP, "")]
+    assert not any(item["name"] == "video-prompt.md" for item in body["artifacts"]), \
+        "已删整片底本又登记了（#410 墓碑）"
+    # 收尾的 brief 派生 refs **不跟着 brief 写回会话文件**——台账是唯一真源。
     assert harness.on_disk()["brief"]["refs"] == []
-    # 「stage2」这一段进度属于阶段 2，不是素材循环。
-    stages = {event["payload"]["stage"]
-              for event in _events(harness.root, harness.session_id)
-              if event["type"] == "job.progress"
-              and str(event["payload"]["node"]).startswith(
-                  ("prompt_engineer", "finalize"))}
-    assert stages == {"stage2"}
 
 
 # ---------------------------------------------------------------------------
@@ -1316,10 +1312,8 @@ def test_reopening_a_passed_item_inside_the_loop_rehangs_its_card(harness):
 
 def test_reopen_after_the_loop_ended_is_refused(harness, monkeypatch):
     """循环结束之后不开这个口（#279）：注入卡与段都在下游用掉了那份快照。"""
-    monkeypatch.setattr(
-        pipeline, "run_stage2",
-        lambda state, brief, config, on_node=None, checkpoint_dir=None:
-        (dict(state, final_prompt="固定视频提示词"), "固定视频提示词"))
+    # run_stage2 已删（#410）：本条只测循环结束后的重开拒绝，收尾面不需要桩——
+    # 等待条件 harness.wait_idle() 读的是 job 台账（与 _Stage2Calls 同源）。
     body = _to_first_card(harness)
     first = [entry for entry in body["action_items"]
              if entry["kind"] == "asset_image" and entry["status"] == "pending"][0]
