@@ -45,12 +45,12 @@ PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 # 原句」那一条逐字写着同样的四段原文，注入块里的字与它们逐字节相同（块本身不改写常量，
 # 见 ``_official_verbatim_block``；对照见 output/issue35-evidence/two_arm_check.log）。
 #
-# 白名单是显式的，与电影语言词表同一纪律：**不声明即拿不到**。除整片提示词工程师外没有
-# 别的角色需要它——写段那两条路径是代码拼的请求（``segment_prompts`` 直接插值常量），
-# 审查/质检角色是拿校验器工具去判，不是自己逐字符写。
+# 白名单是显式的，与电影语言词表同一纪律：**不声明即拿不到**。写段那两条路径是代码拼的
+# 请求（``segment_prompts`` 直接插值常量），审查/质检角色是拿校验器工具去判，都不写
+# 逐字符原文。整片提示词工程师（原同表成员）于 #410 随整片出口一并删除。
 # 逐镜写词工程师（#406）同样写最终 H3 正文：一镜一条三段式，对齐行与末句要逐字
 # 照抄，同理进白名单——它不进白名单时拿到的是「凭记忆抄官方句」，漂一字就是坏片。
-OFFICIAL_VERBATIM_ROLES = frozenset({"prompt_engineer", "per_shot_writer"})
+OFFICIAL_VERBATIM_ROLES = frozenset({"per_shot_writer"})
 
 # 注入块的标题，也是角色 .md 里指针句认的字。**只有这一处定义**：块标题、指针句、测试三处
 # 各写一遍就是又一个会各自漂移的字面量——本票正是来消这个的。测试会逐字比对 .md 里的指针，
@@ -74,16 +74,14 @@ ROLE_KEYS = [
     "composer",
     "reference_consistency",
     "feasibility_reviewer",
-    "prompt_engineer",
-    # 逐镜写词工程师（#406 / ADR 0045）：新主干逐镜全量词的唯一落笔角色。
-    # 它排在整片工程师之后、质检之前：旧链不装它时 ``make_nodes`` 里没有对应节点，
-    # 装了也只是多一个没人调的 agent（旧链链上没有 ``per_shot_prompts``）。
+    # 整片提示词工程师（原 ``prompt_engineer``）于 #410 删除：逐镜写词工程师
+    # （#406 / ADR 0045）是写最终 H3 正文的唯一落笔角色，排在质检之前。
     "per_shot_writer",
     "qa",
 ]
 
 # 需要 h3_validator 校验工具的角色（审查/组装/质检）
-TOOL_ROLES = {"feasibility_reviewer", "prompt_engineer", "qa"}
+TOOL_ROLES = {"feasibility_reviewer", "qa"}  # 原整片工程师随出口删除（#410）
 # 需要参考资产工具的角色（ref 模式下）
 REF_TOOL_ROLES = {
     "producer",
@@ -93,9 +91,8 @@ REF_TOOL_ROLES = {
     "prop_designer",
     "reference_consistency",
     "feasibility_reviewer",
-    "prompt_engineer",
     "qa",
-}
+}  # 原整片工程师随出口删除（#410）：ref 素材清单工具只剩既有角色
 
 
 def _role_wordlist(role: str) -> str:

@@ -43,7 +43,6 @@ DISCUSSION_PERSONAS = {
     "composer": "你是配乐师：关注非剧情音乐的配器与动态。",
     "reference_consistency": "你是参考资产与一致性经理：关注 <Picture N> 标签映射与跨镜头身份一致性。",
     "feasibility_reviewer": "你是可生成性审查员：关注每个镜头能否被 H3 生成、风险与修改建议。",
-    "prompt_engineer": "你是提示词工程师：关注最终输出是否符合官方格式。",
     "qa": "你是质检员：关注格式与内容是否合格。",
 }
 

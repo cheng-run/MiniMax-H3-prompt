@@ -14,7 +14,8 @@
   ``parallel_sound`` 的对应事实），随本镜请求送达；
 - 整片组装出口停用（不删代码，删除归 #410）：新主干会话 approve 后不产整片
   视频提示词、不进机械拆段循环，阶段 1 的逐镜文件即最终产物；
-- 旧链（不带开关的 T2VA）行为不变：approve 仍走整片组装并产 video-prompt.md。
+- 旧链（不带开关的 T2VA）：#410 翻转——approve 不再产整片词（整片组装全删，
+  与新主干同一份「无 video-prompt.md」盘面口径）。
 
 #407 合入后新链 approve 分两次：镜头审（``mainstream_shot_review``）通过才
 写词，词终审（``mainstream_prompt_review``）通过才收尾——``_approve`` 随票
@@ -193,7 +194,7 @@ def test_per_shot_requests_carry_sound_fact_and_no_other_shot(workbench):
 
 
 # ---------------------------------------------------------------------------
-# 整片组装停用：新链 approve 不产整片词、不进拆段；旧链不变
+# 整片组装停用（#408）→ 全删（#410 翻转）：新旧链 approve 都不产整片词
 # ---------------------------------------------------------------------------
 
 def test_mainstream_approve_finishes_without_whole_film_assembly(workbench):
@@ -220,7 +221,12 @@ def test_mainstream_approve_finishes_without_whole_film_assembly(workbench):
 
 
 def test_old_chain_approve_still_assembles_whole_film(workbench):
-    """expand 期纪律：不带开关的旧链 approve 仍产整片视频提示词（行为不变）。"""
+    """#410 翻转（expand 期纪律「执行时翻转」）：旧链 approve 不再产整片词。
+
+    原断言是 expand 期占位（#408 时整片出口只停用不删）。#410 全删后旧链收尾
+    与新主干同一份确定性口径——``video-prompt.md`` 不许再长，与
+    ``test_mainstream_whole_film_retired_410`` 的盘面断言对位（同一条接缝）。
+    """
     root, _model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
@@ -234,7 +240,9 @@ def test_old_chain_approve_still_assembles_whole_film(workbench):
 
     assert done["status"] == "succeeded"
     assert final["status"] == "completed"
-    assert "video-prompt.md" in by_name
+    assert "video-prompt.md" not in by_name, (
+        "整片组装已于 #410 全删——旧链 approve 不许再产整片词（expand 期断言翻转）"
+    )
 
 
 # ---------------------------------------------------------------------------

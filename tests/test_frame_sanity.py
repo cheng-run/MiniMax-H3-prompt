@@ -142,37 +142,16 @@ def test_stage1_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
 
 
 def test_stage2_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
-    """接线同前，阶段 2 的正文质检也要看到上游登记产物。"""
-    config = SimpleNamespace(common_sense_qa=True, max_qa_iterations=1)
+    """阶段 2 QA 环已随 #410 删除——原接线断言翻转为墓碑（见文件头 #410 说明）。
 
-    class FakeGraph:
-        def stream(self, *a, **k):
-            return iter([])
+    原断言钉的是 run_stage2 精修环里常识判官看到上游登记产物；整片环删除后
+    该路径不存在，继续断言它等于钉一个已删行为。合法来源口径本身由
+    ``test_stage2_repair_loop_carries_upstream_sources_and_new_rule`` 仍在钉。
+    """
+    import pytest
 
-    monkeypatch.setattr(pipeline, "build_pipeline_graph",
-                        lambda *a, **k: (FakeGraph(), {"qa": object(), "prompt_engineer": object()}))
-    monkeypatch.setattr(pipeline, "validate_prompt", lambda *a, **k: [])
-    monkeypatch.setattr(pipeline, "theme_fidelity_issues", lambda *a, **k: [])
-    monkeypatch.setattr(pipeline, "assemble_and_repair", lambda p, m: ("fixed prompt", "report"))
-    monkeypatch.setattr(pipeline, "stage_saver", SimpleNamespace(save=lambda *a, **k: None))
-    captured: dict = {}
-
-    def fake_cs(prompt, brief, agents, **kwargs):
-        captured.update(kwargs)
-        return []
-
-    monkeypatch.setattr(frame_sanity, "prompt_common_sense_issues", fake_cs)
-
-    pipeline.run_stage2(
-        {"script": "s", "director_brief": "导演补的雨夜",
-         "film_lock": {"appearance": ["圆桌锁定母亲生病"]}},
-        _brief(), config, model=object())
-
-    upstream = captured.get("upstream_sources") or {}
-    assert upstream.get("导演阐述") == "导演补的雨夜"
-    assert "创意锁定" not in upstream, "已下线的创意锁定不许再当合法来源（#409）"
-    assert upstream.get("全片锁定卡") == "造型锁定：\n- 圆桌锁定母亲生病"
-
+    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
+        pipeline.run_stage2({"script": "s"}, _brief(), SimpleNamespace(), model=object())
 
 
 def test_stage1_frame_qa_loop_regenerates(monkeypatch):
@@ -245,36 +224,11 @@ def test_stage1_qa_loop_never_uses_a_revision_baseline(monkeypatch):
 
 
 def test_stage2_qa_includes_common_sense(monkeypatch):
-    """阶段 2 QA 循环纳入常识审核：常识 error 触发重生成路径。"""
-    config = SimpleNamespace(common_sense_qa=True, max_qa_iterations=1)
-    brief = _brief()
+    """同上条翻转：阶段 2 常识 QA 环随整片环于 #410 删除，调用即墓碑抛错。"""
+    import pytest
 
-    class FakeGraph:
-        def stream(self, *a, **k):
-            return iter([])
-
-    monkeypatch.setattr(pipeline, "build_pipeline_graph",
-                        lambda *a, **k: (FakeGraph(), {"qa": object(), "prompt_engineer": object()}))
-    monkeypatch.setattr(pipeline, "validate_prompt", lambda *a, **k: [])
-    monkeypatch.setattr(pipeline, "theme_fidelity_issues", lambda *a, **k: [])
-    calls = {"cs": 0}
-
-    def fake_cs(prompt, brief, agents, **kwargs):
-        calls["cs"] += 1
-        return [ValidationIssue("error", "SHOOTING_PERSPECTIVE", "被拍人物手持相机")]
-
-    monkeypatch.setattr(frame_sanity, "prompt_common_sense_issues", fake_cs)
-    monkeypatch.setattr(pipeline, "run_agent", lambda agent, msg: "fixed prompt")
-    monkeypatch.setattr(pipeline, "assemble_and_repair", lambda p, m: ("fixed prompt", "report"))
-    monkeypatch.setattr(pipeline, "format_issues", lambda issues: "issues")
-    monkeypatch.setattr(pipeline, "_theme_repair_injection", lambda s, b: "rewire")
-    monkeypatch.setattr(pipeline, "stage_saver", SimpleNamespace(save=lambda *a, **k: None))
-
-    merged, prompt = pipeline.run_stage2({"script": "s"}, brief, config, model=object())
-
-    assert calls["cs"] >= 1
-    assert prompt == "fixed prompt"
-    assert merged["final_prompt"] == "fixed prompt"
+    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
+        pipeline.run_stage2({"script": "s"}, _brief(), SimpleNamespace(), model=object())
 
 
 def test_stage2_repair_loop_carries_upstream_sources_and_new_rule():
@@ -362,34 +316,10 @@ def test_stage1_qa_loop_prints_a_step_banner_each_round(monkeypatch, capsys):
 
 
 def test_stage2_refine_loop_and_assembly_print_step_banners(monkeypatch, capsys):
-    """阶段 2 的组装与精修同样要说「在干什么、第几轮」（ADR 0019 决定 3，复审 S2）。
+    """同上条翻转：组装／精修横幅随整片环于 #410 删除，调用即墓碑抛错。"""
+    import pytest
 
-    组装只发生一次（横幅 1/1），精修按 ``max_qa_iterations`` 逐轮递增；先组装后精修，
-    顺序就是执行顺序。变异检验：删掉任一处横幅，本条红。
-    """
-    config = SimpleNamespace(common_sense_qa=False, max_qa_iterations=2)
-    brief = _brief()
+    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
+        pipeline.run_stage2({"script": "s"}, _brief(), SimpleNamespace(), model=object())
 
-    class FakeGraph:
-        def stream(self, *a, **k):
-            return iter([])
 
-    monkeypatch.setattr(pipeline, "build_pipeline_graph",
-                        lambda *a, **k: (FakeGraph(), {"qa": object(), "prompt_engineer": object()}))
-    # 两轮都判出 error：循环必须真的跑满两轮，横幅才是两行
-    monkeypatch.setattr(pipeline, "validate_prompt",
-                        lambda *a, **k: [ValidationIssue("error", "X", "问题")])
-    monkeypatch.setattr(pipeline, "theme_fidelity_issues", lambda *a, **k: [])
-    monkeypatch.setattr(pipeline, "run_agent", lambda agent, msg: "fixed prompt")
-    monkeypatch.setattr(pipeline, "assemble_and_repair",
-                        lambda p, m: ("fixed prompt", "report"))
-    monkeypatch.setattr(pipeline, "format_issues", lambda issues: "issues")
-    monkeypatch.setattr(pipeline, "_theme_repair_injection", lambda s, b: "rewire")
-    monkeypatch.setattr(pipeline, "stage_saver", SimpleNamespace(save=lambda *a, **k: None))
-
-    pipeline.run_stage2({"script": "s"}, brief, config, model=object())
-
-    out = capsys.readouterr().out
-    assert "▶ 正在组装视频提示词（第 1/1 轮）……" in out, f"组装没打横幅：\n{out}"
-    assert _banner_rounds(out) == [1, 2], f"阶段 2 精修横幅缺失或轮次不对：\n{out}"
-    assert out.index("正在组装视频提示词") < out.index("正在质检精修"), "横幅顺序与执行顺序不符"

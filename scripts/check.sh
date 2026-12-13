@@ -178,6 +178,10 @@ FAST_TESTS=(
   tests/test_mainstream_qc_checkpoints_407.py
   # 圆桌与声音下线（#409，约 4s）：链面/盘面/出站三面机检——与 #406 同族。
   tests/test_mainstream_roundtable_sound_retired_409.py
+  # 整片组装出口删除（#410，约 3s）：链面/盘面/出站三面机检——与 #406 同族，
+  # 慢一档就退化成「全量才跑到」（#370）。含旧链收尾代理这条最贵接缝同一条断言，
+  # 不在这里挂就是给禅意留后门（2026-12-13 #410 收口复审同形）。
+  tests/test_mainstream_whole_film_retired_410.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

@@ -1165,34 +1165,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         "（行号时代的等价缺陷没有任何检查能报）",
     ),
     Mutation(
-        "finalize_stops_repairing_the_prompt",
-        # 删报告时顺手把修复也删掉：「删除字段」与「删除行为」是两件事。这条证明后者
-        # 有回归用例兜着。
-        "src/minimax_h3_prompt/graph/nodes.py",
-        '        repaired, _notes = assemble_and_repair(state.get("final_prompt", ""), brief.mode)\n'
-        '        return {"final_prompt": repaired}',
-        '        repaired, _notes = assemble_and_repair(state.get("final_prompt", ""), brief.mode)\n'
-        '        return {}',
-        ("tests/test_state_single_sided_fields.py"
-         "::test_finalize_still_repairs_the_prompt_it_writes_back",),
-        "finalize 不再写回修好的正文＝抽围栏/补段头整条静默失效，产物形状退回模型原样"
-        "（#334 删的是报告字段，不是修复）",
-    ),
-    Mutation(
-        "stage2_refine_loop_stops_running_the_format_validator",
-        # ``finalize`` 删掉 validate_prompt/theme_fidelity_issues 的前提，是精修循环里
-        # 同一对校验器照旧在跑（而且结论会驱动重写，比「只进报告」多）。把这一处掐掉＝
-        # 阶段 2 的确定性校验整条消失，产物可能带着格式错误进交付。
-        "src/minimax_h3_prompt/graph/pipeline.py",
-        "        issues = validate_prompt(prompt, brief.mode, duration=brief.duration,\n"
-        "                                 variant=brief.variant, ref_meta=ref_meta)",
-        "        issues = []",
-        ("tests/test_state_single_sided_fields.py::"
-         "test_stage2_refine_loop_runs_the_same_two_validators_finalize_dropped",),
-        "阶段 2 不再跑格式校验＝「finalize 的那对校验器已由精修循环覆盖」这条等价性作废，"
-        "而它正是 #334 删 finalize 校验调用的唯一理由",
-    ),
-    Mutation(
         "removed_keys_survive_a_resave",
         # 白名单里加回任一已删键：旧会话再保存时它会被**留在文件里**（而不是静默收敛）。
         # 这条钉住「删除也要能续跑」的另一半——残留读回来无害，但必须被后续保存淘汰。
@@ -2126,9 +2098,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "film_injection_card_never_written",
         "src/minimax_h3_prompt/api/jobs.py",
-        "        self._write_film_injection_card(session_id, job_id)\n"
-        "        if self.fake_pipeline:",
-        "        if self.fake_pipeline:",
+        "        # 整片注入卡是进收尾前的最后一件产物（D7 §9 / #257）：入口只此一处，\n"
+        "        # 写失败即本 job 失败。它不进下面的 state / brief，模型看不到它。\n"
+        "        self._write_film_injection_card(session_id, job_id)",
+        "        pass  # 变异：整片注入卡漏产出（#257 的锚随 #410 收尾改形同步）",
         ("tests/test_api_injection_card.py::"
          "test_film_card_is_written_between_the_asset_loop_and_stage2",),
         "整片卡漏产出＝素材循环结束到阶段 2 之间少一件产物，用户进 ComfyUI 时"

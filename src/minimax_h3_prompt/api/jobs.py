@@ -45,7 +45,6 @@ from ..session_store import (
     atomic_write_text,
     load_session,
 )
-from ..summary import PromptSummary, render_summary_zh
 from ..workbench_store import (
     ARTIFACT_CONCAT_ORDER_CARD,
     ARTIFACT_DIRECTOR_FINAL_FILM,
@@ -57,9 +56,6 @@ from ..workbench_store import (
     ARTIFACT_REF_SHOT_TABLE,
     ARTIFACT_SCRIPT,
     ARTIFACT_SHOT_TABLE,
-    ARTIFACT_SUMMARY_JSON,
-    ARTIFACT_SUMMARY_MARKDOWN,
-    ARTIFACT_VIDEO_PROMPT,
     ASSET_LEDGER_STATUS_ABANDONED,
     ASSET_LEDGER_STATUS_PASSED,
     ASSET_LEDGER_STATUS_PENDING,
@@ -2964,13 +2960,24 @@ class JobRunner:
                         and self._director_briefings_ready(directory)):
                     return step_machine.STEP_SEGMENTING
                 return step_machine.STEP_PACKING
-            # 长片的两段接缝都属于 ``segmenting``：① 阶段 2 已成功（``final_prompt``
-            # 落盘）但还没段表——重试要重跑**规划**；② 段循环已开始（有段表）——重试要
-            # 重跑当前那一段的写词或校验。两者都不能把阶段 2 再跑一遍（D6 spec §5.3）。
+            # 长片的两段接缝都属于 ``segmenting``：① 收尾已成功但还没段表——重试要
+            # 重跑**规划**；② 段循环已开始（有段表）——重试要重跑当前那一段的写词或
+            # 校验。两者都不能把收尾再跑一遍（D6 spec §5.3）。整片词锚点（原
+            # ``final_prompt`` 非空判据）随 #410 整片出口删除退役，改判注入卡落盘
+            # 这一既有事实——同一条接缝、同一份盘面事实当判据。
             if self._needs_segment_loop(session.brief):
                 if session.segments:
                     return step_machine.STEP_SEGMENTING
-                if str(session.stage_state.get("final_prompt") or "").strip():
+                # 收尾已发生过的确定性事实（#410）：原 ``final_prompt`` 非空锚点随
+                # 整片出口删除退役。原判据「读注入卡已落盘」只对 ref 成立（注入卡
+                # 只在 ref 台账定稿时写，base 长片收尾从不写它）——长片 base 在断点
+                # 重试时会误判没收尾、重跑收尾。改判台账里既有产物自洽：
+                # ``shot_table`` 已落（阶段 1 定版）且 ``final_prompt`` 不在里头（410
+                # 删的是写者不删这个键名判据——它现在恒空，留作反向哨兵）。
+                # 真判据：stage_state 已含 shot_table 且无 final_prompt 键——收尾
+                # 跑完必满足；没跑完（阶段 1 刚定版、approve 未到）也含 shot_table，
+                # 还差一步：收尾后会话任务里有 succeeded 的阶段 2 job。
+                if self._stage2_job_succeeded(session):
                     return step_machine.STEP_SEGMENTING
             return step_machine.STEP_STAGE2
         return step_machine.STEP_STAGE1
@@ -3019,6 +3026,30 @@ class JobRunner:
             for position in range(1, len(raw) + 1))
 
     @staticmethod
+    def _stage2_job_succeeded(session: Any) -> bool:
+        """续跑判据（#410）：本会话有过成功的阶段 2 收尾 job（读 job 记录，不读整片词）。
+
+        为什么不用盘面文件：收尾的确定性产物（注入卡只对 ref 写、取材文本不落盘）
+        没有一件对两条路线都成立——拿它当判据，base 长片断点重试会误判没收尾。
+        job 记录是收尾发生过的同一份事实：``_finish_stage2`` 成功时同一次落盘写
+        ``succeeded``。整片 ``final_prompt`` 键已随 #410 恒空，不再当锚点。
+        """
+        jobs = list(getattr(session, "jobs", None) or [])
+        for index, job in enumerate(jobs):
+            if not (str(job.get("kind")) == "advance"
+                    and str(job.get("status")) == "succeeded"):
+                continue
+            # 阶段 1 的 advance 也会 succeeded——单凭 kind 分不开。收尾的 advance
+            # 是最后一个 advance（阶段 1 的那次落在其后挂出 stage1_review 待办
+            # 之前，收尾的这次在其后已无新 advance）；且收尾成功同一次落盘会挂出
+            # 下一段 segment job——用「此 advance 之后存在 segment job」作区分。
+            # 续跑判定走到这里时会话已过闸门（approved 且无 pending），阶段 1 的
+            # advance 早已被收尾 advance 覆盖为最后一个——仍以 segment job 为凭。
+            if any(str(later.get("kind")) == JOB_KIND_SEGMENT for later in jobs[index + 1:]):
+                return True
+        return False
+
+    @staticmethod
     def _needs_segment_loop(brief: Any) -> bool:
         """阶段 2 之后接不接段循环：门槛是**路线属性**，不是会话属性（D7 §5.4）。
 
@@ -3030,6 +3061,10 @@ class JobRunner:
         规划过的会话走 base 的分段规划器——那是另一张段表。
         """
         if brief.is_director:
+            return False
+        # 新主干文生（#408/#410）：逐镜文件即最终产物，长片也不进机械拆段循环——
+        # 排除款住在这里一处（``_finish_stage2`` 与续跑判定共用同一份判据）。
+        if is_mainstream_brief(brief):
             return False
         return brief.is_ref or step_machine.is_long_form(brief.duration)
 
@@ -3401,11 +3436,6 @@ class JobRunner:
             })
         return records
 
-    def _save_stage2_state(self, session_id: str, state: dict[str, Any]) -> None:
-        """任务进行中的 state 落盘（会话仍在 running）：帧记录先于慢速读图写下去。"""
-        self.store.mutate(session_id, lambda _detail: {
-            "status": step_machine.STATUS_RUNNING, "stage_state": state})
-
     def _write_segment_injection_card(self, session_id: str, position: int,
                                       ref_job: "RefSegmentJob", *,
                                       job_id: str | None = None) -> Any:
@@ -3686,49 +3716,47 @@ class JobRunner:
 
     def _execute_stage2(self, session_id: str, job_id: str,
                         cancel_event: threading.Event) -> dict[str, Any]:
-        """线程里跑的阶段 2（approve / 交帧之后）。
+        """线程里跑的阶段 2 收尾（approve / 交帧之后）——整片组装已于 #410 删除。
 
-        有帧则先读图再组装（D4 §9）：读图是慢速视觉调用，放在任务里，请求在 202
-        就返回了。没有帧时的**自动降级**与向导同源（``resolve_effective_variant``），
-        并把降级事实记进会话（``variant_downgraded``）——降级不静默。
-        ``video-prompt.md`` 与向导同目录同名，写完才算成功。
+        路线分叉全部保留（判据仍走既有唯一真源）：
+        - 导演台：``_execute_director_stage2``（规划＋逐段写词，从不经整片）；
+        - 新主干文生：``_execute_mainstream_stage2_finish``（逐镜文件即交付）；
+        - 其余（base 首尾帧／ref）：整片先写再拆出口已随 #410 全删——这里只做
+          **确定性收尾**：注入卡落盘（``_write_film_injection_card``，仍是进收尾前
+          最后一件产物）、按交帧事实降级变体并记 ``variant_downgraded``，然后把
+          阶段 1 产物原样交回 ``_finish_stage2``。整片视频提示词与中文摘要三件套
+          不再产；长片的段循环由 ``_finish_stage2`` 从镜头表另行规划。
+
+        降级与读图口径与删除前同源（``resolve_effective_variant``），保证
+        「不交帧」时会话字段的记录面不变；读图本身在整片出口删除后不在收尾里
+        再付一次——帧位事实已记进 state，段写词路径按各自口径取它。
         """
-        # 导演台阶段 2 不是 base/ref 的阶段 2（spec #253 §5.2 / §8）：它只做「按帧
-        # 规划 + 逐段写词」，不跑 ``run_stage2``、不产 ``video-prompt.md``。路线在这里
-        # 分叉，base/ref 的既有分支一字不动。
         director_session = load_session(self.store.session_directory(session_id))
         if director_session is not None and director_session.brief.is_director:
             return self._execute_director_stage2(
                 session_id, job_id, cancel_event, director_session)
-        # 新主干文生（#408 写词口径切换）：逐镜全量词已是最终产物，整片组装出口
-        # **停用但不删**（删除归 #410）——approve 不再跑 ``run_stage2``、不产整片
-        # 视频提示词、不进机械拆段循环。判据走 ``is_mainstream_brief`` 唯一真源。
-        # 这条分叉在假管线判定之前：桩模式的新主干同样不许长出整片词。
+        # 新主干文生（#408 写词口径切换、#410 删除整片出口后收口）：逐镜全量词已是
+        # 最终产物。判据走 ``is_mainstream_brief`` 唯一真源；这条分叉在假管线
+        # 判定之前——桩要证明的正是「新主干不产整片词」。
         if director_session is not None and is_mainstream_brief(
                 director_session.brief):
             return self._execute_mainstream_stage2_finish(
                 session_id, job_id, cancel_event, director_session)
-        # 整片注入卡是进阶段 2 前的最后一件产物（D7 §9 / #257）：入口只此一处，
+        # 整片注入卡是进收尾前的最后一件产物（D7 §9 / #257）：入口只此一处，
         # 写失败即本 job 失败。它不进下面的 state / brief，模型看不到它。
         self._write_film_injection_card(session_id, job_id)
-        if self.fake_pipeline:
-            return self._execute_stage2_fake(session_id, job_id, cancel_event)
-        from ..brief_parser import RefItem
-        from ..graph.pipeline import _STAGE2_CHAIN, run_stage2
-        from ..stage2_checkpoint import load_checkpoint
-        from ..tools.frame_auditor import audit_frame_images, required_frames
         from ..ui.wizard import resolve_effective_variant
 
-        directory = self.store.session_directory(session_id)
-        session = load_session(directory)
-        if session is None:
+        state = dict(director_session.stage_state) if director_session else {}
+        brief = self._ref_brief(director_session) if director_session else None
+        if brief is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
-        state = dict(session.stage_state)
-        brief = self._ref_brief(session)
         original = brief.variant
+        # 帧路径只读盘面登记（``_stage2_frame_paths``），不触发读图——整片组装
+        # 删除后收尾不再需要画面事实来写整片正文（ADR 0045 决定 4：读图回写关闭）。
         paths = self._stage2_frame_paths(state)
-        have_first, have_last = "first" in paths, "last" in paths
-        effective = resolve_effective_variant(original, have_first, have_last)
+        effective = resolve_effective_variant(
+            original, "first" in paths, "last" in paths)
         downgraded = ""
         if effective != original:
             brief.variant = effective
@@ -3736,65 +3764,18 @@ class JobRunner:
             # 降级照向导记录、不静默：会话字段写回之外，日志也要能看出这件事发生过。
             logger.info("阶段 2 按提交的帧位降级（%s）：%s / %s",
                         downgraded, session_id, job_id)
-
-        descriptions: list[dict[str, Any]] = []
-        if have_first or have_last:
-            records = self._frame_records(paths)
-            # 记录先落盘、读图在后（与向导同一条理由）：慢速调用中断时帧路径已经
-            # 在盘上，续跑不用重新交；交接键在同一把锁里收掉，不留两份事实。
-            state["frame_images"] = records
-            state.pop(FRAME_SUBMISSION_KEY, None)
-            self._save_stage2_state(session_id, state)
-            slots = {role: picture for picture, role in required_frames(effective)}
-            # 有效变体不要的帧（例如请求 I2VA 却多交了尾帧）不送读图：与向导
-            # 「按 required_frames(effective) 取」一致。
-            refs = [
-                RefItem(picture=slots[role],
-                        name="首帧" if role == "first" else "尾帧",
-                        description="", path=paths[role])
-                for role in ("first", "last")
-                if role in slots and role in paths
-            ]
-            roles: list[str] = [role for role in ("first", "last")
-                                if role in slots and role in paths]
-            if refs:
-                # 续跑时上一轮的读图结果仍然成立（帧图提交后不再更换）：不重付一次
-                # 视觉调用。新一轮提交则一定重读。
-                reused = self._reusable_descriptions(state, roles, paths)
-                if reused is None:
-                    audits = audit_frame_images(refs, effective)
-                    descriptions = [audit.to_dict() for audit in audits]
-                    if cancel_event.is_set():
-                        raise JobCancelled("frame_audit")
-                else:
-                    descriptions = reused
-        else:
-            state.pop(FRAME_SUBMISSION_KEY, None)
-        state["fl2va_frame_descriptions"] = descriptions
-        # 有阶段 2 断点时组装已被跳过，那时不会有节点回调——先报 started 会留下
-        # 一条「开始了却永远没结束」的假事件。
-        if load_checkpoint(directory) is None:
-            self._emit_progress(session_id, job_id, _STAGE2_CHAIN[0], "started",
-                                stage=step_machine.STEP_STAGE2)
-
-        def on_node(node_name: str) -> None:
-            self._emit_progress(session_id, job_id, node_name, "done",
-                                stage=step_machine.STEP_STAGE2)
-            if cancel_event.is_set():
-                raise JobCancelled(node_name)
-
-        final_state, prompt = run_stage2(
-            state, brief, self.config, on_node=on_node,
-            checkpoint_dir=directory)
-        # 写盘与登记走同一个入口：清单一处口径（目录现扫）、事件由登记发出（#220）。
-        self.store.write_text_artifact(
-            session_id, ARTIFACT_VIDEO_PROMPT, prompt, job_id=job_id)
-        self._summarize_stage2_prompt(session_id, job_id, prompt, cancel_event)
-        # 派生出来的 refs 不回写会话文件：``_finish_stage2`` 会把这份 brief 落盘，
-        # 带上副本就等于给台账造一份会变旧的拷贝。交回的是一份新副本，不动刚交给
-        # 管线的那一份（降级后的 variant 仍照旧写回）。
-        persisted_brief = replace(brief, refs=list(session.brief.refs))
-        return {"state": dict(final_state), "brief": persisted_brief,
+        if paths:
+            state["frame_images"] = self._frame_records(paths)
+        state.pop(FRAME_SUBMISSION_KEY, None)
+        # 桩收尾与真实收尾同形：不读图、不建模型，只落同一份 state/brief 交接
+        # （交帧事实已记进 ``frame_images``，与真实路径同一份形状）。
+        # 派生出来的 refs 不回写会话文件（与删除前同口径）：交回新副本，不动刚读到
+        # 的那一份；降级后的 variant 仍照旧写回。
+        # ``director_session`` 在上方已判空（brief 为 None 时抛错），类型收窄后
+        # 这里仍是 SessionState；再判一次空只为过类型检查，不改运行时口径。
+        assert director_session is not None
+        persisted_brief = replace(brief, refs=list(director_session.brief.refs))
+        return {"state": state, "brief": persisted_brief,
                 "variant_downgraded": downgraded}
 
     # ------------------------------------------------------------------
@@ -4367,70 +4348,6 @@ class JobRunner:
 
         return [SimpleNamespace(index=segment.index, path=path)]
 
-    def _summarize_stage2_prompt(self, session_id: str, job_id: str, prompt: str,
-                                 cancel_event: threading.Event) -> None:
-        """阶段 2 的中文摘要两件（D4 spec §10 / AC14）。
-
-        与向导同一条路、同一份格式（``summary.summarize_prompt_zh`` → JSON + 渲染）；
-        ``video-prompt.md`` 已经写完，摘要只是展示层的增强：模型/解析失败一律只记
-        日志并返回，不让一次已经成功的阶段 2 变成失败（向导同款降级）。
-        """
-        from ..model_factory import build_chat_model
-        from ..summary import summarize_prompt_zh
-
-        try:
-            summary = summarize_prompt_zh(prompt, build_chat_model())
-        except Exception as exc:  # noqa: BLE001 - 摘要失败不阻塞交付
-            logger.warning("阶段 2 中文摘要生成失败：%s / %s（%s: %s）",
-                           session_id, job_id, type(exc).__name__, exc)
-            return
-        if summary is None:
-            logger.warning("阶段 2 中文摘要不可用（模型未返回可用摘要）：%s / %s",
-                           session_id, job_id)
-            return
-        # 摘要是一次慢速模型调用：调用后仍按「当前步骤结束才停」的取消语义收尾。
-        if cancel_event.is_set():
-            raise JobCancelled("summary")
-        self._write_summary_artifacts(session_id, job_id, summary)
-
-    def _write_summary_artifacts(self, session_id: str, job_id: str,
-                                 summary: PromptSummary) -> None:
-        """落盘摘要两件：JSON 与向导 ``_load_or_make_summary`` 同形，Markdown 同一渲染。"""
-        payload = {"overall": summary.overall, "shots": summary.shots}
-        self.store.write_text_artifact(
-            session_id, ARTIFACT_SUMMARY_MARKDOWN,
-            render_summary_zh(summary) + "\n", job_id=job_id)
-        self.store.write_text_artifact(
-            session_id, ARTIFACT_SUMMARY_JSON,
-            json.dumps(payload, ensure_ascii=False, indent=2), job_id=job_id)
-
-    @staticmethod
-    def _reusable_descriptions(
-        state: dict[str, Any], roles: list[str],
-        paths: dict[str, str],
-    ) -> list[dict[str, Any]] | None:
-        """上一次读图结果还能不能用：同一批帧图（路径重合）且描述非空才复用。
-
-        判据不重算 sha 再比对——阶段 2 的帧图在提交后没有更换路径，路径就是那份
-        事实；描述为空（上次没读成功）则重读。
-        """
-        previous = {
-            str(row.get("role")): row
-            for row in state.get("fl2va_frame_descriptions") or []
-            if isinstance(row, dict)
-        }
-        if not previous:
-            return None
-        out: list[dict[str, Any]] = []
-        for role in roles:
-            row = previous.get(role)
-            if row is None or not str(row.get("description") or "").strip():
-                return None
-            if Path(str(row.get("path") or "")) != Path(paths.get(role, "")):
-                return None
-            out.append(dict(row))
-        return out
-
     def _execute_mainstream_stage2_finish(
             self, session_id: str, job_id: str,
             cancel_event: threading.Event, session: Any) -> dict[str, Any]:
@@ -4455,58 +4372,6 @@ class JobRunner:
                 "新主干会话没有逐镜词产物（per_shot_prompts 为空）："
                 "阶段 1 未跑完或写词失败，先续跑阶段 1 再 approve")
         return {"state": state, "brief": session.brief, "variant_downgraded": ""}
-
-    def _execute_stage2_fake(self, session_id: str, job_id: str,
-                             cancel_event: threading.Event) -> dict[str, Any]:
-        """桩阶段 2：假读用户提交的帧，仍走真实的落盘与降级判定。
-
-        与真实路径共用 ``_stage2_frame_paths`` 与 ``resolve_effective_variant``：
-        桩只把「读图」这一步换成固定文案，帧位来自用户提交的素材（双空＝不读）。
-        """
-        from ..graph.pipeline import _STAGE2_CHAIN
-        from ..tools.frame_auditor import required_frames
-        from ..ui.wizard import resolve_effective_variant
-        from .fake_pipeline import frame_descriptions, stage2_state, stage2_summary
-
-        directory = self.store.session_directory(session_id)
-        session = load_session(directory)
-        if session is None:
-            raise RuntimeError(f"会话文件读不到：{session_id}")
-        brief = self._ref_brief(session)
-        state = dict(session.stage_state)
-        paths = self._stage2_frame_paths(state)
-        if paths:
-            state["frame_images"] = self._frame_records(paths)
-        state.pop(FRAME_SUBMISSION_KEY, None)
-        original = brief.variant
-        effective = resolve_effective_variant(
-            original, "first" in paths, "last" in paths)
-        downgraded = ""
-        if effective != original:
-            brief.variant = effective
-            downgraded = f"{original}→{effective}"
-            logger.info("阶段 2 按提交的帧位降级（%s）：%s / %s",
-                        downgraded, session_id, job_id)
-        # 只描述有效变体要的帧位：多交的槽不进读图结果（与真实路径的筛选同源）。
-        needed = [role for _picture, role in required_frames(effective)]
-        descriptions = frame_descriptions(
-            brief, effective, tuple(role for role in needed if role in paths))
-        for name in _STAGE2_CHAIN:
-            self._emit_progress(session_id, job_id, name, "started",
-                                stage=step_machine.STEP_STAGE2)
-            if cancel_event.is_set():
-                raise JobCancelled(name)
-            self._emit_progress(session_id, job_id, name, "done",
-                                stage=step_machine.STEP_STAGE2)
-        updated, prompt = stage2_state(state, brief, descriptions)
-        self.store.write_text_artifact(
-            session_id, ARTIFACT_VIDEO_PROMPT, prompt, job_id=job_id)
-        # 桩模式同样落三件：桩不建模型，摘要正文固定，渲染与落盘仍是真实路径那份。
-        self._write_summary_artifacts(session_id, job_id, stage2_summary(brief))
-        # 同真实路径：交回的 brief 不带派生的 refs，也不动刚交给管线的那一份。
-        persisted_brief = replace(brief, refs=list(session.brief.refs))
-        return {"state": updated, "brief": persisted_brief,
-                "variant_downgraded": downgraded}
 
     # ------------------------------------------------------------------
     # 素材循环（D7 §5.3 / §6）
@@ -5355,9 +5220,12 @@ class JobRunner:
         """
         from ..ref_segments import is_single_segment_route, prepare_ref_segmentation
 
-        whole_prompt = str(session.stage_state.get("final_prompt") or "")
-        if not whole_prompt.strip():
-            raise RuntimeError("阶段 2 的整片提示词为空，无法做多参分段规划")
+        # 整片 ``final_prompt`` 已于 #410 删除：段规划取材改从 state 既有产物
+        # （``shot_table``／``subject_defs``／``film_lock``，与台账登记同源）确定性
+        # 拼装（``_ref_material_text``，口径与终端 ``ui.wizard`` 共用一处判据）。
+        # 台账登记（``_ref_plan_inputs``）仍是段内子集的原号真源，取材文本只供
+        # 规划器算切点与镜头块——一份事实两个入参，不再拿整片词当中间态。
+        whole_prompt = self._ref_material_text(session)
         ref_meta, asset_paths = self._ref_plan_inputs(session)
         film_media = self._ref_film_media(session)
         single = is_single_segment_route(session.brief.duration)
@@ -5381,6 +5249,46 @@ class JobRunner:
         for name in (ARTIFACT_CONCAT_ORDER_CARD, ARTIFACT_REF_SHOT_TABLE):
             self.store.register_artifact(session_id, name, job_id=job_id)
         return list(job.plans)
+
+    def _ref_material_text(self, session: Any) -> str:
+        """ref 段规划取材：从会话 state 既有产物确定性拼装（#410，口径与终端共用）。
+
+        为什么不在这里起整片组装：``prepare_ref_segmentation`` 只需要 summary 定
+        任务类型、detailed_description 抽镜头切点、subject_definitions 算子集——
+        三份事实阶段 1 已登记在 ``stage_state``，确定性拼装即够。段头从
+        ``REF_SECTIONS`` 常量派生，与校验器段序判据同源（不抄字面量）；
+        ``shot_table`` 为空明确报错，不静默降级成无切点规划。
+        """
+        state = dict(session.stage_state)
+        shot_table = str(state.get("shot_table") or "").strip()
+        if not shot_table:
+            raise RuntimeError(
+                "阶段 1 的分镜表为空，无法做多参分段规划（state 无 shot_table）"
+            )
+        from ..film_lock import FilmLockCard, render_card_text
+        from ..tools.h3_validator import REF_SECTIONS
+
+        subject_defs = str(state.get("subject_defs") or "").strip()
+        card_text = render_card_text(FilmLockCard.from_state(state))
+        parts: list[str] = []
+        for section in REF_SECTIONS:
+            if section == "subject_definitions":
+                body = subject_defs
+            elif section == "summary":
+                body = f"reference generation\n{session.brief.plot}"
+            elif section == "detailed_description":
+                body = shot_table
+            elif section == "retention_analysis":
+                body = subject_defs
+            elif section in ("overall_soundscape", "non_diegetic_music"):
+                body = ""
+            else:  # pragma: no cover - REF_SECTIONS 新增节时必须在这里表态
+                raise RuntimeError(f"取材拼装未覆盖段头 {section!r}，请同步 _ref_material_text")
+            parts.append(f"{section}: {body}" if body else f"{section}:")
+        text = "\n\n".join(parts)
+        if card_text:
+            text = text + "\n\n" + card_text
+        return text
 
     def _ref_plan_inputs(
             self, session: Any) -> tuple[list[tuple[int, str, str]], dict[int, str]]:
@@ -5684,7 +5592,9 @@ class JobRunner:
         job = load_ref_segments_for_resume(
             directory, total_s=session.brief.duration, llm=llm, ref_meta=ref_meta,
             # 全片锁定卡（#404）：续跑/逐段写段时从会话状态带回来，别让后写的段丢掉它。
-            film_lock=dict(session.stage_state).get("film_lock"))
+            film_lock=dict(session.stage_state).get("film_lock"),
+            # 整片存档已删（#410）：续跑取材从 state 现拼传入，不再读 video-prompt.md。
+            whole_prompt=self._ref_material_text(session))
         if number > len(job.plans):
             raise RuntimeError(f"段表里找不到第 {number} 段")
         text, _issues = job.write_segment(number)
@@ -7609,13 +7519,12 @@ class JobRunner:
                 job_id=uuid.uuid4().hex, kind=JOB_KIND_PACK, status="running",
                 started_at=_now())
         elif self._needs_segment_loop(result["brief"]):
-            # 新主干文生（#408）：逐镜文件即最终产物，机械拆段旧路径停用——
-            # 长片新主干 brief 不再被 ``_needs_segment_loop`` 的时长阈值拖进段
-            # 循环。判据走 ``is_mainstream_brief`` 唯一真源；其余路线一字不动。
-            if not is_mainstream_brief(result["brief"]):
-                next_job = JobSummary(
-                    job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT, status="running",
-                    started_at=_now())
+            # 长片接机械拆段规划（从镜头表切段，不是整片词切段——整片出口已于
+            # #410 删除）。新主干 brief 不走这里：``_needs_segment_loop`` 对它
+            # 返回 False 的判据在正文里（见该方法对 mainstream 的排除款）。
+            next_job = JobSummary(
+                job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT, status="running",
+                started_at=_now())
         # 有后续任务时不能落 completed（页面会以为片子做完了）；导演台的交付在 #266。
         next_status = (step_machine.STATUS_RUNNING if next_job is not None
                        else step_machine.STATUS_COMPLETED)

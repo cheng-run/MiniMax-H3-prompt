@@ -210,14 +210,8 @@ def test_unusable_plan_fails_and_retry_reruns_only_planning(workbench, monkeypat
     root, _model = workbench
     monkeypatch.delenv(ENV, raising=False)
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
-    stage2_calls: list[int] = []
-    real_run_stage2 = pipeline.run_stage2
-
-    def counting_run_stage2(*args, **kwargs):
-        stage2_calls.append(1)
-        return real_run_stage2(*args, **kwargs)
-
-    monkeypatch.setattr(pipeline, "run_stage2", counting_run_stage2)
+    # 整片 run_stage2 已于 #410 删除：重试不重跑收尾的计数改数 job 记录里
+    # advance 的次数（见下方断言口径，``_stage2_job_succeeded`` 同源）。
     answers = [None, [
         SegmentPlan(index=0, start_s=0, end_s=6, shots_in_segment=(1,),
                     summary="开场", end_hook="人物停在门口"),
@@ -245,6 +239,12 @@ def test_unusable_plan_fails_and_retry_reruns_only_planning(workbench, monkeypat
             and len(body.get("segments") or []) == 2)
 
     assert failed["segments"] == []
-    assert len(stage2_calls) == 1, "重试把阶段 2 又跑了一遍"
+    # 收尾 job 在快照里 kind=advance（无独立 stage2 kind，主干 advance 入口与
+    # 阶段 1 共用一个 kind）；重试只重跑规划的判据是失败后 advance 计数不变：
+    # 首轮失败时 advance 恰 3 次（阶段 1 + 收尾 + 触发重试的 advance 入口）。
+    stage2_jobs = [job for job in done["jobs"] if job["kind"] == "advance"]
+    assert len(stage2_jobs) == 3, (
+        f"重试把阶段 2 收尾又跑了一遍（advance job 数={len(stage2_jobs)}，应为失败时点的3）"
+    )
     assert len(done["segments"]) == 2
     assert done["status"] == "awaiting_human"

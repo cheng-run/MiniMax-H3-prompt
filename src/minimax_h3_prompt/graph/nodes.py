@@ -1505,81 +1505,6 @@ def _fl2va_frame_context(state: PipelineState) -> str:
     return "\n".join(lines)
 
 
-def _make_prompt_engineer_node(agents: dict) -> Callable:
-    def _msg(state: PipelineState, brief: Brief, minimal: bool = False) -> str:
-        style_note = f"风格 {brief.style}" if brief.style else "风格由 AI 根据主题确定"
-        head = (
-            f"请按官方规范组装最终 H3 提示词（模式 {brief.mode}"
-            + (f"，变体 {brief.variant}" if brief.mode == "base" else "")
-            + f"，时长 {brief.duration}s，{style_note} / 语言 {brief.language}）。"
-            "【最高优先级】用户原始主题如下，人物、地点、动作必须完全忠于它，"
-            "禁止引入主题中没有的新地点、新事件或新人物。\n"
-            + _ctx(用户原始主题=brief.plot, 起步澄清=brief.clarifications)
-        )
-        variant = str(brief.variant).upper()
-        fl2va_ctx = _fl2va_frame_context(state) if variant in ("FL2VA", "I2VA", "L2VA") else ""
-        anchor_rule = {
-            "FL2VA": "FL2VA 正文必须以首帧画面开场、经过连续变化、最终落到尾帧画面；保持同一地点/人物/服装/道具，单连续镜头。",
-            "I2VA": "I2VA 正文必须从首帧画面出发向前发展，保持人物身份/服装/构图一致。",
-            "L2VA": "L2VA 正文先推断合理的开场状态，逐步收敛，最终精确落到尾帧画面。",
-        }.get(variant, "")
-        if minimal:
-            return head + "\n" + _ctx(
-                关键帧锚定=fl2va_ctx,
-                锚定规则=anchor_rule,
-                镜头表=state.get("shot_table", ""),
-                统筹美术设计=state.get("art_design", ""),
-                人物设计=state.get("character_design", ""),
-                背景设计=state.get("background_design", ""),
-                道具设计=state.get("prop_design", ""),
-                画面细化=state.get("visual_design", ""),
-                分场剧本=state.get("script", ""),
-            )
-        return head + "\n" + _ctx(
-            关键帧锚定=fl2va_ctx,
-            锚定规则=anchor_rule,
-            镜头表=state.get("shot_table", ""),
-            统筹美术设计=state.get("art_design", ""),
-            人物设计=state.get("character_design", ""),
-            背景设计=state.get("background_design", ""),
-            道具设计=state.get("prop_design", ""),
-            画面细化=state.get("visual_design", ""),
-            分场剧本=state.get("script", ""),
-            subject_definitions_素材=state.get("subject_defs", "") if brief.mode == "ref" else "",
-            # 编号登记 + 指称纪律（issue #41）：语义名为主、<Picture N> 格式处兜底、
-            # 画面描述以生图提示词为描述主体（素材画面事实）。
-            参考资产=_ref_assets_block(state, brief),
-            # 这里曾注入【质检问题】（``state["qa_issues"]``）。那个键自首个提交起就没有
-            # 写者，注入的永远是空串；#334 把键与这行一起删掉，别再加回去。
-        )
-
-    def node(state: PipelineState) -> dict:
-        brief: Brief = state["brief"]
-        out = run_agent(agents["prompt_engineer"], _msg(state, brief))
-        if not out.strip():
-            # 兜底：大上下文偶发空产出，用精简上下文重试一次
-            out = run_agent(agents["prompt_engineer"], _msg(state, brief, minimal=True))
-        return {"final_prompt": out}
-    return node
-
-
-def _make_finalize_node() -> Callable:
-    """终检收尾：只做**确定性格式修复**，把修好的正文写回 ``final_prompt``。
-
-    这里曾经还写一个 ``final_report``（组装说明 + 校验问题清单）。它没有读者：
-    唯一「读」它的地方是阶段 2 的两处剔除集合（``k not in (...)``），那不是消费。
-    #334 删掉报告与字段，保留修复——修复是 ``final_prompt`` 的一部分行为。
-    校验问题仍然**不会静默**：阶段 2 的质检精修循环（``pipeline._run_stage2``）用同一个
-    校验器核一遍并把结论写进 ``qa_refine_*`` 阶段产物；交付那一刻的结论由各交付路径
-    自己当着用户打（向导的 ``_gate_segment_text`` / ``_deliver_ref_single_segment``）。
-    """
-    def node(state: PipelineState) -> dict:
-        from ..output.assembler import assemble_and_repair
-
-        brief: Brief = state["brief"]
-        repaired, _notes = assemble_and_repair(state.get("final_prompt", ""), brief.mode)
-        return {"final_prompt": repaired}
-    return node
 
 
 def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, Callable]:
@@ -1619,9 +1544,9 @@ def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, C
         "qc_pre": _make_qc_pre_node(agents),
         "qc_post": _make_qc_post_node(agents),
         "qc_sequence": _make_qc_sequence_node(agents),
-        "prompt_engineer": _make_prompt_engineer_node(agents),
         # qa 不在图里跑：质检精修在 pipeline.run_pipeline 的 Python 循环里用 qa agent
-        "finalize": _make_finalize_node(),
+        # ``finalize``（整片终检链位）已于 #410 删除：确定性格式修复不在图节点里做，
+        # 由 ``output.assembler.assemble_and_repair`` 在各写词路径的落盘点调用。
     }
     return nodes
 

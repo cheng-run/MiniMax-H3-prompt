@@ -405,7 +405,8 @@ NODE_LABELS = {
     "storyboard": "分镜设计",
     "parallel_visual": "摄影与一致性校验",
     "fl2va_frame_prompts": "首尾帧生图提示词",
-    "prompt_engineer": "视频提示词组装",
+    # prompt_engineer/finalize 两节点随 #410 整片出口全删：标签残留等于给
+    # 已删环节留一个可达的显示口（NODE_LABELS 有读者才有意义，见 report_node）。
     "finalize": "终检收尾",
 }
 
@@ -414,3 +415,126 @@ def report_node(node_name: str) -> None:
     """节点级进度行：把 LangGraph 内部名换成用户可读环节名再打印。"""
     label = NODE_LABELS.get(node_name, node_name)
     print(f"—— 环节：{label} ——", flush=True)
+
+
+def ref_material_text(state: dict, brief: Brief) -> str:
+    """ref 段规划取材文本：从 state 既有产物确定性拼装（#410）。
+
+    为什么拼装而不是起整片 LLM：整片组装已于 #410 删除——``prepare_ref_segmentation``
+    与 ``single_segment_result`` 只需要 ``whole_prompt`` 做三件事：用 summary 定任务
+    类型、用 detailed_description 抽镜头切点、用 subject_definitions 算段内素材子集。
+    这三份事实阶段 1 已产出并登记在 state（``shot_table``／``subject_defs``／
+    ``film_lock``），确定性拼装就够，不必再付一次整片组装的钱。
+
+    段头从 ``REF_SECTIONS`` 常量派生（不抄字面量）：校验器的段序判据与本拼装同源，
+    改常量时两处一起动，不会静默漂移（本仓「同一契约两处口径」教训）。
+
+    镜头行取 ``shot_table`` 原文：阶段 1 的分镜表本来就是 [Shot N] At 时间戳 形态
+    （``_shot_blocks`` 的解析对象），逐行搬运即保切点；shot_table 为空则抛错——
+    明确报错不静默降级成无切点规划（情况同已有 ``shot_table`` 为空的硬停在这里）。
+    """
+    shot_table = str(state.get("shot_table") or "").strip()
+    if not shot_table:
+        raise RuntimeError(
+            "阶段 1 的分镜表为空，无法做 ref 分段规划（state 无 shot_table）"
+        )
+    from ..film_lock import FilmLockCard, render_card_text
+    from ..tools.h3_validator import REF_SECTIONS
+
+    subject_defs = str(state.get("subject_defs") or "").strip()
+    card_text = render_card_text(FilmLockCard.from_state(state))
+    parts: list[str] = []
+    for section in REF_SECTIONS:
+        if section == "subject_definitions":
+            body = subject_defs
+        elif section == "summary":
+            body = f"reference generation\n{brief.plot}"
+        elif section == "detailed_description":
+            body = shot_table
+        elif section == "retention_analysis":
+            body = subject_defs
+        elif section in ("overall_soundscape", "non_diegetic_music"):
+            body = ""
+        else:  # pragma: no cover - REF_SECTIONS 新增节时必须在这里表态
+            raise RuntimeError(f"取材拼装未覆盖段头 {section!r}，请同步 ref_material_text")
+        parts.append(f"{section}: {body}" if body else f"{section}:")
+    text = "\n\n".join(parts)
+    # 锁定卡只读块进取材：段写词的 ``film_lock`` 入参还会逐字注入一遍，这里带上只是让
+    # 回退机械拼装路径在无锁定卡入参时也有卡面事实可读（同一份 state 同一个口）。
+    if card_text:
+        text = text + "\n\n" + card_text
+    return text
+
+
+def base_material_text(state: dict, brief: Brief) -> str:
+    """base 段陪跑取材文本：从 state 既有产物确定性拼装（#410，长／短片共用一处）。
+
+    为什么拼装而不是起整片 LLM：段规划（``plan_segments``）只消费 ``shot_table``，
+    回退机械拆分只消费 [Shot N] 时间戳块——两者都是阶段 1 已产出的事实，确定性
+    拼装即够。整片组装删除后不再有第二份「整片视频提示词」当段规划的输入。
+
+    段头从 ``BASE_SECTIONS`` 常量派生（同 ``ref_material_text`` 的理由：与校验器
+    同源，不抄字面量）。shot_table 为空抛错——明确报错，不静默降级成无切点规划。
+    """
+    shot_table = str(state.get("shot_table") or "").strip()
+    if not shot_table:
+        raise RuntimeError(
+            "阶段 1 的分镜表为空，无法做 base 段规划（state 无 shot_table）"
+        )
+    from ..tools.h3_validator import BASE_SECTIONS
+
+    parts: list[str] = []
+    for section in BASE_SECTIONS:
+        if section == "integrated_multimodal_description":
+            body = shot_table
+        elif section in ("overall_soundscape", "non_diegetic_music"):
+            body = ""
+        else:  # pragma: no cover - BASE_SECTIONS 新增节时必须在这里表态
+            raise RuntimeError(f"取材拼装未覆盖段头 {section!r}，请同步 base_material_text")
+        parts.append(f"{section}: {body}" if body else f"{section}:")
+    return "\n\n".join(parts)
+
+
+def load_or_make_summary(prompt: str, llm, directory: Path):
+    """生成或复用中文摘要；结果持久化为 summary-zh.json / summary-zh.md。
+
+    2026-12-13 自 ``wizard.py`` 搬来（#410 收口）：整片删除后向导短片收尾不再调本函数，
+    它只剩续跑读缓存——纯展示落盘与本模块分工一致，搬出同时守住向导体量基线。
+
+    续接（progress.json 已存在）时直接读 JSON，避免重复 LLM 调用。
+    """
+    import json
+
+    from ..summary import PromptSummary, render_summary_zh, summarize_prompt_zh
+
+    json_path = directory / "summary-zh.json"
+    if json_path.is_file():
+        try:
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and payload.get("overall"):
+                raw_shots = payload.get("shots")
+                return PromptSummary(
+                    overall=str(payload["overall"]),
+                    shots=[shot for shot in raw_shots if isinstance(shot, dict)]
+                    if isinstance(raw_shots, list) else [],
+                )
+        except (OSError, ValueError):
+            pass  # 损坏则重新生成
+    summary = summarize_prompt_zh(prompt, llm)
+    if summary is None:
+        return None
+    try:
+        json_path.write_text(
+            json.dumps({"overall": summary.overall, "shots": summary.shots},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (directory / "summary-zh.md").write_text(render_summary_zh(summary) + "\n", encoding="utf-8")
+    except OSError:
+        pass  # 落盘失败不影响本次展示
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# 长视频分段陪跑（>10s：ComfyUI H3 时长选项只有 4-10s 整数档，必须逐段生成）
+# ---------------------------------------------------------------------------

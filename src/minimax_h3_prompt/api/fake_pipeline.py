@@ -452,85 +452,6 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
     return state
 
 
-def frame_descriptions(
-    brief: Any, variant: str, roles: tuple[str, ...],
-) -> list[dict[str, Any]]:
-    """假读图：只给**用户真的提交了、且有效变体要的**帧位，形状与
-    ``FrameAudit.to_dict()`` 一致。
-
-    D4-2 起它读的是用户提交的帧位（``first``/``last`` 由调用方从会话里取出）；
-    桩不替用户脑补一帧——那会让「双空＝显式跳过」在 E2E 里看起来像交过帧。
-    """
-    slots = {role: picture for picture, role in _frame_roles(variant)}
-    descriptions: list[dict[str, Any]] = []
-    for role in roles:
-        if role not in slots:
-            continue
-        label = "开场" if role == "first" else "收束"
-        descriptions.append({
-            "picture": slots[role],
-            "role": role,
-            "path": f"fake://{role}.png",
-            "description": (
-                f"桩读图：{brief.plot}的{label}画面，人物位于画面中部，"
-                "冷蓝霓虹光线，浅景深。"),
-        })
-    return descriptions
-
-
-def stage2_state(state: dict[str, Any], brief: Any,
-                 descriptions: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
-    """固定阶段 2：注入**调用方给的**读图结果、给一份固定视频提示词。
-
-    ref 走官方六段式（D7-6）：分段规划按 ``detailed_description`` 里的镜头块切段、
-    段内子集按 ``<Picture N>`` 标签收种子。桩若仍写 base 的三段式，分段器会退回
-    「整片一个窗口」，段内参考素材那一行永远是空的——CI 就证明不了 D7 的接线。
-    """
-    updated = dict(state)
-    updated["fl2va_frame_descriptions"] = descriptions
-    refs = sorted(getattr(brief, "refs", ()) or (), key=lambda item: item.picture)
-    if refs:
-        shots = []
-        for index, ref in enumerate(refs):
-            seconds = 0 if index == 0 else int(round(brief.duration * index / len(refs)))
-            shots.append(
-                f"[Shot {index + 1}] At 00:{seconds:02d}.000, a medium shot of "
-                f"{ref.name} <Picture {ref.picture}> in the rainy street, "
-                "neon reflecting in the puddles.")
-        prompt = "\n".join([
-            "subject_definitions:",
-            *[f"<Subject {ref.picture}>: the {ref.name} reference asset, shown as "
-              f"<Picture {ref.picture}>." for ref in refs],
-            "",
-            "summary:",
-            f"target_video: {brief.duration:g}s，桩管线多参整片提示词。",
-            "",
-            "retention_analysis:",
-            "all subjects fully_preserved.",
-            "",
-            "detailed_description:",
-            *shots,
-            "",
-            "overall_soundscape:",
-            "雨声与脚步声（桩管线）。",
-            "",
-            "non_diegetic_music:",
-            "低频弦乐铺底（桩管线）。",
-        ])
-    else:
-        prompt = "\n".join([
-            "# H3 视频提示词（桩管线）",
-            "",
-            f"主题：{brief.plot}　风格：{brief.style}　时长：{brief.duration:g}s",
-            f"模式：{brief.mode}　变体：{brief.variant}",
-            "",
-            "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella "
-            "in the rainy street, neon reflecting in the puddles.",
-            "[Shot 2] At 00:02.000, a closer shot as she lowers the umbrella and looks up.",
-        ])
-    updated["final_prompt"] = prompt
-    return updated, prompt
-
 
 def _tier_durations(total_s: int) -> list[int] | None:
     """把总时长拆成 H3 实测档位（``H3_TIER_FRAMES`` 的 4/5/6 秒），段数取最少。
@@ -817,20 +738,6 @@ def judge_segment_end_hook(end_hook: str, description: str, number: int) -> str:
     return ""
 
 
-def stage2_summary(brief: Any) -> Any:
-    """桩阶段 2 的固定中文摘要：整体一句、无分镜条目。
-
-    桩不与真实模型抢道：这里直接造 ``PromptSummary`` 而不建模型——桩模式下
-    ``build_chat_model`` 本来就是「一调就抛」。渲染与落盘仍走真实路径的同一份代码。
-    """
-    from ..summary import PromptSummary
-
-    return PromptSummary(
-        overall=(f"《{brief.plot}》的桩管线摘要：雨夜街口的短视频，"
-                 "两镜推进到人物收伞回望（固定文案，非模型产出）。"),
-        shots=[],
-    )
-
 
 __all__ = [
     "FAKE_PIPELINE_ENV",
@@ -845,7 +752,6 @@ __all__ = [
     "director_segment_reply",
     "director_tailframe_prompt",
     "fake_pipeline_enabled",
-    "frame_descriptions",
     "judge_segment_end_hook",
     "ref_segment_video_frames",
     "segment_plan",
@@ -853,8 +759,6 @@ __all__ = [
     "segment_tail_description",
     "segment_video_frames",
     "stage1_state",
-    "stage2_state",
-    "stage2_summary",
     "write_director_segment_video",
     "write_ref_segment_video",
     "write_segment_video",

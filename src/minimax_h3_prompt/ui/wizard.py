@@ -2,7 +2,7 @@
 
 阶段 1：主题/时长/风格 → 管线跑到声音设计 → 首尾帧生图提示词落进会话目录 → 人工确认/意见循环。
 阶段 2：提交真实帧图片（缺帧自动降级 I2VA/L2VA/T2VA）→ 暂存进会话 frames/ → qwen3.7-plus 读图
-→ 视频提示词组装 + QA 精修。
+→ 模式步交付（首尾帧走分段陪跑、ref 走素材循环后逐段交付）。整片组装＋QA 精修环于 #410 删除。
 
 两阶段之间可关终端：阶段 1 的 state 经 session_store 落盘，重启后自动发现待续接会话。
 """
@@ -28,9 +28,10 @@ from ..generation import canvas_display
 from ..graph.pipeline import (
     rerun_silent_nodes,
     run_stage1,
-    run_stage2,
     stage1_rerun_plan,
 )
+# 整片阶段 2（``run_stage2``）已于 #410 删除：两条终端收尾在入参落盘后直接进各自的
+# 模式步交付，不再经整片组装＋QA 精修环（向导阶段 2 的组装是最贵一步，删除即省时）。
 from ..observability import COST_TABLE_KEY, flow_scope as _flow, interactions, token_meter
 from ..resume_point import forget as forget_answer
 from ..resume_point import recall as recall_answer
@@ -3806,6 +3807,21 @@ def _deliver_injection_card(generation_dir: Path, brief: Brief) -> bool:
     return True
 
 
+def _ref_material_text_for(state: dict, brief: Brief) -> str:
+    # 取材拼装已搬 ``wizard_display.ref_material_text``（#410，守向导体量基线）：
+    # 纯拼装（不读输入、不写盘）与该模块的分工一致，这里只留同名接缝。
+    from .wizard_display import ref_material_text
+
+    return ref_material_text(state, brief)
+
+
+def _base_material_text_for(state: dict, brief: Brief) -> str:
+    # 同上：base 取材同源搬迁，本名只作续跑／收尾的接缝（#410）。
+    from .wizard_display import base_material_text
+
+    return base_material_text(state, brief)
+
+
 def _phase2_ref_finish(config: Config, session: SessionState) -> int:
     """多参路线阶段 2（issue #41/#43/#45/#46/#50）：素材循环 → 视频音频挂账 → 注入卡 → 直出官方 ref 六段式。
 
@@ -3840,10 +3856,13 @@ def _phase2_ref_finish(config: Config, session: SessionState) -> int:
     # ——正是 issue #47 实测的第一次中断。
     save_session(generation_dir, brief, state, status=STATUS_AWAITING_FRAMES)
 
-    with _progress_scope("[阶段 2] 正在组装官方 ref 六段式视频提示词……（预计几分钟，期间无需输入）"):
-        final_state, prompt = run_stage2(state, brief, config,
-                                         on_node=_report_node, checkpoint_dir=generation_dir)
-    _drain_stdin()
+    # 整片组装（原 ``run_stage2``）已于 #410 删除：ref 的最终词只由段写词路径逐段
+    # 产出（两条确定性段规划的取材拼装，见 ``_ref_material_text``）。取材文本只喂
+    # ``prepare_ref_segmentation``／``single_segment_result`` 的既有 ``whole_prompt``
+    # 入参做切点与段内子集计算，不再落盘成整片视频提示词交付物——留一个 video-prompt.md
+    # 就是新主干已删出口的第二份同形产物（410 守卫盘面断言）。
+    final_state = state
+    whole_prompt = _ref_material_text_for(state, brief)
     # 逐段陪跑**开始之前**就不能标 completed（issue #58）：陪跑跨越几小时的人工生成，
     # 中途 Ctrl-C/关机时若会话已是 completed，重跑向导会另开新 GEN、阶段 1/2 重做，
     # 而段产出账里的进度**永远读不到**——与首尾帧链 #17 完全同形（#55 在这一处留了
@@ -3851,12 +3870,13 @@ def _phase2_ref_finish(config: Config, session: SessionState) -> int:
     # 不复用 segmented_running：那个值会把多参会话路由进 base 的续接分支。
     save_session(generation_dir, brief, final_state, status=STATUS_REF_SEGMENTS_RUNNING)
 
-    output_file = generation_dir / "video-prompt.md"
-    output_file.write_text(prompt, encoding="utf-8")
-    # 交付主体换位（issue #55）：H3 单次只能生成 4–15 秒，整片六段式是一坨不可执行的
-    # 文本——>15s 时降级为**存档预览**（拆段从它取材），交付物是逐段交回的那几段视频。
-    # ≤15 秒（issue #57 AC5）走**同一套收尾**：整片文本刚好就是那一段的提示词（段文件
-    # 是它的副本），回传 → 两道闸 → 段产出账 → 成片一样不缺，短片的体验不与长片分叉。
+    # 交付词由段规划从取材文本现场写段产生并落 segments/，不再有整片存档文本
+    # （#410）：整片 video-prompt.md 是已删出口的形状，续跑取材改从 state 既有产物
+    # 现拼（见 ``ref_material_text`` 与 ``load_ref_segments_for_resume`` 的取材回退），
+    # 不把一份会漂的整片副本当第二份事实存着。
+    # ≤15 秒（issue #57 AC5）走**同一套收尾**：段规划取材文本即那一段的提示词底本
+    # （段文件是它经段写词的产物），回传 → 两道闸 → 段产出账 → 成片一样不缺，
+    # 短片的体验不与长片分叉。
     # 走到这里就说明会话没有「陪跑进行中」的进度（那种会话由 ``run_wizard`` 路由到续跑
     # 入口），所以这**是一次新的陪跑**：同一个 GEN 里可能还躺着上一次交付的段产出账
     # （用户拒绝了续接、重走一遍流程时会复用 GEN），挪开它，本轮进度从零记起。
@@ -3867,22 +3887,20 @@ def _phase2_ref_finish(config: Config, session: SessionState) -> int:
               "（本轮从第 1 段重新记）。")
 
     if is_single_segment_route(brief.duration):
-        result = _deliver_ref_single_segment(state, brief, prompt, generation_dir)
+        result = _deliver_ref_single_segment(state, brief, whole_prompt, generation_dir)
         if result is None:
             # ≤15 秒直出同样受官方 9 图上限约束（issue #86 AC4）：错误已当面打全，
             # 片子还没开始生成——与 >15s 的单段超限同一套收口。
             return 1
-        print(f"\n[本片单段] 整片 ref 六段式已写入 {output_file}"
-              "——本片只有一段，整片文本就是本段提示词"
-              f"（段文件 {result.segment_paths[0]} 同文），并留作存档预览。")
+        print(f"\n[本片单段] 本片只有一段，取材文本即本段提示词底本"
+              f"（段文件 {result.segment_paths[0]}）。")
     else:
-        result = _deliver_ref_segments(state, brief, prompt, generation_dir)
+        result = _deliver_ref_segments(state, brief, whole_prompt, generation_dir)
         if result is None:
             # 单段素材超限（issue #75）：错误已当面打全，片子还没开始生成——
             # 不再往下陪跑（没有段可写），会话保持可续接，改完剧本重跑阶段 2 即可。
             return 1
-        print(f"\n[存档预览] 整片 ref 六段式已写入 {output_file}"
-              "（仅存档，不作交付物——交付物是逐段交回的那几段视频）。")
+        print("\n[分段交付] 段词将按段逐次写出（交付物是逐段交回的那几段视频）。")
     finished = _run_ref_segment_handoff(result, generation_dir)
     _finish_ref_handoff(result, generation_dir, brief, final_state, finished)
     return 0
@@ -4094,8 +4112,13 @@ def _phase2_collect_and_finish(
     # 于是组装窗口内 Ctrl-C 会让用户重填路径、重付一次读图（issue #47 实测现场）。
     save_session(generation_dir, brief, state, status=STATUS_AWAITING_FRAMES)
 
-    with _progress_scope("[阶段 2] 正在组装最终视频提示词并进行质检精修……（预计几分钟，期间无需输入）"):
-        final_state, prompt = run_stage2(state, brief, config, on_node=_report_node, checkpoint_dir=generation_dir)
+    # 整片组装（原 ``run_stage2``）已于 #410 删除：首尾帧链的最终词由段陪跑逐段写
+    # （规划式从镜头表写段、回退式从取材文本机械拆段），本收尾不再起整片 LLM。
+    # ``final_state`` 即本函数已落盘的 state 快照（含帧读图结果）——段写词路径从它
+    # 取帧锚事实，不再经整片组装改写一遍才到段手里。取材文本只作回退机械拆分与
+    # 摘要的入参（见 ``_run_long_form`` 的 ``prompt`` 口径）。
+    final_state = state
+    prompt = _base_material_text_for(state, brief)
     _drain_stdin()
     # 长视频接下来要进分段陪跑：此刻**不能**标 completed，否则陪跑中断后重跑向导会
     # 另开新 GEN、阶段 2 重做（issue #17）。标成 segmented_running，跑完才转 completed。
@@ -4106,34 +4129,22 @@ def _phase2_collect_and_finish(
         session_downgraded = downgraded
         _record_downgrade(generation_dir, session_downgraded)
 
-    output_file = generation_dir / "video-prompt.md"
-    output_file.write_text(prompt, encoding="utf-8")
+    # 短视频的交付文本落独立文件而非整片名（#410）：video-prompt.md 是已删整片出口
+    # 的形状——410 守卫的盘面断言正钉它不许再长。短片没有段陪跑，取材文本经
+    # 确定性修复（段头齐全）后落 ``video-prompt-short.md`` 供人复制进 ComfyUI，
+    # 与长片「不倾倒整条提示词」是同一条交付纪律，只是落点不同（短片无段可陪）。
+    output_file = generation_dir / "video-prompt-short.md"
 
-    # 中文摘要：从大段提示词中提炼整体走向供快速核对；失败降级不阻塞。
+    # 中文摘要是整片词的派生物：整片出口删除后不再产（#410，与工作台旧链收尾同口径）。
+    # 长片的段级摘要由分段陪跑逐段展示；短片的取材文本本身就是可读底本，不另付
+    # 一次摘要调用去提炼一份已有原文的走向。
     summary_obj = None
-    try:
-        from ..model_factory import build_chat_model
-
-        with _progress_scope("正在生成中文摘要（便于核对视频走向）……"):
-            summary_obj = _load_or_make_summary(prompt, build_chat_model(), generation_dir)
-        _drain_stdin()
-    except Exception:  # noqa: BLE001 - 摘要是增强体验，生成失败仅提示
-        summary_obj = None
-    if summary_obj is not None:
-        # 只展示整体走向：逐镜头清单已由分段陪跑的 [本段中文摘要] 逐段展示，避免重复
-        print("\n" + "=" * 60)
-        print("[中文摘要] 整体视频走向（供人工核对）")
-        print("=" * 60)
-        print("【整条视频走向】")
-        print(summary_obj.overall)
-    else:
-        print(f"[提示] 中文摘要生成失败，完整提示词见文件：{output_file}")
 
     if brief.duration > 10:
         # 长视频：不倾倒整条提示词，改走逐段陪跑（每段独立完成+验收后才给下一段）。
         # 必须传**阶段 2 之后的 state**：帧读图结果写在上面的局部副本里（旧 session 对象上没有），
         # 分段流程拿不到它就会退回照分镜表写（2026-09-22 首帧不锚定缺陷）。
-        print(f"\n✓ 完整提示词已写入：{output_file}（供存档，长视频请按下方分段执行）")
+        print("\n✓ 取材文本已作为回退拆分入参就绪（长视频请按下方分段执行；段词逐段产出）")
         # 走到这里就说明会话没有「分段进行中」的进度（那种会话由 run_wizard 路由到
         # ``_resume_segmented``），所以这**是一次新的分段陪跑**：同一个 GEN 里可能还
         # 躺着上一次交付的段产出账与旧进度（用户拒绝了续接、重走一遍流程）。不挪开
@@ -4148,54 +4159,26 @@ def _phase2_collect_and_finish(
                   + "（本轮从第 1 段重新记）。")
         _run_long_form(brief, session, prompt, summary_obj, final_state, generation_dir)
     else:
-        # 短视频：直接展示完整提示词，方便立即复制进 ComfyUI。
-        print(f"\n✓ 最终视频提示词已写入：{output_file}")
+        # 短视频无段陪跑：取材文本经确定性修复后落盘展示（见 output_file 口径）。
+        # 「无段产物则落盘 state 并明确报错，不静默」：shot_table 为空在
+        # ``base_material_text`` 已抛错，这里落盘的就是这份拼装文本本身。
+        from ..output.assembler import assemble_and_repair
+
+        repaired, note = assemble_and_repair(prompt, "base")
+        output_file.write_text(repaired, encoding="utf-8")
+        print(f"\n✓ 短视频提示词已写入：{output_file}（{note}）")
         print("\n" + "=" * 60)
-        print(prompt)
+        print(repaired)
         print("=" * 60)
     return 0
 
 
 def _load_or_make_summary(prompt: str, llm, directory: Path):
-    """生成或复用中文摘要；结果持久化为 summary-zh.json / summary-zh.md。
+    # 搬迁见 wizard_display.load_or_make_summary（#410 收口，同名接缝）。
+    from .wizard_display import load_or_make_summary
 
-    续接（progress.json 已存在）时直接读 JSON，避免重复 LLM 调用。
-    """
-    import json
+    return load_or_make_summary(prompt, llm, directory)
 
-    from ..summary import PromptSummary, render_summary_zh, summarize_prompt_zh
-
-    json_path = directory / "summary-zh.json"
-    if json_path.is_file():
-        try:
-            payload = json.loads(json_path.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and payload.get("overall"):
-                raw_shots = payload.get("shots")
-                return PromptSummary(
-                    overall=str(payload["overall"]),
-                    shots=[shot for shot in raw_shots if isinstance(shot, dict)]
-                    if isinstance(raw_shots, list) else [],
-                )
-        except (OSError, ValueError):
-            pass  # 损坏则重新生成
-    summary = summarize_prompt_zh(prompt, llm)
-    if summary is None:
-        return None
-    try:
-        json_path.write_text(
-            json.dumps({"overall": summary.overall, "shots": summary.shots},
-                       ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        (directory / "summary-zh.md").write_text(render_summary_zh(summary) + "\n", encoding="utf-8")
-    except OSError:
-        pass  # 落盘失败不影响本次展示
-    return summary
-
-
-# ---------------------------------------------------------------------------
-# 长视频分段陪跑（>10s：ComfyUI H3 时长选项只有 4-10s 整数档，必须逐段生成）
-# ---------------------------------------------------------------------------
 
 def _gate_segment_text(position: int, text: str, duration: float | None,
                        start_s: float) -> list:
@@ -5103,15 +5086,17 @@ def _resume_segmented(session: SessionState) -> int:
     （缺 API key）就能让用户永远拿不到那份已经该有的成片。
     """
     directory = session.directory
+    # 整片 ``video-prompt.md`` 已于 #410 删除：续跑取材改从 state 既有产物现拼
+    # （``_base_material_text``），不再读一份已不存在的整片存档。旧会话残留该文件
+    # 时优先读它（盘面副本是当次交付的原文，现拼只在副本缺席时回退到 state 快照）。
     prompt_file = directory / "video-prompt.md"
     if prompt_file.is_file():
         prompt = prompt_file.read_text(encoding="utf-8")
     else:
         # 走 v2 时 prompt 用不上（写段只用 plan + state）；纯回退路径才需要它，
-        # 那种情况下重跑一次阶段 2 是唯一的出路——把话说清楚，不静默降级。
-        prompt = ""
-        print(f"[警告] 找不到 {prompt_file}：若本次只能走机械拆分的回退路径，"
-              f"将无法续接（v2 规划路径不受影响）。")
+        # 这里从 state 现拼同一份取材文本补上——shot_table 也缺时明确报错停住，
+        # 不静默降级（见 ``base_material_text``）。
+        prompt = _base_material_text_for(session.stage_state, session.brief)
     print(f"\n[续接] 上一次分段陪跑没有跑完，回到 {directory.name} 继续（阶段 1/2 不重跑）。")
     _run_long_form(session.brief, session, prompt, _read_cached_summary(directory),
                    session.stage_state, directory)

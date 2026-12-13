@@ -136,11 +136,14 @@ def test_mainstream_chain_order_is_the_adr0045_order():
         "mainstream_shots", "qc_pre", "per_shot_prompts",
         "qc_post", "qc_sequence",
     )
-    # #409 全删裁定：旧链的圆桌/独立声音链位一并摘除（共用主干只有一份实现），
-    # 整片组装（prompt_engineer）留 #410——本票只断言它还在，不动它的删除。
+    # #409 全删裁定：旧链的圆桌/独立声音链位一并摘除（共用主干只有一份实现）。
+    # #410 翻转（expand 期纪律「执行时翻转」）：整片组装（prompt_engineer）留 #410
+    # 的占位断言已按裁定翻转为「不在链上」——全删不许旧链留第二份口径（#410 证据）。
     for name in ("creative_rt", "parallel_decisions", "parallel_sound"):
         assert name not in pipeline._LINEAR_CHAIN
-    assert "prompt_engineer" in pipeline._LINEAR_CHAIN
+    assert "prompt_engineer" not in pipeline._LINEAR_CHAIN, (
+        "整片组装链位随 #410 全删——断言翻转为不在链上（expand 期占位）"
+    )
 
 
 def test_mainstream_graph_builds_and_routes_only_t2va():

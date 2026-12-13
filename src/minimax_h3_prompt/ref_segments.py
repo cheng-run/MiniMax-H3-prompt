@@ -981,14 +981,16 @@ def load_ref_segments_for_resume(directory: str | Path, *, total_s: float,
                                  llm=None,
                                  ref_meta: list[tuple[int, str, str]] | None = None,
                                  film_lock: dict | None = None,
+                                 whole_prompt: str | None = None,
                                  ) -> RefSegmentJob:
     """按盘上的段表重建「按需写段」作业——续跑**不重写已落盘的段**（issue #58/#70）。
 
     续跑不能重跑阶段 2 再「重出」一遍段提示词：那既要重烧组装（最贵一步），又会得到
     **另一套**文本与**另一套**分段边界——而段产出账里的「第 N 段已通过」只对产出它的
     那一套有意义（同 base 路线 ``_cached_plans`` 的纪律）。所以段表取 ``segments/plan.json``
-    （段序唯一出站真源），整片正文取 ``video-prompt.md``（写单段的请求素材：定义块、
-    镜头块、任务类型都从它派生）。
+    （段序唯一出站真源），整片正文取 ``video-prompt.md`` 或调用方从 state 现拼传入
+    的 ``whole_prompt``（写单段的请求素材：定义块、镜头块、任务类型都从它派生；
+    #410 后新交付不再落整片存档，续跑靠现拼同一份 state 事实）。
 
     **按需写段后，段文件不再要求「全部都在」**：中断时后面几段本来就没轮到、没写过，
     这是正常形态；缺的段由陪跑轮到它时现场写（``reuse_written=True``，已落盘的一律
@@ -1013,12 +1015,19 @@ def load_ref_segments_for_resume(directory: str | Path, *, total_s: float,
             f"分段规划是空的（{directory / 'segments' / 'plan.json'}）："
             "本片一段都没有，无从续跑")
     whole_prompt_path = directory / "video-prompt.md"
-    if not whole_prompt_path.is_file():
-        # 写单段要拿整片正文取材（定义块/镜头块/任务类型）；它不在，未轮到的段就写不出来。
+    if whole_prompt_path.is_file():
+        whole_prompt = whole_prompt_path.read_text(encoding="utf-8")
+    elif whole_prompt is not None and str(whole_prompt).strip():
+        # 整片存档已于 #410 删除：续跑取材改由调用方从 state 既有产物现拼后传入
+        # （``whole_prompt`` 形参，见 ``ui.wizard._ref_material_text``／
+        # ``api.jobs._ref_material_text`` 的同口径拼装）。段表已定案、取材只是
+        # 写未轮到段的料——现拼同一份 state 事实，不必恢复一份已不存在的副本。
+        whole_prompt = str(whole_prompt)
+    else:
+        # 写单段要拿取材正文（定义块/镜头块/任务类型）；它不在，未轮到的段就写不出来。
         raise FileNotFoundError(
             f"整片提示词不见了：{whole_prompt_path}"
             "（续跑要靠它写还没轮到的段；把它从备份恢复后再续）")
-    whole_prompt = whole_prompt_path.read_text(encoding="utf-8")
     sections = split_ref_sections(whole_prompt)
     body = sections.get("detailed_description", "")
     blocks = _shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []

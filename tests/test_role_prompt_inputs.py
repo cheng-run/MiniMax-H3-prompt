@@ -133,8 +133,6 @@ _CASES = [
          {"prop_designer": a}, "prop_designer", "prop_design", "道具设计", "art"), _BASE),
     ("reference_consistency",
      lambda a: nodes._make_reference_consistency_node({"reference_consistency": a}), _REF),
-    ("prompt_engineer",
-     lambda a: nodes._make_prompt_engineer_node({"prompt_engineer": a}), _BASE),
 ]
 
 

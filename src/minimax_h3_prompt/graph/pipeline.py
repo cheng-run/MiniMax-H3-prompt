@@ -1,18 +1,18 @@
-"""LangGraph 主管线：线性 DAG + Python 层有界质检精修。
+"""LangGraph 主管线：线性 DAG；阶段 1 生图词保留有界常识 QA，整片 QA 精修环随 #410 删除。
 
 v0.1 采用线性执行：并行 fan-in 深度不对齐时 LangGraph 会重复触发 fan-in 节点，
-图内循环 + 并行会放大执行次数（已实测确认）。质检精修移到 Python 层：
-确定性校验驱动，qa 角色给建议、prompt_engineer 修正，最多 max_qa_iterations 轮。
+图内循环 + 并行会放大执行次数（已实测确认）。原阶段 2 的「校验→qa 建议→整片重写」
+精修环（``prompt_engineer`` 落笔）于 #410 整片出口删除时一并退役：替代判据是新主干
+QC 三门（#407）与各写词路径落盘前的确定性校验，不再靠整片重写兜底（ADR 0045 决定 4）。
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
-from ..agents import build_role_agents, run_agent
+from ..agents import build_role_agents
 from ..asset_manifest import duplicate_asset_names
 from ..brief_parser import FRAME_VARIANTS, Brief, is_ref_mode, route_emits_asset_prompts
 from ..clarification import as_block
@@ -23,12 +23,11 @@ from ..generation import KIND_LABELS
 from ..kinds import ASSET_MANIFEST_FIELDS
 from ..observability import (
     default_run_log_path, format_step_banner, run_log, run_log_enabled,
-    stage_saver, token_meter,
+    stage_saver,
 )
-from ..output.assembler import assemble_and_repair
-from ..tools.h3_validator import format_issues, validate_prompt
+from ..tools.h3_validator import format_issues
 from ..tools.ref_metadata import to_tuple
-from ..tools.theme_guard import theme_fidelity_issues, theme_requirements_text
+from ..tools.theme_guard import theme_requirements_text
 from ..user_revisions import FRAME_BASELINE_KEY, LAYER_SPECS, LayerSpec
 from .nodes import make_nodes, make_parallel
 from .state import PipelineState
@@ -104,9 +103,9 @@ def _qa_upstream_sources(state: dict) -> dict[str, str]:
     }
 
 # 线性执行顺序（独立子任务在组合节点内并发，整图保持线性、每个节点恰好一次）
-# 阶段 1：设计 → 分镜 → 首尾帧生图提示词；阶段 2：组装视频正文 + 终检
+# 阶段 1：设计 → 分镜 → 首尾帧生图提示词；整片组装出口已随 #410 全删。
 # 三场圆桌与独立声音‖配乐已下线（#409 / ADR 0045）：两条链共用同一份删除面，
-# 不留「旧链还跑圆桌」的第二口径；旧链保留的是资产图/关键帧/整片组装等模式步。
+# 不留「旧链还跑圆桌」的第二口径；旧链保留的是资产图/关键帧等模式步。
 _STAGE1_CHAIN = [
     "producer",
     "director",
@@ -118,18 +117,17 @@ _STAGE1_CHAIN = [
     "parallel_visual",     # cinematographer ‖ reference_consistency
     "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词
 ]
-_STAGE2_CHAIN = [
-    "prompt_engineer",
-    "finalize",
-]
-_LINEAR_CHAIN = _STAGE1_CHAIN + _STAGE2_CHAIN
+# 整片先写再拆的出口（原 ``_STAGE2_CHAIN``：组装＋终检）于 #410 全删：ADR 0045
+# 决定 1/4 是全称删除、没有「旧路线保留整片」的例外款，#409 已选两条链同步删，
+# 留一份旧链整片出口就是第二份口径。终检收尾只剩确定性拼装交付（``finalize``
+# 的确定性修复在各写词路径的落盘/交付点保留，见 ``output.assembler``）。
+_LINEAR_CHAIN = list(_STAGE1_CHAIN)
 
 # 新主干平行链（#406 / ADR 0045）：制片→导演→编剧→设计→美术统筹（含全片锁定登记，
 # 旧链的 ``art_director`` 节点同时登记 film_lock）→镜头表定版→逐镜全量词。
 # **expand 平行接入**：这条链与旧 ``_STAGE1_CHAIN`` 并列存在，只有
 # ``is_mainstream_brief`` 为真（开关＋base+T2VA）时阶段 1 才走它；整片组装
-# （``prompt_engineer``）的删除是 #410 的事，出口切换是 #408 的事（与本票并行）。
-# 新链没有阶段 2 节点：逐镜产物即最终产物。
+# 出口于 #410 删除（#408 已停用），新链没有阶段 2 节点：逐镜产物即最终产物。
 #
 # QC 三门（#407）：PRE 在镜头表后、逐镜写词前；POST 在逐镜词写完后；SEQUENCE
 # 随后（拼装发生在 #408 的整片组装停用之后，这里先把序列检查放在链尾——拼装
@@ -181,7 +179,7 @@ _FOLDED_NODES = frozenset(
 def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
                          chain: list[str] | None = None,
                          refs: list | None = None):
-    """构建并编译主管线。stage=0 全图；1 仅阶段 1；2 仅阶段 2。
+    """构建并编译主管线。stage=0 全图；1 仅阶段 1（阶段 2 链已于 #410 删除）。
     chain：可选显式指定节点列表（用于 resume_from_node 截断链）；不传则按 stage 推导。
     refs：可选参考素材登记（issue #41 复审 F2）——图内 agent 的 ``validate_h3_prompt``
     工具在装配期把 ref_meta 封进闭包，向导多参路线 brief.refs 为空时必须由调用方把
@@ -199,7 +197,9 @@ def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
             # 阶段 1 按 brief 选链（#406）：新主干会话走新链，其余走旧链。
             chain = _stage1_chain_for(brief)
         elif stage == 2:
-            chain = _STAGE2_CHAIN
+            # 阶段 2（整片组装＋终检）于 #410 全删：传 stage=2 不再有图可建，
+            # 显式失败而不是静默建成阶段 1 图冒充——调用方的旧接线会当场报出。
+            raise ValueError("stage=2 已删除（#410）：整片组装出口不再存在，图只剩阶段 1")
         else:
             chain = _LINEAR_CHAIN
 
@@ -382,7 +382,7 @@ def _run_stage1(brief: Brief, config: Config, *, on_node=None,
     initial_state：续跑时预填的 state（通常是上次中断时已落盘的 stage_state）。
     on_step_done：可选回调，每次节点完成后立刻以 (node_name, current_state) 调用，
     供调用方增量落盘（防中断丢进度）。
-    不组装视频正文；state 可经 session_store 落盘后中断，由 run_stage2 续跑。
+    阶段 2 已于 #410 删除：state 经 session_store 落盘后由各路线自己的收尾路径续走。
     """
     from ..model_factory import build_chat_model
 
@@ -485,7 +485,6 @@ def run_stage1(brief: Brief, config: Config, **kwargs) -> tuple[dict, object, ob
 def _stage1_frame_qa_loop(state: dict, brief: Brief, agents, model, config: Config) -> dict:
     """生图提示词有界常识 QA：发现 error 级问题注入 frame_prompt_issues 重生成，最多 max_qa_iterations 轮。"""
     from ..tools.frame_sanity import frame_common_sense_issues
-    from ..tools.h3_validator import format_issues
     from .nodes import make_nodes
 
     # 修订基线是**人的累积**那条循环的入参（ADR 0005 / issue #25）。本循环对当前产物重算，
@@ -519,133 +518,25 @@ def _stage1_frame_qa_loop(state: dict, brief: Brief, agents, model, config: Conf
 
 
 def run_stage2(state: dict, brief: Brief, config: Config, **kwargs) -> tuple[dict, str]:
-    """阶段 2 的入口（外层只管运行日志边界，细节见 ``_run_stage2``）。"""
-    with _stage_log(2, brief):
-        return _run_stage2(state, brief, config, **kwargs)
+    """整片组装阶段 2 的墓碑（#410）：先写再拆的出口已删，调用即是接线错误。
 
-
-def _run_stage2(state: dict, brief: Brief, config: Config, *, model=None, on_node=None, checkpoint_dir=None) -> tuple[dict, str]:
-    """阶段 2：注入真实帧描述后组装视频正文 + 有界 QA/theme_guard 精修。返回 (state, 最终提示词)。
-
-    on_node：可选回调，每个图节点跑完（有产出）时以节点名调用，供 UI 报进度。
-    checkpoint_dir：可选断点目录。若已有装组初稿断点，跳过组装直接进 QA 精修；
-    组装完成后立刻落盘，质检每轮也更新，保证中途崩溃只重跑当前质检轮。
+    为什么保留这个名字而不是直接删符号：三个调用方（工作台 ``jobs``、向导、
+    本模块的 ``_execute_pipeline``）在同一删除面里收口前，留一个**显式失败**的
+    存根比让 import 在别处以 ``ImportError`` 炸出更早——报错文本直接点名本票与
+    替代路径（逐镜产物即最终产物；旧链模式步在阶段 1 内落盘）。收口完成后本
+    存根应随调用方一起消失（工作台收尾统一在 #412）。
     """
-    from ..generation import ref_asset_registry
-    from ..model_factory import build_chat_model
-    from ..stage2_checkpoint import clear_checkpoint, load_checkpoint, save_checkpoint
-
-    model = model or build_chat_model()
-    # N 张素材登记（issue #41）：多参路线的 ref_meta 来自登记（编号按剧本出场顺序），
-    # 不是 brief.refs——向导路线的 brief 没有参考图段，登记是链上资产图提示词的衍生物。
-    # brief.refs 非空时登记以用户声明为准，行为与旧版逐字一致。
-    registry = ref_asset_registry(state, brief)
-    ref_meta = to_tuple(registry)
-    # QA 精修循环需要 qa / prompt_engineer agent，即便是断点续跑也要先构建
-    agents = build_role_agents(model, registry, brief.mode, brief.duration, brief.variant)
-
-    checkpoint = load_checkpoint(checkpoint_dir) if checkpoint_dir else None
-    if checkpoint is not None:
-        # 值是动态 state 产物（str/dict/list），用 Any 如实表达；用 object 会让
-        # 后续 ``merged.get(...)`` 全部变成 object，反而要到处 cast。
-        # 只剔 ``final_prompt``：下面会用断点里的草稿重新过一遍组装，旧正文带进来就是
-        # 两份口径。#334 起这里不再剔 ``final_report``——那个键已经删掉了（它没有读者）。
-        merged: dict[str, Any] = {
-            k: v for k, v in state.items() if k not in ("final_prompt",)}
-        merged["ref_meta"] = ref_meta
-        prompt = str(checkpoint["prompt_draft"])
-        # 断点里带着组装那一刻的成本表（issue #52）：组装的钱花在上一个进程里，而它
-        # 跑完只落这个断点——不接回来，跳过组装的那次续跑就永远少记这一笔。
-        token_meter.restore(checkpoint.get("cost_table"))
-        print("[续接] 检测到阶段 2 断点（组装已于此前完成），直接进入质检精修。", flush=True)
-    else:
-        # 「正在组装」也是 ADR 0019 决定 3 点名的长步骤（复审 S2）。只在实际组装
-        # 分支打：断点续跑跳过组装，打出来就是一句假话。
-        print(format_step_banner("正在组装视频提示词"), flush=True)
-        graph, _ = build_pipeline_graph(model, brief, config, stage=2, refs=registry)
-        initial: PipelineState = {
-            "brief": brief,
-            "mode": brief.mode,
-            "variant": brief.variant,
-            "duration": brief.duration,
-            "ref_meta": ref_meta,
-            "iterations": 0,
-            # ref_meta 不从旧 state 继承：阶段 1 落下的那份是 brief.refs 的旧口径，
-            # 放它覆盖新登记，N 张覆盖式校验就静默退回空清单（issue #41 的接线点）。
-            **{k: v for k, v in state.items()
-               if k not in ("final_prompt", "brief", "ref_meta")},
-        }
-        merged = dict(initial)
-        for chunk in graph.stream(initial, stream_mode="updates"):
-            for node_name, update in chunk.items():
-                if update:
-                    merged.update(update)
-                    stage_saver.save(node_name, update)
-                    if on_node is not None:
-                        on_node(node_name)
-
-        prompt = merged.get("final_prompt", "")
-        prompt, _ = assemble_and_repair(prompt, brief.mode)
-        if checkpoint_dir:
-            save_checkpoint(checkpoint_dir, prompt_draft=prompt,
-                            cost_table=token_meter.snapshot())
-
-    # 有界质检精修：确定性校验 → 有 error 则 qa 给建议 + prompt_engineer 修正
-    for i in range(config.max_qa_iterations):
-        # 与阶段 1 的生图 qa 循环同一条横幅口径（ADR 0019 决定 3 / 复审 S2）。
-        print(format_step_banner("正在质检精修", round_no=i + 1,
-                                 total_rounds=config.max_qa_iterations), flush=True)
-        issues = validate_prompt(prompt, brief.mode, duration=brief.duration,
-                                 variant=brief.variant, ref_meta=ref_meta)
-        theme_issues = theme_fidelity_issues(
-            prompt,
-            plot=brief.plot,
-            mode=brief.mode,
-            extra_groups=(merged.get("fl2va_prompt_bundle") or {}).get("required_scene_terms", []),
-        )
-        issues = issues + theme_issues
-        if config.common_sense_qa:
-            from ..tools.frame_sanity import prompt_common_sense_issues
-
-            issues = issues + prompt_common_sense_issues(
-                prompt, brief, agents, upstream_sources=_qa_upstream_sources(merged))
-        errors = [i for i in issues if i.severity == "error"]
-        if not errors:
-            break
-        rewire = _theme_repair_injection(merged, brief)
-        review = run_agent(
-            agents["qa"],
-            f"质检以下 H3 提示词并给出修正建议：\n{prompt}\n\n{rewire}\n校验问题：\n{format_issues(issues)}",
-        )
-        prompt = run_agent(
-            agents["prompt_engineer"],
-            f"以下 H3 提示词有格式或主题忠实度问题，请修正后重新输出完整提示词。\n"
-            f"【模式】{brief.mode} / 时长 {brief.duration}s / 变体 {brief.variant}\n"
-            f"{rewire}\n"
-            f"【当前提示词】\n{prompt}\n"
-            f"【质检建议】\n{review}\n"
-            f"【问题清单】\n{format_issues(issues)}",
-        )
-        prompt, _ = assemble_and_repair(prompt, brief.mode)
-        stage_saver.save(f"qa_refine_{i}", {"质检建议": review, "重出提示词": prompt, "主题忠实度校验": format_issues(theme_issues)})
-        if checkpoint_dir:
-            save_checkpoint(checkpoint_dir, prompt_draft=prompt, status=f"qa_round_{i + 1}",
-                            cost_table=token_meter.snapshot())
-
-    prompt, _ = assemble_and_repair(prompt, brief.mode)
-    merged["final_prompt"] = prompt
-    if checkpoint_dir:
-        clear_checkpoint(checkpoint_dir)
-    return merged, prompt
-
+    raise RuntimeError(
+        "run_stage2 已删除（#410）：整片先写再拆出口不存在——新主干走逐镜文件"
+        "交付，旧链模式步（资产图／关键帧／段写词）在各自路径内产词，不再经整片组装")
 
 def _execute_pipeline(brief: Brief, config: Config, *, frame_descriptions: list[dict] | None = None) -> tuple[dict, Brief]:
-    """执行完整管线（阶段 1+2 连续拼接）并返回最终 state 与 brief。"""
+    """执行完整管线：只剩阶段 1（#410 删整片阶段 2 后无第二段可拼）。"""
     state, model, _agents = run_stage1(brief, config)
     if frame_descriptions:
         state["fl2va_frame_descriptions"] = list(frame_descriptions)
-    state, prompt = run_stage2(state, brief, config, model=model)
-    state["final_prompt"] = prompt
+    # 整片阶段 2 已删（#410）：新主干的最终产物在 state["per_shot_prompts"]，
+    # 旧链模式步的产物在各自 state 键里——这里不再合成一份整片 final_prompt。
     return state, brief
 
 
@@ -658,7 +549,7 @@ def run_pipeline_structured(
     project_id: str = "",
     frame_descriptions: list[dict] | None = None,
 ):
-    """运行管线并返回剧本、三类生图提示词和视频 H3 提示词。
+    """运行阶段 1 并返回剧本、三类生图提示词（#410 后无整片视频词一说）。
 
     frame_descriptions：真实关键帧图片的读图描述（可选；由调用方先 audit_frame_images 得到）。
     """
@@ -672,6 +563,7 @@ def run_pipeline_structured(
 
 
 def run_pipeline(brief: Brief, config: Config) -> str:
-    """端到端跑一遍，保持旧接口并只返回最终 H3 提示词。"""
+    """端到端跑一遍阶段 1；旧接口只返回 ``final_prompt``——#410 后它恒为空串，
+    调用方应改读 state 的逐镜/模式步产物（保留签名只为不让旧 import 静默改义）。"""
     state, _ = _execute_pipeline(brief, config)
     return str(state.get("final_prompt", ""))
