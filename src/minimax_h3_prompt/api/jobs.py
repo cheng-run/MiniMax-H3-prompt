@@ -34,7 +34,7 @@ if TYPE_CHECKING:  # 只用于段级注入卡写入口的签名，运行时按�
     from ..ui.wizard_director import DirectorStillFacts
 
 from .. import step_machine
-from ..brief_parser import is_director_mode, is_ref_mode, route_uses_asset_ledger
+from ..brief_parser import is_director_mode, is_mainstream_brief, is_ref_mode, route_uses_asset_ledger
 from ..errors import error_code
 from ..film_lock import FilmLockCard
 from ..kinds import KIND_AUDIO, KIND_PICTURE, KIND_VIDEO
@@ -3552,6 +3552,14 @@ class JobRunner:
         if director_session is not None and director_session.brief.is_director:
             return self._execute_director_stage2(
                 session_id, job_id, cancel_event, director_session)
+        # 新主干文生（#408 写词口径切换）：逐镜全量词已是最终产物，整片组装出口
+        # **停用但不删**（删除归 #410）——approve 不再跑 ``run_stage2``、不产整片
+        # 视频提示词、不进机械拆段循环。判据走 ``is_mainstream_brief`` 唯一真源。
+        # 这条分叉在假管线判定之前：桩模式的新主干同样不许长出整片词。
+        if director_session is not None and is_mainstream_brief(
+                director_session.brief):
+            return self._execute_mainstream_stage2_finish(
+                session_id, job_id, cancel_event, director_session)
         # 整片注入卡是进阶段 2 前的最后一件产物（D7 §9 / #257）：入口只此一处，
         # 写失败即本 job 失败。它不进下面的 state / brief，模型看不到它。
         self._write_film_injection_card(session_id, job_id)
@@ -4274,6 +4282,31 @@ class JobRunner:
                 return None
             out.append(dict(row))
         return out
+
+    def _execute_mainstream_stage2_finish(
+            self, session_id: str, job_id: str,
+            cancel_event: threading.Event, session: Any) -> dict[str, Any]:
+        """新主干文生的收尾（#408）：逐镜词已落盘即交付，不跑整片组装。
+
+        为什么不在这里再补一遍落盘：``_write_stage1_artifacts`` 在阶段 1 收尾时
+        已经按镜把 ``per_shot_prompts`` 写成独立文件并登记， approve 的这一跳
+        只做两件确定性事——按盘面现状再落一次逐镜词（防阶段 1 中断续跑漏落）、
+        把会话收成 completed。整片视频提示词与机械拆段的段词一律不产：
+        ``_finish_stage2`` 对新主干 brief 不挂段循环任务（见其分叉点），
+        本方法返回的 brief 也不带派生 refs，与真实路径 ``_execute_stage2`` 同形。
+
+        逐镜词为空时当场报错而不是交付一份没有最终产物的会话——静默完成
+        等于让用户以为盘面上有词，实际拿不到（与 ``_write_per_shot_artifacts``
+        「坏条目直接报错」同一条纪律）。
+        """
+        state = dict(session.stage_state)
+        self._write_per_shot_artifacts(session_id, job_id, state)
+        rows = state.get("per_shot_prompts") or []
+        if not rows:
+            raise RuntimeError(
+                "新主干会话没有逐镜词产物（per_shot_prompts 为空）："
+                "阶段 1 未跑完或写词失败，先续跑阶段 1 再 approve")
+        return {"state": state, "brief": session.brief, "variant_downgraded": ""}
 
     def _execute_stage2_fake(self, session_id: str, job_id: str,
                              cancel_event: threading.Event) -> dict[str, Any]:
@@ -7091,9 +7124,13 @@ class JobRunner:
                 job_id=uuid.uuid4().hex, kind=JOB_KIND_PACK, status="running",
                 started_at=_now())
         elif self._needs_segment_loop(result["brief"]):
-            next_job = JobSummary(
-                job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT, status="running",
-                started_at=_now())
+            # 新主干文生（#408）：逐镜文件即最终产物，机械拆段旧路径停用——
+            # 长片新主干 brief 不再被 ``_needs_segment_loop`` 的时长阈值拖进段
+            # 循环。判据走 ``is_mainstream_brief`` 唯一真源；其余路线一字不动。
+            if not is_mainstream_brief(result["brief"]):
+                next_job = JobSummary(
+                    job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT, status="running",
+                    started_at=_now())
         # 有后续任务时不能落 completed（页面会以为片子做完了）；导演台的交付在 #266。
         next_status = (step_machine.STATUS_RUNNING if next_job is not None
                        else step_machine.STATUS_COMPLETED)

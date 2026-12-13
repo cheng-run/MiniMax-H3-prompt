@@ -3766,6 +3766,33 @@ MUTATIONS: tuple[Mutation, ...] = (
         "逐镜文件名模式坏一字＝落盘的逐镜词不在清单里（kind 认不出）——"
         "「逐镜产物登记」这条守卫必须咬住（#406）",
     ),
+    # --- #408 文生写词口径切换：锁定注入 / 整片停用二守卫 ---
+    Mutation(
+        "per_shot_lock_injection_skipped",
+        # 逐镜节点跳过锁定确定性注入：身份句只剩模型复读——逐字机检当场红。
+        "src/minimax_h3_prompt/graph/nodes.py",
+        "            prompt = apply_film_lock(\n"
+        "                raw, card, route=\"base\", segment_index=number - 1)",
+        "            prompt = raw  # 变异：跳过锁定注入（#408）",
+        ("tests/test_mainstream_per_shot_408.py"
+         "::test_per_shot_prompts_carry_lock_sentence_verbatim",),
+        "跳过锁定注入＝锁定条目不逐字出现在逐镜词里——"
+        "「身份句逐字一致」这条守卫必须咬住（#408）",
+    ),
+    Mutation(
+        "mainstream_stage2_finish_bypassed",
+        # 新主干分叉被绕开：approve 又跑整片组装——盘面长出 video-prompt.md 当场红。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if director_session is not None and is_mainstream_brief(\n"
+        "                director_session.brief):\n"
+        "            return self._execute_mainstream_stage2_finish(",
+        "        if False:  # 变异：新主干分叉失效（#408）\n"
+        "            return self._execute_mainstream_stage2_finish(",
+        ("tests/test_mainstream_per_shot_408.py"
+         "::test_mainstream_approve_finishes_without_whole_film_assembly",),
+        "新主干分叉失效＝整片组装出口被重新调用（盘面多出整片词）——"
+        "「整片组装停用」这条守卫必须咬住（#408）",
+    ),
 )
 
 

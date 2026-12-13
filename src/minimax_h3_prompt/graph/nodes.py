@@ -1199,6 +1199,11 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
     锁定块走 ``render_readonly_block`` 同一条口径（与三条写段路径同源）——
     逐镜词只许逐字引用锁定句，不另立第二份身份设定（ADR 0045 设计分两层）。
     缺陷按镜轮转分配（``segment_index`` 以镜号-1 计），与段轮转同纪律。
+
+    声音事实取自**分场剧本**（#408 写词口径切换）：新链没有独立声音节点，旧链
+    ``parallel_sound`` 的环境声/对白事实只能从编剧的分场剧本里取——把取数挂在
+    新链不存在的键上，声音描述就会静默消失（#406 实现在 ``sound_design`` 上恒空，
+    就是这一形态）。逐镜声音写进该镜词，配乐意图只进全片锁定。
     """
     from ..film_lock import FilmLockCard, render_readonly_block
 
@@ -1210,10 +1215,7 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
             起步澄清=brief.clarifications,
             导演阐述=state.get("director_brief", ""),
             本镜行=row_text,
-            # 逐镜声音写进该镜词（ADR 0045）：声音素材不在独立节点产出时，
-            # 本镜的环境声/对白事实只能从旧链的 sound_design 里取——新链没有
-            # parallel_sound，state 里这一键恒空，写进来也只是空串跳过。
-            本镜声音事实=str(state.get("sound_design") or ""),
+            本镜声音事实=str(state.get("script") or ""),
         )
         + render_readonly_block(card, shot_number - 1)
     )
@@ -1245,8 +1247,17 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
             number, _start, text = block
             request = _per_shot_request(
                 state, brief, shot_number=number, row_text=text)
-            return {"number": number,
-                    "prompt": run_agent(agent, request).strip()}
+            raw = run_agent(agent, request).strip()
+            # 锁定句确定性注入（#408）：身份句逐字一致不能靠模型复读碰运气——
+            # 与三条写段路径同一条口径（``apply_film_lock``），组装器在产出后
+            # 把锁定卡逐字注入官方字段。哪一镜的注入就落在哪一镜的文件里，
+            # 改一镜的锁定引用不会牵动他镜（各自一份、各自可返工）。
+            from ..film_lock import FilmLockCard, apply_film_lock
+
+            card = FilmLockCard.from_state(state)
+            prompt = apply_film_lock(
+                raw, card, route="base", segment_index=number - 1)
+            return {"number": number, "prompt": prompt}
 
         with ThreadPoolExecutor(max_workers=max(2, len(blocks))) as ex:
             results = list(ex.map(write_one, blocks))

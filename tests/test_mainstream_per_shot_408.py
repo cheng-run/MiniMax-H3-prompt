@@ -1,0 +1,237 @@
+"""文生写词口径切换（#408 / 父 spec #405 / ADR 0045）：逐镜词成唯一出口。
+
+判据只走既有两条最高接缝（不新增接缝）：
+- 记录型桩模型（``workbench_deterministic.DeterministicChatModel``）跑真实
+  阶段 1 图，并 approve 走真实收尾，断言逐镜词含锁定条目逐字句、出站请求
+  带声音事实且两镜互不串味、全程不见整片组装角色口径；
+- 确定性桩管线（``MINIMAX_FAKE_PIPELINE``）跑同一闭环，断言盘面集合。
+
+口径要点（#408）：
+- 逐镜节点产出后按全片锁定卡**确定性注入**（``film_lock.apply_film_lock``）：
+  身份句逐字进逐镜词，逐镜层不另立第二份身份设定——机检断言每个锁定条目
+  原样出现在每镜正文里，且请求只带本镜声音事实、不带他镜正文；
+- 声音描述进逐镜词：新链无独立声音节点，声音事实取自编剧分场剧本（旧链
+  ``parallel_sound`` 的对应事实），随本镜请求送达；
+- 整片组装出口停用（不删代码，删除归 #410）：新主干会话 approve 后不产整片
+  视频提示词、不进机械拆段循环，阶段 1 的逐镜文件即最终产物；
+- 旧链（不带开关的 T2VA）行为不变：approve 仍走整片组装并产 video-prompt.md。
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from minimax_h3_prompt import model_factory
+from minimax_h3_prompt.api.app import create_app
+from minimax_h3_prompt.graph import pipeline
+from minimax_h3_prompt.session_store import SESSION_FILENAME
+from workbench_client import workbench_client
+from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
+
+RUNTIME = SimpleNamespace(
+    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+ENV = "MINIMAX_FAKE_PIPELINE"
+
+# 美术统筹回复末尾的 film-lock 块：一件造型锁定句（机检的逐字判据就钉它）。
+_LOCK_SENTENCE = "The woman wears a beige trench coat over a dark sweater."
+_LOCK_BLOCK = (
+    "美术统筹正文：冷蓝主调，霓虹点缀。\n\n```film-lock\n"
+    + json.dumps({"appearance": [_LOCK_SENTENCE]}, ensure_ascii=False)
+    + "\n```"
+)
+# 编剧回复里的声音事实：新链无独立声音节点，逐镜请求的声音事实只能取自这里。
+_SOUND_FACT = "雨声打在伞面，远处传来电车铃声。"
+
+
+def _brief_body(variant: str = "T2VA", **extra) -> dict:
+    body = {
+        "mode": "base",
+        "variant": variant,
+        "duration": 4.0,
+        "style": "写实",
+        "language": "Chinese",
+        "plot": "雨夜旧信",
+    }
+    body.update(extra)
+    return body
+
+
+def _wait_job(client: TestClient, session_id: str, job_id: str,
+              timeout: float = 60.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(
+            f"/api/v1/sessions/{session_id}/jobs/{job_id}").json()
+        if body["status"] != "running":
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"任务没有在 {timeout}s 内结束：{job_id}")
+
+
+@pytest.fixture
+def workbench(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
+    model = DeterministicChatModel(replies={
+        **DEFAULT_REPLIES,
+        "art_director": _LOCK_BLOCK,
+        "screenwriter": (
+            "分场剧本：雨夜街口，人物撑伞走过积水。\n"
+            f"声音设计事实：{_SOUND_FACT}"
+        ),
+    })
+    monkeypatch.setattr(model_factory, "build_chat_model", lambda: model)
+    root = tmp_path / "sessions"
+    return root, model
+
+
+def _run_mainstream_to_gate(client: TestClient) -> str:
+    session = client.post(
+        "/api/v1/sessions", json=_brief_body(pipeline="mainstream"))
+    assert session.status_code == 201, session.text
+    session_id = session.json()["session_id"]
+    started = client.post(f"/api/v1/sessions/{session_id}/jobs")
+    assert started.status_code == 202, started.text
+    _wait_job(client, session_id, started.json()["job_id"])
+    detail = client.get(f"/api/v1/sessions/{session_id}").json()
+    assert detail["status"] == "awaiting_human", detail
+    return session_id
+
+
+def _approve(client: TestClient, session_id: str) -> dict:
+    detail = client.get(f"/api/v1/sessions/{session_id}").json()
+    item = [row for row in detail["action_items"]
+            if row["status"] == "pending"][0]
+    started = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{item['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert started.status_code == 202, started.text
+    return _wait_job(client, session_id, started.json()["job_id"])
+
+
+def _artifacts(client: TestClient, session_id: str) -> dict[str, dict]:
+    detail = client.get(f"/api/v1/sessions/{session_id}").json()
+    return {item["name"]: item for item in detail["artifacts"]}, detail
+
+
+def _content(client: TestClient, session_id: str, name: str) -> str:
+    # 产物端点的地址口径是 artifact_id（会话标识/产物名），不是会话标识/产物名
+    # 拼接：会话标识本身带斜杠时拼出来的地址会被路由误切（#406 用例同形）。
+    detail = client.get(f"/api/v1/sessions/{session_id}").json()
+    item = {row["name"]: row for row in detail["artifacts"]}[name]
+    resp = client.get(
+        f"/api/v1/artifacts/{item['artifact_id']}/content")
+    assert resp.status_code == 200, resp.text
+    return resp.text
+
+
+# ---------------------------------------------------------------------------
+# 锁定句逐字注入 + 请求面（真实图）：身份句机检与声音进逐镜
+# ---------------------------------------------------------------------------
+
+def test_per_shot_prompts_carry_lock_sentence_verbatim(workbench):
+    """每镜正文含锁定条目原文（逐字），且只在本镜文件里——机检钉口径。"""
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _run_mainstream_to_gate(client)
+        _approve(client, session_id)
+        by_name, final = _artifacts(client, session_id)
+        one = _content(client, session_id, "shots/shot-01.md")
+        two = _content(client, session_id, "shots/shot-02.md")
+
+    assert _LOCK_SENTENCE in one
+    assert _LOCK_SENTENCE in two
+
+
+def test_per_shot_requests_carry_sound_fact_and_no_other_shot(workbench):
+    """声音进逐镜词的请求面：每镜请求带声音事实、带本镜行、不带他镜镜头行。"""
+    root, model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _run_mainstream_to_gate(client)
+        _approve(client, session_id)
+
+    shot_requests = [r for r in model.requests
+                     if "请为第" in r and "逐镜全量描述提示词" in r]
+    assert len(shot_requests) == 2
+    for request in shot_requests:
+        assert _SOUND_FACT in request, "声音事实没进逐镜请求＝声音描述进了别处"
+    # 逐镜独立性在请求面：第 1 镜的请求只带第 1 镜的镜头行，不带第 2 镜的。
+    assert "a medium shot of the woman under a black umbrella" in shot_requests[0]
+    assert "as she walks through the puddle" not in shot_requests[0]
+    assert "as she walks through the puddle" in shot_requests[1]
+    assert "a medium shot of the woman under a black umbrella" not in shot_requests[1]
+
+
+# ---------------------------------------------------------------------------
+# 整片组装停用：新链 approve 不产整片词、不进拆段；旧链不变
+# ---------------------------------------------------------------------------
+
+def test_mainstream_approve_finishes_without_whole_film_assembly(workbench):
+    root, model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _run_mainstream_to_gate(client)
+        done = _approve(client, session_id)
+        by_name, final = _artifacts(client, session_id)
+
+    assert done["status"] == "succeeded"
+    assert final["status"] == "completed"
+    names = set(by_name)
+    # 逐镜文件即最终产物：整片视频提示词与摘要三件套都不产（那是整片组装的口径）。
+    assert "video-prompt.md" not in names
+    assert not any(name.startswith("summary-zh") for name in names)
+    # 也没有机械拆段的段词目录长出来。
+    assert not any(name.startswith("segments/") for name in names)
+    assert {"shots/shot-01.md", "shots/shot-02.md"} <= names
+    # 出站请求全程不见整片组装角色（# 提示词工程师）——停用是「不再被调用」，
+    # 不是把代码删了；角色口径一旦出现在请求里就说明链又接回去了。
+    for body in model.requests:
+        assert "# 提示词工程师" not in body
+
+
+def test_old_chain_approve_still_assembles_whole_film(workbench):
+    """expand 期纪律：不带开关的旧链 approve 仍产整片视频提示词（行为不变）。"""
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session = client.post("/api/v1/sessions", json=_brief_body())
+        assert session.status_code == 201, session.text
+        session_id = session.json()["session_id"]
+        started = client.post(f"/api/v1/sessions/{session_id}/jobs")
+        _wait_job(client, session_id, started.json()["job_id"])
+        done = _approve(client, session_id)
+        by_name, final = _artifacts(client, session_id)
+
+    assert done["status"] == "succeeded"
+    assert final["status"] == "completed"
+    assert "video-prompt.md" in by_name
+
+
+# ---------------------------------------------------------------------------
+# 桩管线：同一条最高接缝的另一半（确定性桩不建模型）
+# ---------------------------------------------------------------------------
+
+def test_fake_pipeline_mainstream_finishes_without_whole_film(workbench, monkeypatch):
+    monkeypatch.setenv(ENV, "1")
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _run_mainstream_to_gate(client)
+        done = _approve(client, session_id)
+        by_name, final = _artifacts(client, session_id)
+        state = Path(root, session_id, SESSION_FILENAME).read_text(
+            encoding="utf-8")
+
+    assert done["status"] == "succeeded"
+    assert final["status"] == "completed"
+    names = set(by_name)
+    assert "video-prompt.md" not in names
+    assert {"shots/shot-01.md", "shots/shot-02.md"} <= names
+    assert not any(name.startswith("segments/") for name in names)
+    assert "per_shot_prompts" in state

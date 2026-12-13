@@ -330,6 +330,33 @@ describe('新主干逐镜词进镜头表分区（#406）', () => {
     expect(wrapper.get('[data-group="deliverable"]').text()).not.toContain('shots/shot-01.md')
     expect(wrapper.get('[data-group="shots"]').text()).not.toContain('segments/shot-01.md')
   })
+
+  // #408（写词口径切换）：新主干文生**最终态**的盘面长这样——只有逐镜词、
+  // 没有整片 video-prompt（后端停用整片组装出口，前端不特判、不造假卡片）。
+  // 分组全派生自 kind 登记表（workbench.md 不变量：有哪几件显示哪几件），
+  // 所以这里断言的是「登记表里没有 video_prompt 时镜头表区原样、交付区不出场」：
+  // 若哪天分组表误把 per_shot_prompt 吞进交付区或整片词按文件名补位，本条当场红。
+  it('新主干最终态：逐镜词在镜头表区，交付区不出场（无整片词）', async () => {
+    server.use(
+      http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>
+        HttpResponse.text('# 逐镜词\n[Shot 1] At 00:00.000, a medium shot.'),
+      ),
+    )
+    const { wrapper } = await mountTab([
+      makeArtifact('shot-table.md', 'shot_table'),
+      makeArtifact('shots/shot-01.md', 'per_shot_prompt'),
+      makeArtifact('shots/shot-02.md', 'per_shot_prompt'),
+    ])
+
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('逐镜词')
+    })
+    const shots = wrapper.get('[data-group="shots"]').text()
+    expect(shots).toContain('逐镜全量描述词')
+    expect(shots).toContain('shots/shot-01.md')
+    expect(wrapper.find('[data-group="deliverable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-copy="video-prompt.md"]').exists()).toBe(false)
+  })
 })
 
 describe('产物分区不重复显示桥接帧（#277）', () => {
