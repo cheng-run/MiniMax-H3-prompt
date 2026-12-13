@@ -26,7 +26,8 @@
   对不上**（段号越界或跳号）＝ 响错停住：这些形态下「从零开始」意味着把已通过的段当
   没做过。
 
-**不重付的判据**：续跑不重跑阶段 1/2——``run_stage1``/``run_stage2`` 一旦被调就直接炸
+**不重付的判据**：续跑不重跑阶段 1、不重拼收尾取材——``run_stage1`` 与
+``_ref_material_text_for`` 一旦被调就直接炸（run_stage2 已于 #410 删除）
 （见 ``_resume_run`` 的布防），段文本从 ``segments/segment-NN.md`` 读回，已通过段连
 语义层的读图（视觉计费）都不再跑（**当段**照旧要读图——「零调用」只对已通过的段成立）。
 """
@@ -100,6 +101,7 @@ def _confirm_continue_only(text: str, default: bool = True) -> bool:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -147,10 +149,10 @@ def _run(tmp_path, monkeypatch, handbacks: list[str],
     monkeypatch.setattr(
         wizard, "run_stage1",
         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                     {"prompt_engineer": object()}))
-    monkeypatch.setattr(
-        wizard, "run_stage2",
-        lambda state, brief, config, **kw: (dict(state), _SIX_SECTION_PROMPT))
+                                     {"per_shot_writer": object()}))
+    # 整片组装已删（#410）：收尾取材经 _ref_material_text_for 同名接缝注入底本。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda state, brief: _SIX_SECTION_PROMPT)
     # 假模型没有 invoke：规划与回退重写都失败 → 走机械拆段（确定性）
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     monkeypatch.setattr(wizard, "_confirm",
@@ -163,7 +165,8 @@ def _run(tmp_path, monkeypatch, handbacks: list[str],
 def _resume_run(tmp_path, monkeypatch, handbacks: list[str]) -> tuple[list[str], int]:
     """重跑向导（续接路径）：只答「选序号（回车=1）」，然后接逐段陪跑的交回口。
 
-    阶段 1/2 一旦被调就直接炸——续跑的全部意义就是**不重做最贵的那几步**。
+    阶段 1 一旦被调、收尾取材接缝一旦被调就直接炸——续跑的全部意义就是
+    **不重做最贵的那几步**（取材由调用方现拼传入，不经向导取材面）。
     """
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
@@ -172,7 +175,9 @@ def _resume_run(tmp_path, monkeypatch, handbacks: list[str]) -> tuple[list[str],
         raise AssertionError("续跑重跑了阶段 1/2——这正是 #58 要消灭的代价")
 
     monkeypatch.setattr(wizard, "run_stage1", boom)
-    monkeypatch.setattr(wizard, "run_stage2", boom)
+    # run_stage2 已于 #410 删除：续跑重跑的守卫改钉取材接缝——
+    # 续跑拿现行段表重建作业，绝不重拼取材文本（#58 的代价在取材面）。
+    monkeypatch.setattr(wizard, "_ref_material_text_for", boom)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     monkeypatch.setattr(wizard, "_confirm", _confirm_continue_only)
     asked = _fake_inputs(monkeypatch, ["", *handbacks])
@@ -314,6 +319,8 @@ def test_resume_loader_takes_the_annotation_flag_from_the_delivery_route(tmp_pat
     (gen / "segments" / "segment-01.md").write_text("整片正文", encoding="utf-8")
     # 按需写段（issue #70）后，续跑要拿整片正文给「还没轮到的段」取材——写单段的
     # 请求素材（定义块/镜头块/任务类型）都从它派生，缺了它未轮到的段写不出来。
+    # #410 后新交付不再落这份存档：这里写它只测旧会话兼容读法（现拼回退在
+    # _ref_material_text_for 接缝，由续跑路径的守卫用例覆盖）。
     (gen / "video-prompt.md").write_text(_SIX_SECTION_PROMPT, encoding="utf-8")
 
     assert load_ref_segments_for_resume(gen, total_s=16.0).annotated is True, \

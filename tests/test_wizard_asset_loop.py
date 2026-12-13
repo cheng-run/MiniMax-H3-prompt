@@ -102,6 +102,9 @@ def _ref_stage1_state() -> dict:
         return {"name": name, "positive_prompt": prompt, "locked_features": [name]}
 
     return {
+        # shot_table 是向导收尾取材拼装的入参（#410 后无 run_stage2 桩）：
+        # ref_material_text 从它拼镜头行做段规划切点，缺了它收尾直接抛错。
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             _entry("蓝衫少年", "人物·蓝衫少年专属生图提示词"),
@@ -129,17 +132,23 @@ def _stub_stage1(monkeypatch) -> None:
     monkeypatch.setattr(
         wizard, "run_stage1",
         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                     {"prompt_engineer": object()}),
+                                     {"per_shot_writer": object()}),
     )
 
 
-def _stub_stage2(monkeypatch, captured: dict | None = None) -> None:
-    def fake_run_stage2(state, brief, config, **kwargs):
+def _stub_material(monkeypatch, captured: dict | None = None) -> None:
+    """向导收尾取材桩（#410 翻面）：整片组装已删，run_stage2 不复存在。
+
+    原 ``_stub_stage2`` 挂在 ``wizard.run_stage2`` 上返回六段式底本；
+    现在 ref 收尾直接经 ``_ref_material_text_for`` 从 state 现拼——
+    六段式底本由本桩以同名接缝返回，captured 仍收收尾开始前的 state 快照。
+    """
+    def fake_material(state, brief):
         if captured is not None:
             captured["state"] = dict(state)
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
-    monkeypatch.setattr(wizard, "run_stage2", fake_run_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
 
 
 def _stub_vision(monkeypatch, mapping: dict[str, str]) -> list[str]:
@@ -284,7 +293,7 @@ def _run_loop(tmp_path, monkeypatch, tail: list[str], *,
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: canvases or {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch, captured)
+    _stub_material(monkeypatch, captured)
     if vision_model is not None:
         # 按 streaming 选模型：主路（流式）用传进来的，回退档也给它——本文件没有
         # 「网关不支持流式」的考题（那条在 tests/test_vision_watchdog.py）。
@@ -328,7 +337,7 @@ def test_queue_follows_picture_number_order(tmp_path, monkeypatch, capsys):
     assert positions == sorted(positions), f"出词顺序不是 <Picture N> 升序：{QUEUE_ORDER}"
     # 每张出词只出现一次（一次只展示一张，AC1）
     assert out.count(GIRL_PROMPT) == 1
-    assert list((tmp_path / "sessions").rglob("video-prompt.md"))
+    assert list((tmp_path / "sessions").rglob("segments/segment-*.md"))
 
 
 def test_queue_menu_shows_list_index_and_picture_number(tmp_path, monkeypatch, capsys):
@@ -414,7 +423,7 @@ def test_one_prompt_at_a_time_and_advances_only_after_settle(tmp_path, monkeypat
     boy_pos = out.index("当前待办：蓝衫少年")
     assert girl_pos < boy_pos
     assert any("显式放弃这张资产" in text for text in asked), "审查菜单缺显式放弃出口"
-    assert list((tmp_path / "sessions").rglob("video-prompt.md"))
+    assert list((tmp_path / "sessions").rglob("segments/segment-*.md"))
 
 
 def test_abandon_keeps_asset_out_of_ledger_and_marks_state(tmp_path, monkeypatch, capsys):
@@ -429,7 +438,7 @@ def test_abandon_keeps_asset_out_of_ledger_and_marks_state(tmp_path, monkeypatch
 
 
 def test_pause_at_review_stays_resumable(tmp_path, monkeypatch, capsys):
-    """审查菜单 q=先到这里：不写 video-prompt.md，会话保持可续接（current 待办在盘）。"""
+    """审查菜单 q=先到这里：不进收尾（段文件与整片名都不写），会话保持可续接（current 待办在盘）。"""
     tail = ["", "q"]
     asked, code, _ = _run_loop(tmp_path, monkeypatch, tail)
     assert code == 0

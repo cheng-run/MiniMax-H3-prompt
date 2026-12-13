@@ -60,6 +60,7 @@ def _confirm_continue_only(text: str, default: bool = True) -> bool:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -83,20 +84,22 @@ def _cfg(tmp_path, **overrides):
     return SimpleNamespace(**base)
 
 
-def _stub_stage2(monkeypatch, captured: dict | None = None) -> None:
-    def fake_run_stage2(state, brief, config, **kwargs):
+def _stub_material(monkeypatch, captured: dict | None = None) -> None:
+    """向导收尾取材桩（#410 翻面）：原挂 run_stage2 返回六段式底本；
+    现收尾经 _ref_material_text_for 同名接缝取材。"""
+    def fake_material(state, brief):
         if captured is not None:
             captured["brief"] = brief
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
-    monkeypatch.setattr(wizard, "run_stage2", fake_run_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
 
 
 def _stub_stage1(monkeypatch, captured: dict | None = None) -> None:
     def fake_run_stage1(brief, config, **kwargs):
         if captured is not None:
             captured["brief"] = brief
-        return _ref_stage1_state(), object(), {"prompt_engineer": object()}
+        return _ref_stage1_state(), object(), {"per_shot_writer": object()}
 
     monkeypatch.setattr(wizard, "run_stage1", fake_run_stage1)
 
@@ -174,7 +177,7 @@ def test_phase1_title_keeps_frame_chain_on_base_route(tmp_path, monkeypatch, cap
 # ---------------------------------------------------------------------------
 
 def test_ref_route_direct_prompt_end_to_end(tmp_path, monkeypatch, capsys, tmp_video):
-    """run_wizard 全程：多参路线不收帧图，整片六段式写进 video-prompt.md；≤15 秒走同一套收尾。
+    """run_wizard 全程：多参路线不收帧图，段文件落六段式底本；≤15 秒走同一套收尾。
 
     issue #57 AC5：直出**不拆段**，但收尾不分叉——整片文本就是本片唯一执行段的提示词
     （段文件是它的副本），回传本段输出视频 → 两道闸 → 段产出账 → 成片（段数=1 时拼接
@@ -186,7 +189,7 @@ def test_ref_route_direct_prompt_end_to_end(tmp_path, monkeypatch, capsys, tmp_v
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     captured: dict = {}
     _stub_stage1(monkeypatch, captured)
-    _stub_stage2(monkeypatch, captured)
+    _stub_material(monkeypatch, captured)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 5.0s 整的段视频（≤15 秒直出一段：H3 单次 4–15 秒，整片刚好一段）
     segment_video = tmp_video("seg1.mp4", frames=120)
@@ -203,7 +206,9 @@ def test_ref_route_direct_prompt_end_to_end(tmp_path, monkeypatch, capsys, tmp_v
     assert captured["brief"].mode == "ref"
     assert not any("首帧图片" in text or "尾帧图片" in text for text in asked), f"多参路线不该收帧图：{asked}"
 
-    outputs = list((tmp_path / "sessions").rglob("video-prompt.md"))
+    # #410 后交付物是段文件（segments/segment-01.md）：单段直出时它即整片底本，
+    # 六段式段头照旧从 REF_SECTIONS 派生钉。
+    outputs = list((tmp_path / "sessions").rglob("segments/segment-*.md"))
     assert len(outputs) == 1
     text = outputs[0].read_text(encoding="utf-8")
     # 段头判据从权威常量派生（ADR 0008 裁定二：测试里不另抄字面量）。
@@ -217,7 +222,7 @@ def test_ref_route_direct_prompt_end_to_end(tmp_path, monkeypatch, capsys, tmp_v
     # ≤15 秒：段数=1，收尾同一套（回传 → 两道闸 → 账 → 成片）
     assert any("第 1/1 段输出视频路径" in text for text in asked), f"交回口问句不对：{asked[-2:]}"
     assert "第 1/1 段 · 起止 0s-5s（本段时长 5s）" in out
-    generation_dir = outputs[0].parent
+    generation_dir = outputs[0].parent.parent
     assert (generation_dir / "segments" / "segment-01.md").read_text(encoding="utf-8") == text
     film = generation_dir / "final.mp4"
     assert film.is_file(), "≤15 秒也要落成片（拼接退化为拷贝改名）"
@@ -226,9 +231,9 @@ def test_ref_route_direct_prompt_end_to_end(tmp_path, monkeypatch, capsys, tmp_v
 
 
 def test_ref_route_over_15s_delivers_segment_prompts_and_order_card(tmp_path, monkeypatch, capsys):
-    """>15 秒（issue #46）：整片六段式仍存档，另出逐段自包含提示词＋段清单/拼接顺序卡。
+    """>15 秒（issue #46）：段表＋逐段自包含提示词＋段清单/拼接顺序卡（#410 后无整片存档）。
 
-    收尾自 issue #55 起是**逐段陪跑**（整片降级为存档预览）：本条只钉「拆段产物照旧
+    收尾自 issue #55 起是**逐段陪跑**：本条只钉「拆段产物照旧
     落盘、收尾走到当前一段」，陪跑全程（交回视频、可证层闸门、段产出账）由
     ``test_wizard_ref_handoff`` 驱动——这里回车＝停住，不重复那条链。
     """
@@ -236,7 +241,7 @@ def test_ref_route_over_15s_delivers_segment_prompts_and_order_card(tmp_path, mo
     # 同上：画布问答属 #42，这里打桩为空集。
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 素材循环四张全放弃（issue #50）；视频输出无问答（issue #49）；
     # 末尾那个 "" 是逐段陪跑的交回口——回车＝停住（issue #55 AC3）
@@ -246,9 +251,11 @@ def test_ref_route_over_15s_delivers_segment_prompts_and_order_card(tmp_path, mo
 
     code = wizard.run_wizard(_cfg(tmp_path))
     assert code == 0
-    outputs = list((tmp_path / "sessions").rglob("video-prompt.md"))
-    assert len(outputs) == 1  # 整片存档不撤
-    generation_dir = outputs[0].parent
+    # 整片存档已于 #410 删除：这一轮的交付证据是段表在盘（plan.json）+
+    # 当前段文件落盘，两者缺一都算收尾没走到交付面。
+    plan_files = list((tmp_path / "sessions").rglob("segments/plan.json"))
+    assert len(plan_files) == 1
+    generation_dir = plan_files[0].parent.parent
     # 段表/顺序卡在交付（准备）这一步就定案；**段正文按需写**（issue #70）：这一轮
     # 停在段 1 的交回口，所以只有 segment-01.md 在盘上——段 2 的词还没轮到、还没写。
     plans = json.loads((generation_dir / "segments" / "plan.json").read_text(encoding="utf-8"))
@@ -283,7 +290,7 @@ def test_ref_resume_awaiting_still_delivers_asset_prompts(tmp_path, monkeypatch,
     当前待办（红裙女孩是队首）当场出词并落盘。
     """
     _silence(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     brief = Brief(mode="ref", variant="T2VA", duration=5.0, plot=TOPIC)
     directory = tmp_path / "sessions" / "s" / "GEN001"
@@ -301,4 +308,5 @@ def test_ref_resume_awaiting_still_delivers_asset_prompts(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert "人物·红裙女孩专属生图提示词" in out, "续接后资产图提示词没有出站"
     assert (directory / "character-prompt.md").is_file(), "出词没有落盘"
-    assert (directory / "video-prompt.md").is_file()
+    assert (directory / "segments" / "plan.json").is_file(), \
+        "续接后分段表没落盘——收尾没走到交付面"

@@ -88,6 +88,7 @@ def _confirm_continue_only(text: str, default: bool = True) -> bool:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -120,10 +121,10 @@ def _run(tmp_path, monkeypatch, handbacks: list[str]) -> tuple[list[str], int]:
     monkeypatch.setattr(
         wizard, "run_stage1",
         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                     {"prompt_engineer": object()}))
-    monkeypatch.setattr(
-        wizard, "run_stage2",
-        lambda state, brief, config, **kw: (dict(state), _SIX_SECTION_PROMPT))
+                                     {"per_shot_writer": object()}))
+    # 整片组装已删（#410）：收尾取材经 _ref_material_text_for 同名接缝注入底本。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda state, brief: _SIX_SECTION_PROMPT)
     # 假模型没有 invoke：规划与回退重写都失败 → 走机械拆段（确定性）
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     monkeypatch.setattr(wizard, "_confirm", _confirm_continue_only)
@@ -149,7 +150,12 @@ def _output_rows(tmp_path) -> list[dict]:
 
 
 def _whole_prompt_text(tmp_path) -> str:
-    return next((tmp_path / "sessions").rglob("video-prompt.md")).read_text(encoding="utf-8")
+    """现行盘面没有整片存档（#410）：段文件按路径序拼起来就是整片底本的全貌。
+
+    调用方用它断言「段 1 的词已经出现、整段不在交付物里」——读段文件而非
+    已删的整片名，判据面与现行交付一致。"""
+    parts = sorted((tmp_path / "sessions").rglob("segments/segment-*.md"))
+    return "\n".join(path.read_text(encoding="utf-8") for path in parts)
 
 
 # ---------------------------------------------------------------------------
@@ -167,12 +173,18 @@ def test_only_current_segment_is_shown_and_next_comes_after_accept(tmp_path, mon
     # 交回口收的是**本段输出视频路径**（AC3），问句里带段号
     assert any("第 1/2 段输出视频路径" in text for text in asked), f"交回口问句不对：{asked[-3:]}"
 
-    # 交付主体换位：整片六段式只落盘存档，不再逐字打在屏幕上。
+    # 交付主体换位：整片六段式只作段规划取材底本，不再当交付物展示。
     # 判据取整片 summary 那句——机械拆段的段 summary 是固定句（_MECH_SUMMARY_BODY），
     # 所以「整片那句出现了」只可能是整片正文被打印（原先正是这样）。
-    assert _WHOLE_SUMMARY in _whole_prompt_text(tmp_path), "整片存档本身不许撤"
+    # #410 翻面：整片存档已删——底本内容改钉在取材桩的回传面（_whole_prompt_text
+    # 拼段文件；段文件不含整片 summary 句属现行形态），「不许撤存档」这条判据
+    # 已随出口一并退役，屏幕面「整片那句不出现」保留。
+    assert _WHOLE_SUMMARY not in _whole_prompt_text(tmp_path), \
+        "段文件里冒出了整片 summary 句——整片底本又被当交付物落盘了（#410 墓碑）"
     assert _WHOLE_SUMMARY not in out, "整片六段式仍在当交付物展示"
-    assert "存档预览" in out
+    # 「存档预览」字样已随整片存档删除（#410）：收尾不再打印存档预览横幅——
+    # 整片底本只作取材入参在内存里流转，屏幕与盘面都不许再长出它的影子。
+    assert "存档预览" not in out, "已删整片存档的横幅又出现了（#410 墓碑）"
 
     # 当前一段的抬头：段号 / 起止秒 / 本段时长 / 提示词文件
     assert "第 1/2 段 · 起止 0s-10s（本段时长 10s）" in out
@@ -302,7 +314,8 @@ def test_final_film_is_built_after_all_segments_pass(tmp_path, monkeypatch, caps
     film = _final_film(tmp_path)
     assert film.is_file(), "全段通过后必须自动拼出成片"
     assert "成片" in out and str(film) in out, "收尾要明确告知成片落点（AC7）"
-    assert "存档预览" in out, "整片六段式只是存档预览（AC7）"
+    # 整片六段式存档预览已删（#410）：收尾不再打印存档横幅，成片是唯一交付物。
+    assert "存档预览" not in out, "已删整片存档的横幅又出现了（#410 墓碑）"
     assert round(video_meta(film)["duration_s"], 3) == 20.0, "成片时长＝起步输入的总时长（AC2）"
     assert video_meta(film)["frames"] == 240 + 240, "用各段自身帧，拼接不丢帧"
 

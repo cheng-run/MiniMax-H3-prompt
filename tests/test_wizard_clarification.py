@@ -283,8 +283,11 @@ def test_clarifications_survive_session_round_trip(tmp_path, monkeypatch):
 _AGENTS = {
     key: object() for key in (
         "producer", "director", "screenwriter", "character_designer",
+        "per_shot_writer",
         "art_director", "storyboard", "cinematographer",
-        "frame_prompt_engineer", "prompt_engineer",
+        "frame_prompt_engineer",
+        # prompt_engineer 已随整片出口删除（#410）：名单摘掉，
+        # 逐镜写词角色接替它的位置并在 _TOPIC_NODE_CASES 里单列一行。
     )
 }
 # 资产图提示词按生图模型各装一个 agent（issue #87，**没有裸的 image_prompt_engineer 键**）：
@@ -316,7 +319,11 @@ _TOPIC_NODE_CASES: list[tuple[str, Callable[[], Callable], dict, str]] = [
     ("cinematographer", lambda: nodes._make_cinematographer_node(_AGENTS), {}, "画面细化正文"),
     ("fl2va_frame_prompts", lambda: nodes._make_fl2va_frame_prompt_node(_AGENTS),
      {}, json.dumps(_bundle_payload())),
-    ("prompt_engineer", lambda: nodes._make_prompt_engineer_node(_AGENTS), {}, "最终提示词正文"),
+    # prompt_engineer 已随整片出口删除（#410）：逐镜写词节点是它在新主干的
+    # 接班人——节点工厂现住 graph.nodes._make_per_shot_prompts_node，
+    # 造节点这一步在参数表里直接构造成带镜头表的 state（见下面 helper）。
+    ("per_shot_writer", lambda: nodes._make_per_shot_prompts_node(_AGENTS),
+     {"mainstream_shot_table": "[Shot 1] 庭院空镜，橘猫入画。"}, "逐镜提示词英文正文"),
 ]
 
 
@@ -350,22 +357,18 @@ def test_every_topic_node_carries_the_clarification_block(monkeypatch, case):
 
 
 def test_roundtable_contexts_carry_the_clarification_block():
-    """两场圆桌（创意 / 镜头评审）同样拿主题，也必须有澄清块。"""
-    block = clarification.render_clarification_block([(QUESTIONS[0], ANSWER_1)])
-    brief = Brief(variant="I2VA", duration=5.0, plot=TOPIC, clarifications=block)
-    captured: dict = {}
+    """两场圆桌（创意 / 镜头评审）已随分镜/创意圆桌下线，本条整删（#409）。
 
-    class _StubRoundtable:
-        def invoke(self, payload):
-            captured.update(payload)
-            return {"lock": "已锁定"}
+    墓碑面：三场圆桌节点工厂已从 graph.nodes 摘除（make_creative_rt_node
+    等已不存在），没有可达的调用方再带澄清块——保留这条用例只会钉一个
+    已删符号。澄清块在现行链上的到达由 test_every_topic_node_carries_
+    the_clarification_block 覆盖（含 per_shot_writer 一行）。"""
+    from minimax_h3_prompt.graph import nodes as _nodes_module
 
-    for maker in (nodes.make_creative_rt_node, nodes.make_shot_rt_node):
-        captured.clear()
-        maker(_StubRoundtable(), object(), brief)(_state_for(brief))
-        context = captured["context"]
-        assert CLARIFY_LABEL in context and ANSWER_1 in context, \
-            f"{maker.__name__} 的圆桌上下文没有澄清块"
+    assert not hasattr(_nodes_module, "make_creative_rt_node"), \
+        "创意圆桌工厂又回来了——#409 的下线是墓碑不是可选开关"
+    assert not hasattr(_nodes_module, "make_shot_rt_node"), \
+        "分镜圆桌工厂又回来了——同上"
 
 
 def test_requests_are_unchanged_without_clarifications(monkeypatch):

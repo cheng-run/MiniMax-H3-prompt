@@ -120,6 +120,7 @@ def _confirm_stub(verdicts: list[bool]):
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -153,10 +154,10 @@ def _run(tmp_path, monkeypatch, handbacks: list[str], *, verdicts: list[bool],
     monkeypatch.setattr(
         wizard, "run_stage1",
         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                     {"prompt_engineer": object()}))
-    monkeypatch.setattr(
-        wizard, "run_stage2",
-        lambda state, brief, config, **kw: (dict(state), _SIX_SECTION_PROMPT))
+                                     {"per_shot_writer": object()}))
+    # 整片组装已删（#410）：收尾取材经 _ref_material_text_for 同名接缝注入底本。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda state, brief: _SIX_SECTION_PROMPT)
     # 假模型没有 invoke：规划与回退重写都失败 → 走机械拆段（确定性）
     monkeypatch.setattr(model_factory, "build_chat_model",
                         lambda: llm if llm is not None else object())

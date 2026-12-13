@@ -88,6 +88,7 @@ def _fake_confirms(monkeypatch, rules: list[tuple[str, bool]]) -> list[str]:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -111,15 +112,16 @@ def _cfg(tmp_path, **overrides):
     return SimpleNamespace(**base)
 
 
-def _stub_stage2(monkeypatch) -> None:
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda state, brief, config, **kw: (dict(state), _SIX_SECTION_PROMPT))
+def _stub_material(monkeypatch) -> None:
+    # 整片组装已删（#410）：收尾取材从 _ref_material_text_for 同名接缝注入底本。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda state, brief: _SIX_SECTION_PROMPT)
 
 
 def _stub_stage1(monkeypatch) -> None:
     monkeypatch.setattr(wizard, "run_stage1",
                         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                                     {"prompt_engineer": object()}))
+                                                     {"per_shot_writer": object()}))
 
 
 def _stub_vision_clean(monkeypatch) -> None:
@@ -146,7 +148,7 @@ def test_ref_flow_collects_pictures_and_writes_ledger(tmp_path, monkeypatch, cap
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
 
     _stub_vision_clean(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
@@ -184,7 +186,7 @@ def test_ref_flow_collects_pictures_and_writes_ledger(tmp_path, monkeypatch, cap
     for entry in ledger.entries:
         assert resolve_asset_path(ledger, entry, session_dir=ledger_dir).is_file()
     assert ledger.library_root, "台账没记库根"
-    assert list((tmp_path / "sessions").rglob("video-prompt.md"))
+    assert list((tmp_path / "sessions").rglob("segments/segment-*.md"))
     out = capsys.readouterr().out
     assert "[素材台账]" in out
 
@@ -194,7 +196,7 @@ def test_three_kinds_via_video_audio_addflow(tmp_path, monkeypatch, capsys):
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
 
     _stub_vision_clean(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
@@ -222,11 +224,11 @@ def test_three_kinds_via_video_audio_addflow(tmp_path, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 def test_pause_at_review_stays_resumable(tmp_path, monkeypatch, capsys):
-    """审查菜单 q=先到这里 → 不写 video-prompt.md，会话保持可续接（重跑接着出这张）。"""
+    """审查菜单 q=先到这里 → 不进收尾，会话保持可续接（重跑接着出这张）。"""
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
 
     _stub_vision_clean(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
@@ -247,7 +249,7 @@ def test_complete_loop_proceeds_without_pause_question(tmp_path, monkeypatch):
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
 
     _stub_vision_clean(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
@@ -258,13 +260,13 @@ def test_complete_loop_proceeds_without_pause_question(tmp_path, monkeypatch):
         if index < len(queue) - 1:
             loop.append("")
         loop += ["1", str(paths[name])]
-    # 「继续」规则答 False：若被问到就会中断，video-prompt.md 不会出现（视频输出无问答，issue #49）
+    # 「继续」规则答 False：若被问到就会中断，段文件不会出现（视频输出无问答，issue #49）
     _fake_inputs(monkeypatch, [TOPIC, "", "", "4"] + loop)
     confirms = _fake_confirms(monkeypatch, [("视频/音频", False), ("继续", False)])
 
     code = wizard.run_wizard(_cfg(tmp_path))
     assert code == 0
-    assert list((tmp_path / "sessions").rglob("video-prompt.md"))
+    assert list((tmp_path / "sessions").rglob("segments/segment-*.md"))
     assert not any("继续" in text for text in confirms), "齐了后不该问「继续吗」"
 
 
@@ -279,7 +281,7 @@ def test_replacement_is_reported_and_needs_confirmation(tmp_path, monkeypatch, c
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
 
     _stub_vision_clean(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
