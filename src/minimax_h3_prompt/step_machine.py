@@ -90,6 +90,13 @@ ACTION_DIRECTOR_DELIVERY = "director_delivery"
 # 也是一个明确决定。理由与终端向导那句「还要交回素材视频/音频吗？（默认否）」等价：
 # 把「确实没有」变成可恢复的事实，而不是靠隐含的先后顺序跳过。
 ACTION_ASSET_EXTRA = "asset_extra"
+# 新主干（#407 / ADR 0045）的两处人工检查点。它不是 ``stage1_review`` 的别名：
+# 旧链的审查是「整段阶段 1 产物一次审」，新链的停点是「镜头表定版后审规划」
+# 与「逐镜词过 PRE/POST 门后终审语义项」——两个问题、两个出口，复用
+# ``stage1_review`` 会让 ``_resume_step`` 的旧判据把新链带回阶段 2。
+# 载荷仍复用既有 ``action_item.created``（十种闭合不变）。
+ACTION_MAINSTREAM_SHOT_REVIEW = "mainstream_shot_review"
+ACTION_MAINSTREAM_PROMPT_REVIEW = "mainstream_prompt_review"
 
 STEP_STAGE1 = "stage1"
 STEP_STAGE2 = "stage2"
@@ -403,6 +410,8 @@ def resolve(status: str, decision: str, *, layer: str = "") -> Decision:
 
 __all__ = [
     "ACTION_ASSET_EXTRA",
+    "ACTION_MAINSTREAM_PROMPT_REVIEW",
+    "ACTION_MAINSTREAM_SHOT_REVIEW",
     "ACTION_ASSET_IMAGE",
     "ACTION_DIRECTOR_DELIVERY",
     "ACTION_DIRECTOR_FIRSTFRAME_REVIEW",

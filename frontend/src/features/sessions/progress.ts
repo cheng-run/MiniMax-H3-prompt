@@ -548,6 +548,10 @@ const PENDING_KINDS: Record<string, PendingKindSpec> = {
     target: 'review',
   },
   director_delivery: { text: () => '交付成片与最终包', target: 'delivery' },
+  // 新主干两处检查点（#407）：镜头表审在逐镜写词前，词终审在 POST/SEQUENCE
+  // 门之后——文案要点名是哪一处停顿，别让用户以为还是阶段 1 那张审查卡。
+  mainstream_shot_review: { text: () => '审查镜头表（逐镜写词前）', target: 'review' },
+  mainstream_prompt_review: { text: () => '终审逐镜词', target: 'review' },
 }
 
 // 未知 kind 的兜底文案：后端先加了一种人工待办、前端这版还不认识时，「等待你操作」

@@ -86,6 +86,12 @@ class PipelineState(TypedDict, total=False):
     # 走的是哪条链（``_progress.last_completed_node`` 的续跑落点也认不出来）。
     mainstream_shot_table: str  # 新主干镜头表（定版后逐镜写词只读它）
     per_shot_prompts: list[dict]  # 逐镜全量词：[{"number": int, "prompt": str}, ...]
+    # QC 三门报告（#407 / ADR 0045 决定 6）：``{gate: report.to_dict()}``，
+    # 门名取 ``qc_gates.GATE_ORDER`` 那三份。**必须在这里声明**（同上条纪律）：
+    # 三门节点写了、下游（检查点裁定入口）读不到就是静默断链——报告进不来，
+    # 阻断项就拦不住任何东西。同时要进 ``session_store`` 白名单，否则续跑后
+    # 报告静默消失、检查点按「没查过」放行。
+    qc_reports: dict
 
     # 组装 / 质检
     final_prompt: str

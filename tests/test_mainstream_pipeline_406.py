@@ -8,6 +8,11 @@
 新链只在 ``brief.variant == "T2VA"`` **且请求显式带** ``pipeline="mainstream"``
 时启用；不带开关的 T2VA 会话走旧链（expand 不断链）。旧链圆桌/独立声音/整片组装
 在本票**全部保留**——删除与出口切换是 #407/#408 的事。
+
+#407 起新链加了检查点停顿：首次 advance 只跑到 PRE 门，挂 ``mainstream_shot_review``
+待办；逐镜文件要在镜头审 approve 的续段后才出现。故本文件原「一次 advance 直达逐镜
+文件」的口径改为经镜头审通过（见 ``_approve_shot_review``）——停顿本身的拒绝面在
+``test_mainstream_qc_checkpoints_407`` 钉。
 """
 from __future__ import annotations
 
@@ -32,6 +37,15 @@ RUNTIME = SimpleNamespace(
 ENV = "MINIMAX_FAKE_PIPELINE"
 
 # 新链逐镜写词的固定回复：两镜两份自包含正文（桩只换「谁写」，落盘仍走真实路径）。
+# 分镜回复要带动作：PRE 门的动作缺失是阻断项（#407），无动作的镜头行
+# 会在镜头审被拦——桩的构图行不能替观众想象动作（与 _GOOD_SHOT_TWO 同类口径）。
+_BOARD_REPLY = (
+    "分镜镜头表：\n"
+    "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella "
+    "crossing the rainy street.\n"
+    "[Shot 2] At 00:02.000, a closer shot as she lowers the umbrella and looks up."
+)
+
 _PER_SHOT_REPLIES = {
     "per_shot_writer": (
         "integrated_multimodal_description:\n"
@@ -74,7 +88,7 @@ def _wait_job(client: TestClient, session_id: str, job_id: str,
 def workbench(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
     model = DeterministicChatModel(replies={
-        **DEFAULT_REPLIES, **_PER_SHOT_REPLIES})
+        **DEFAULT_REPLIES, "storyboard": _BOARD_REPLY, **_PER_SHOT_REPLIES})
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: model)
     root = tmp_path / "sessions"
     return root, model
@@ -89,16 +103,38 @@ def _advance_to_gate(client: TestClient, session_id: str) -> dict:
     return detail
 
 
+def _approve_shot_review(client: TestClient, session_id: str) -> dict:
+    """镜头审 approve（#407 续段）：等续段 job 收尾，回当前详情。
+
+    镜头审通过后会话重新停在词终审卡（``mainstream_prompt_review``）上——
+    #406 的产物断言走的是「词已写出」，词终审本身不在本文件范围。
+    """
+    detail = client.get(f"/api/v1/sessions/{session_id}").json()
+    pending = [i for i in detail["action_items"]
+               if i["kind"] == "mainstream_shot_review" and i["status"] == "pending"]
+    assert len(pending) == 1, detail
+    resp = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{pending[0]['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert resp.status_code == 202, resp.text
+    _wait_job(client, session_id, resp.json()["job_id"])
+    return client.get(f"/api/v1/sessions/{session_id}").json()
+
+
 # ---------------------------------------------------------------------------
 # 接线：链序与节点可达（规则在、接线不在是本仓最高频的事故形态）
 # ---------------------------------------------------------------------------
 
 def test_mainstream_chain_order_is_the_adr0045_order():
+    # #407 在 #406 骨架上插入三门（PRE 在镜头表后、POST/SEQUENCE 在逐镜词后），
+    # 链序断言随票更新；骨架的相对次序（制片→…→镜头表→逐镜词）一字不变，
+    # 钉合三门的精确位置由 #407 的 checkpoints 用例负责。
     chain = pipeline._MAIN_STREAM_STAGE1_CHAIN
     assert chain == (
         "producer", "director", "screenwriter",
         "parallel_designers", "art_director",
-        "mainstream_shots", "per_shot_prompts",
+        "mainstream_shots", "qc_pre", "per_shot_prompts",
+        "qc_post", "qc_sequence",
     )
     # 旧链保持可走通：expand 只平行接入，不删圆桌/独立声音/整片组装的链位。
     for name in ("creative_rt", "parallel_decisions", "parallel_sound",
@@ -142,7 +178,8 @@ def test_mainstream_t2va_real_graph_produces_per_shot_files(workbench):
             json=_brief_body("T2VA", pipeline="mainstream"))
         assert session.status_code == 201, session.text
         session_id = session.json()["session_id"]
-        detail = _advance_to_gate(client, session_id)
+        _advance_to_gate(client, session_id)
+        detail = _approve_shot_review(client, session_id)
 
         by_name = {item["name"]: item for item in detail["artifacts"]}
         shot_one = client.get(
@@ -173,6 +210,7 @@ def test_mainstream_requests_carry_no_deleted_role_system_prompts(workbench):
             "/api/v1/sessions",
             json=_brief_body("T2VA", pipeline="mainstream")).json()
         _advance_to_gate(client, session["session_id"])
+        _approve_shot_review(client, session["session_id"])
 
     deleted_markers = (
         "圆桌主持人", "你正参与圆桌讨论",
@@ -240,7 +278,8 @@ def test_fake_pipeline_mainstream_produces_per_shot_files(workbench, monkeypatch
             json=_brief_body("T2VA", pipeline="mainstream"))
         assert session.status_code == 201, session.text
         session_id = session.json()["session_id"]
-        detail = _advance_to_gate(client, session_id)
+        _advance_to_gate(client, session_id)
+        detail = _approve_shot_review(client, session_id)
         state = Path(root, session_id, SESSION_FILENAME).read_text(encoding="utf-8")
 
     names = {item["name"] for item in detail["artifacts"]}

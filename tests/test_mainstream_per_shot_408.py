@@ -15,6 +15,10 @@
 - 整片组装出口停用（不删代码，删除归 #410）：新主干会话 approve 后不产整片
   视频提示词、不进机械拆段循环，阶段 1 的逐镜文件即最终产物；
 - 旧链（不带开关的 T2VA）行为不变：approve 仍走整片组装并产 video-prompt.md。
+
+#407 合入后新链 approve 分两次：镜头审（``mainstream_shot_review``）通过才
+写词，词终审（``mainstream_prompt_review``）通过才收尾——``_approve`` 随票
+改为逐卡 approve 到 completed（两卡中间态是新语义本身，不得绕过）。
 """
 from __future__ import annotations
 
@@ -78,6 +82,14 @@ def workbench(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
     model = DeterministicChatModel(replies={
         **DEFAULT_REPLIES,
+        # 分镜行带动作：PRE 的动作缺失是阻断项（#407），无动作的镜头行会在
+        # 镜头审被拦——桩构图行不能替观众想象动作（与 #406 同类修正）。
+        "storyboard": (
+            "分镜镜头表：\n"
+            "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella "
+            "crossing the rainy street.\n"
+            "[Shot 2] At 00:02.000, a closer shot as she walks through the puddle."
+        ),
         "art_director": _LOCK_BLOCK,
         "screenwriter": (
             "分场剧本：雨夜街口，人物撑伞走过积水。\n"
@@ -103,14 +115,26 @@ def _run_mainstream_to_gate(client: TestClient) -> str:
 
 
 def _approve(client: TestClient, session_id: str) -> dict:
-    detail = client.get(f"/api/v1/sessions/{session_id}").json()
-    item = [row for row in detail["action_items"]
-            if row["status"] == "pending"][0]
-    started = client.post(
-        f"/api/v1/sessions/{session_id}/action-items/{item['item_id']}/resolve",
-        json={"decision": "approve"})
-    assert started.status_code == 202, started.text
-    return _wait_job(client, session_id, started.json()["job_id"])
+    """逐张 pending 卡 approve 到没有下一张为止（#407 两卡口径）。
+
+    旧链只有一张审查卡、一次到 completed；新链是镜头审→（续写词）→词终审
+    →completed，两段都要人点头。按 pending 循环走完，中间任何一张拦下都
+    直接红——「绕过检查点」在这里不是捷径，是回归。
+    """
+    while True:
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        if detail["status"] == "completed":
+            jobs = [j for j in detail["jobs"] if j["status"] == "succeeded"]
+            return jobs[-1] if jobs else {"status": "succeeded"}
+        pending = [row for row in detail["action_items"]
+                   if row["status"] == "pending"]
+        assert pending, detail
+        item = pending[0]
+        started = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{item['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert started.status_code == 202, started.text
+        _wait_job(client, session_id, started.json()["job_id"])
 
 
 def _artifacts(client: TestClient, session_id: str) -> dict[str, dict]:

@@ -321,6 +321,29 @@ def _mainstream_per_shot_prompts(brief: Any, round_no: int) -> list[dict[str, An
     ]
 
 
+def mainstream_rewrite_shots(
+    prompts: list[dict[str, Any]], targets: list[int],
+    feedback_by_shot: dict[int, str],
+) -> list[dict[str, Any]]:
+    """桩定向返工（#407）：只动被点名镜，其余条目逐字不变。
+
+    改写只在文末追加一行确定的返工标记（带意见文本）——E2E 与集成用例要
+    能断言「第 2 镜改了、其余镜一个字节没动」，标记就是这条断言的物证；
+    未命中的镜连字典都原样返回，不重建一份看着像的条目。
+    """
+    wanted = {int(n) for n in targets or []}
+    out: list[dict[str, Any]] = []
+    for row in prompts or []:
+        if not isinstance(row, dict) or int(row.get("number") or 0) not in wanted:
+            out.append(row)
+            continue
+        feedback = str(feedback_by_shot.get(int(row["number"]), "") or "").strip()
+        text = str(row.get("prompt") or "").rstrip()
+        marker = f"\n\n（返工：{feedback}）" if feedback else "\n\n（返工：按意见重掷）"
+        out.append({"number": int(row["number"]), "prompt": text + marker})
+    return out
+
+
 def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
     """固定阶段 1 的 state；轮次与用户意见从 ``previous`` 里现读。
 
@@ -362,7 +385,7 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
     else:
         shot_lines += [
             "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella "
-            "in the rainy street.",
+            "crossing the rainy street.",
             "[Shot 2] At 00:02.000, a closer shot as she lowers the umbrella and looks up.",
         ]
     update: dict[str, Any] = {
@@ -409,6 +432,22 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
     if is_mainstream_brief(brief):
         update["mainstream_shot_table"] = "\n".join(shot_lines)
         update["per_shot_prompts"] = _mainstream_per_shot_prompts(brief, round_no)
+        # QC 三门报告（#407）：桩与真实图同源——判据走 ``qc_gates`` 同一份纯函数，
+        # 桩只替「谁写词」，不自己发明一份报告形状。报告随 state 落盘，
+        # 检查点裁定入口读的是这一份，与真实路径无差别。
+        from ..film_lock import FilmLockCard
+        from ..qc_gates import evaluate_post, evaluate_pre, evaluate_sequence
+
+        table_text = update["mainstream_shot_table"]
+        prompts = update["per_shot_prompts"]
+        card = FilmLockCard.from_dict((previous or {}).get("film_lock"))
+        reports = {
+            "pre": evaluate_pre(table_text).to_dict(),
+            "post": evaluate_post(
+                table_text, prompts, lock_clauses=tuple(card.appearance)).to_dict(),
+            "sequence": evaluate_sequence(table_text, prompts).to_dict(),
+        }
+        update["qc_reports"] = reports
     state.update(update)
     return state
 

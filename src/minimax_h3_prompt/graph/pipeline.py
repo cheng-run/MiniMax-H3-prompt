@@ -137,9 +137,12 @@ _LINEAR_CHAIN = _STAGE1_CHAIN + _STAGE2_CHAIN
 # 旧链的 ``art_director`` 节点同时登记 film_lock）→镜头表定版→逐镜全量词。
 # **expand 平行接入**：这条链与旧 ``_STAGE1_CHAIN`` 并列存在，只有
 # ``is_mainstream_brief`` 为真（开关＋base+T2VA）时阶段 1 才走它；旧链的圆桌、
-# 独立声音‖配乐、整片组装（``prompt_engineer``）全部保留不动——删除与出口切换
-# 是 #407/#408 的事，本票不拆旧链。新链没有阶段 2 节点：逐镜产物即最终产物，
-# QC 三门与确定性拼装交付在 #407 落地。
+# 独立声音‖配乐、整片组装（``prompt_engineer``）全部保留不动——删除是 #409/#410
+# 的事，出口切换是 #408 的事（与本票并行）。新链没有阶段 2 节点：逐镜产物即最终产物。
+#
+# QC 三门（#407）：PRE 在镜头表后、逐镜写词前；POST 在逐镜词写完后；SEQUENCE
+# 随后（拼装发生在 #408 的整片组装停用之后，这里先把序列检查放在链尾——拼装
+# 出口的最终位置等 #408 定版，本票只保证三门在新链上真实执行并落盘报告）。
 _MAIN_STREAM_STAGE1_CHAIN = (
     "producer",
     "director",
@@ -147,7 +150,10 @@ _MAIN_STREAM_STAGE1_CHAIN = (
     "parallel_designers",  # 全局身份设计：人物‖背景‖道具（产一次、跨镜复用）
     "art_director",        # 美术统筹＋全片锁定登记（同一节点，ADR 0045 设计分两层）
     "mainstream_shots",    # 镜头表定版（在写任何逐镜提示词之前）
+    "qc_pre",              # PRE 门：镜头表检查（风险列在此落盘）
     "per_shot_prompts",    # 逐镜全量词：每镜一条自包含提示词
+    "qc_post",             # POST 门：逐镜词写完后的确定性项＋语义自评
+    "qc_sequence",         # SEQUENCE 门：拼装前序列检查
 )
 
 
@@ -333,6 +339,11 @@ _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # 对齐：新链加了节点而这里没加，确认门念的替换清单就会少报（同上条纪律）。
     "mainstream_shots": ("镜头表",),
     "per_shot_prompts": ("逐镜全量描述词",),
+    # QC 三门（#407）：报告是检查点要看的件，与逐镜词同批被整段重跑替换——
+    # 标签表漏登记会让确认门少报一件被替换的产物（同上条纪律）。
+    "qc_pre": ("PRE 门报告",),
+    "qc_post": ("POST 门报告",),
+    "qc_sequence": ("SEQUENCE 门报告",),
 }
 
 # base 模式下这些产物根本不产出：身份评审与参考一致性节点直接返回空串
@@ -389,6 +400,7 @@ def stage1_rerun_plan(layer: str, *, mode: str = "base") -> Stage1RerunPlan:
 
 def _run_stage1(brief: Brief, config: Config, *, on_node=None,
                 resume_from_node: str | None = None,
+                stop_after_node: str | None = None,
                 initial_state: dict | None = None,
                 on_step_done=None) -> tuple[dict, object, object]:
     """阶段 1：创意/设计/分镜/首尾帧生图提示词/声音。返回 (state, model, agents)。
@@ -435,6 +447,7 @@ def _run_stage1(brief: Brief, config: Config, *, on_node=None,
     stage_saver.base.mkdir(parents=True, exist_ok=True)
     graph, agents = build_pipeline_graph(model, brief, config, stage=1, chain=chain)
     state: dict = dict(initial)
+    stopped_early = False
     for chunk in graph.stream(initial, stream_mode="updates"):
         for node_name, update in chunk.items():
             if update:
@@ -444,7 +457,21 @@ def _run_stage1(brief: Brief, config: Config, *, on_node=None,
                     on_node(node_name)
                 if on_step_done is not None:
                     on_step_done(node_name, dict(state))
-    if config.common_sense_qa:
+            # 检查点停顿（#407）：指定节点跑完即停（不只是不产出——图必须在
+            # 这一格截断，后续节点的模型调用绝不能先发生）。停点取自入参，
+            # 不在节点里读 state 猜「该不该停」：同一个节点函数在别的链上
+            # 还要正常跑完。
+            if stop_after_node is not None and node_name == stop_after_node:
+                stopped_early = True
+                break
+        if stopped_early:
+            break
+    if stop_after_node is not None and not stopped_early and chain:
+        # 停点不在本次链上（链被 resume 截断错位）时宁可炸也不静默跑完全链——
+        # 静默跑完等于检查点没有停，与没接线同形。
+        raise ValueError(
+            f"stop_after_node 不在本次阶段 1 链上：{stop_after_node!r}")
+    if config.common_sense_qa and not stopped_early:
         state = _stage1_frame_qa_loop(state, brief, agents, model, config)
     # 成本表**不写进 state**（issue #52 复审按 ADR 0005 接线纪律核过）：它没有产品级
     # 读者——落盘由 `session_store.save` 取活账（那份 state 副本会被覆盖），于是写进来

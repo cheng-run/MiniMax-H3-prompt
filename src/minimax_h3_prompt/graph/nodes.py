@@ -1221,6 +1221,129 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
     )
 
 
+def _qc_semantic_scores(agents: dict, state: PipelineState) -> tuple[dict[int, float], tuple[int, ...]]:
+    """逐镜词的语义自评（#407）：一次 qa 调用，产出每镜分数与语义阻断镜号。
+
+    语义项走 LLM 自评＋人终审（ADR 0045 决定 6）——这一侧只把自评收回来，
+    **不裁定**：分数进 POST 报告给人终审（检查点）看，语义报上来的阻断镜号
+    才按阻断项口径拦截。解析失败就当「没有自评」：确定性项照常判、分数记
+    空，绝不因为一句解析不了的话整条链失败（自评是增强通道，不是硬依赖，
+    与锁定卡同一纪律）。
+    """
+    import json as _json
+    import re as _re
+
+    prompts = state.get("per_shot_prompts") or []
+    if not prompts:
+        return {}, ()
+    agent = agents.get("qa")
+    if agent is None:
+        return {}, ()
+    brief: Brief = state["brief"]
+    body = "\n\n".join(
+        f"[Shot {int(row['number'])}]\n{str(row.get('prompt') or '')}"
+        for row in prompts if isinstance(row, dict))
+    request = (
+        "请对下面每一镜的逐镜全量描述词做语义自评。只输出一个 JSON 对象："
+        "键为镜号（字符串），值为 0 到 1 的分数（1 表示语义完全达意）；"
+        "另报一个键 \"blocking\"，值为语义上判定为身份破裂/动作缺失/终态不对/"
+        "渲染文字的镜号数组。不要输出任何其他文字。\n"
+        + _ctx(原始剧情=brief.plot, 镜头表=str(state.get("mainstream_shot_table") or ""),
+               逐镜词=body))
+    try:
+        reply = run_agent(agent, request)
+    except Exception:  # noqa: BLE001 - 自评不可用时确定性项照常，用户在检查点终审
+        return {}, ()
+    scores: dict[int, float] = {}
+    blocking: list[int] = []
+    match = _re.search(r"\{.*\}", reply or "", _re.DOTALL)
+    parsed: object = None
+    if match:
+        try:
+            parsed = _json.loads(match.group(0))
+        except (TypeError, ValueError):
+            parsed = None
+    if isinstance(parsed, dict):
+        for key, value in parsed.items():
+            if str(key).lower() == "blocking":
+                if isinstance(value, (list, tuple)):
+                    blocking = [int(v) for v in value
+                                if str(v).strip().lstrip("-").isdigit()]
+                continue
+            try:
+                number = int(str(key))
+                scores[number] = max(0.0, min(1.0, float(value)))
+            except (TypeError, ValueError):
+                continue
+    else:
+        for hit in _re.finditer(r"(?m)^\s*(\d+)\s*[:：]\s*(0?\.\d+|1(?:\.0+)?)\s*$",
+                                reply or ""):
+            scores[int(hit.group(1))] = float(hit.group(2))
+    return scores, tuple(blocking)
+
+
+def _make_qc_pre_node(agents: dict) -> Callable:
+    """PRE 门节点（#407）：镜头表定版后、逐镜写词前查（ADR 0045 三门第一道）。
+
+    判据全在 ``qc_gates.evaluate_pre``，这里只做适配：喂状态里的镜头表、
+    收报告写回 ``qc_reports``。结论不抛异常——拦截发生在检查点裁定入口
+    （``api.jobs``），图内抛错会把整条阶段 1 打成 failed，人就没有在界面上
+    看到「哪一镜、哪一项」的机会了。
+    """
+
+    def node(state: PipelineState) -> dict:
+        from ..qc_gates import evaluate_pre
+
+        report = evaluate_pre(str(state.get("mainstream_shot_table") or ""))
+        reports = dict(state.get("qc_reports") or {})
+        reports[report.gate] = report.to_dict()
+        return {"qc_reports": reports}
+    return node
+
+
+def _make_qc_post_node(agents: dict) -> Callable:
+    """POST 门节点（#407）：逐镜词写完后查（ADR 0045 三门第二道）。
+
+    确定性项（缺镜/动作/渲染文字/锁定句逐字）走 ``qc_gates.evaluate_post``；
+    语义项走一次 qa 自评（``_qc_semantic_scores``），分数与语义阻断只作入参，
+    裁定仍在确定性层与检查点人终审。
+    """
+
+    def node(state: PipelineState) -> dict:
+        from ..film_lock import FilmLockCard
+        from ..qc_gates import evaluate_post
+
+        card = FilmLockCard.from_state(state)
+        scores, blocking = _qc_semantic_scores(agents, state)
+        report = evaluate_post(
+            str(state.get("mainstream_shot_table") or ""),
+            list(state.get("per_shot_prompts") or []),
+            lock_clauses=tuple(card.appearance),
+            semantic_scores=scores,
+            semantic_blocking=blocking,
+        )
+        reports = dict(state.get("qc_reports") or {})
+        reports[report.gate] = report.to_dict()
+        return {"qc_reports": reports}
+    return node
+
+
+def _make_qc_sequence_node(agents: dict) -> Callable:
+    """SEQUENCE 门节点（#407）：拼装前序列检查（ADR 0045 三门第三道）。"""
+
+    def node(state: PipelineState) -> dict:
+        from ..qc_gates import evaluate_sequence
+
+        report = evaluate_sequence(
+            str(state.get("mainstream_shot_table") or ""),
+            list(state.get("per_shot_prompts") or []),
+        )
+        reports = dict(state.get("qc_reports") or {})
+        reports[report.gate] = report.to_dict()
+        return {"qc_reports": reports}
+    return node
+
+
 def _make_per_shot_prompts_node(agents: dict) -> Callable:
     """逐镜写词节点（#406）：镜头表定版后逐镜各发一次请求，产出逐镜独立文件。
 
@@ -1270,6 +1393,40 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
             raise ValueError("逐镜写词没有任何一镜产出，拒绝落一份空产物。")
         return {"per_shot_prompts": prompts}
     return node
+
+
+def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
+                            shot_number: int, feedback: str = "") -> dict[str, Any]:
+    """按意见重写单镜词（#407 返工定向）：只发这一镜的请求，其余镜的正文
+    不进上下文——「返工只动被点名镜头」在请求面上成立，不是口头承诺。
+
+    与首写同走 ``_per_shot_request`` 同一条拼装（本镜行 + 锁定只读块），
+    另加一段「返工意见」；意见空时就是原样重掷（镜头审 revise 且未点名任何
+    镜时整表重写由调用方逐镜调用本函数完成）。
+    """
+    from ..segment_prompts import _shot_blocks
+
+    table = str(state.get("mainstream_shot_table") or "")
+    blocks = _shot_blocks(table) if table.strip() else []
+    row_text = next((text for number, _s, text in blocks
+                     if number == shot_number), "")
+    if not row_text:
+        raise ValueError(
+            f"镜头表里找不到第 {shot_number} 镜——返工无从谈起，先修镜头表。")
+    request = _per_shot_request(
+        state, brief, shot_number=shot_number, row_text=row_text)
+    if feedback.strip():
+        request += f"\n\n【返工意见】{feedback.strip()}"
+    raw = run_agent(agents["per_shot_writer"], request).strip()
+    # 返工词同样走锁定注入（#408）：首写在逐镜节点产出后注入，返工是同一条
+    # 出口的第二份产出——漏注入会让「返工后锁定句消失」伪装成模型写偏了，
+    # POST 的身份破裂判定看的也必须是注入后的正文（协调会话冲突面 c）。
+    from ..film_lock import FilmLockCard, apply_film_lock
+
+    card = FilmLockCard.from_state(state)
+    prompt = apply_film_lock(
+        raw, card, route="base", segment_index=shot_number - 1)
+    return {"number": shot_number, "prompt": prompt}
 
 
 def _make_roundtable_node(rt: CompiledStateGraph, lock_field: str, topic: str,
@@ -1506,6 +1663,11 @@ def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, C
         # 工厂调用，不是一次模型调用）。
         "mainstream_shots": _make_mainstream_shots_node(agents),
         "per_shot_prompts": _make_per_shot_prompts_node(agents),
+        # QC 三门节点（#407）：只在新链链上出现（见 ``graph.pipeline._MAIN_STREAM_STAGE1_CHAIN``），
+        # 旧链不装。判据真源在 ``qc_gates``，这里只做状态适配与语义自评调用。
+        "qc_pre": _make_qc_pre_node(agents),
+        "qc_post": _make_qc_post_node(agents),
+        "qc_sequence": _make_qc_sequence_node(agents),
         "prompt_engineer": _make_prompt_engineer_node(agents),
         # qa 不在图里跑：质检精修在 pipeline.run_pipeline 的 Python 循环里用 qa agent
         "finalize": _make_finalize_node(),

@@ -24,6 +24,8 @@ import AssetImageCard from './AssetImageCard.vue'
 import DeleteSessionConfirm from './DeleteSessionConfirm.vue'
 import DeliveryTab from './DeliveryTab.vue'
 import DirectorFirstframeReviewCard from './DirectorFirstframeReviewCard.vue'
+import MainstreamPromptReviewCard from './MainstreamPromptReviewCard.vue'
+import MainstreamShotReviewCard from './MainstreamShotReviewCard.vue'
 import DirectorSegmentImageCard from './DirectorSegmentImageCard.vue'
 import DirectorStartImageCard from './DirectorStartImageCard.vue'
 import { directorFirstFramePromptName } from './artifactKinds'
@@ -373,6 +375,31 @@ const pendingDirectorSegmentImageItems = computed(
     data.value?.action_items?.filter(
       (item) => item.kind === 'director_segment_image' && item.status === 'pending',
     ) ?? [],
+)
+
+// 新主干两处检查点（#407）：镜头审卡看镜头表正文，词终审卡看逐镜词正文。
+// 两个 kind 各一张卡，都只在 pending 时出现——没有卡的 awaiting_human 在
+// 浏览器里是无入口的死端（workbench 不变量）。逐镜词按产物名升序：镜号
+// 两位，字典序即镜序。
+const pendingMainstreamShotReview = computed(
+  () =>
+    data.value?.action_items?.find(
+      (item) => item.kind === 'mainstream_shot_review' && item.status === 'pending',
+    ) ?? null,
+)
+const pendingMainstreamPromptReview = computed(
+  () =>
+    data.value?.action_items?.find(
+      (item) => item.kind === 'mainstream_prompt_review' && item.status === 'pending',
+    ) ?? null,
+)
+const mainstreamShotTableArtifact = computed(
+  () => (data.value?.artifacts ?? []).find((artifact) => artifact.name === 'shot-table.md') ?? null,
+)
+const perShotPromptArtifacts = computed(() =>
+  (data.value?.artifacts ?? [])
+    .filter((artifact) => artifact.kind === 'per_shot_prompt')
+    .sort((a, b) => a.name.localeCompare(b.name)),
 )
 
 // 审批卡要显示本段词正文。产物清单是唯一事实：没有登记就不渲染正文块，但卡仍留
@@ -738,6 +765,20 @@ async function onSessionDeleted(): Promise<void> {
           :assets="data.assets ?? []"
           @uploaded="invalidateSnapshot"
           @submitted="invalidateSnapshot"
+        />
+        <MainstreamShotReviewCard
+          v-if="pendingMainstreamShotReview"
+          :session-id="data.session_id"
+          :item="pendingMainstreamShotReview"
+          :artifact="mainstreamShotTableArtifact"
+          @resolved="invalidateSnapshot()"
+        />
+        <MainstreamPromptReviewCard
+          v-if="pendingMainstreamPromptReview"
+          :session-id="data.session_id"
+          :item="pendingMainstreamPromptReview"
+          :artifacts="perShotPromptArtifacts"
+          @resolved="invalidateSnapshot()"
         />
         <DirectorFirstframeReviewCard
           v-for="item in pendingDirectorFirstframeReviews"

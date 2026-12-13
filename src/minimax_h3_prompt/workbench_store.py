@@ -500,6 +500,18 @@ class ActionItemResolved(WorkbenchError):
     code = "action_item_resolved"
 
 
+class QCBlocked(WorkbenchError):
+    """新主干检查点上 approve 时撞上 QC 阻断项（#407）：不论分数拦截。
+
+    与 ``FrameInvalid``（422，载荷形态错）分开：这里载荷没错、是判据不放行，
+    错误文案要逐条点名哪一镜、哪一项，人才能提修改意见而不是被一句
+    「不合规」挡在门外。
+    """
+
+    status_code = 422
+    code = "qc_blocked"
+
+
 class IdempotencyConflict(WorkbenchError):
     status_code = 409
     code = "idempotency_conflict"
@@ -3681,7 +3693,7 @@ class WorkbenchSessionStore:
 
 
 __all__ = [
-    "ActionItemNotFound", "ActionItemOut", "ActionItemPending", "ActionItemResolved",
+    "ActionItemNotFound", "ActionItemOut", "ActionItemPending", "ActionItemResolved", "QCBlocked",
     "ARTIFACT_FINAL_FILM", "ARTIFACT_FIRST_FRAME_PROMPT", "ARTIFACT_LAST_FRAME_PROMPT",
     "ARTIFACT_MAX_BYTES", "ARTIFACT_SCRIPT", "ARTIFACT_SHOT_TABLE",
     "ARTIFACT_SUMMARY_JSON", "ARTIFACT_SUMMARY_MARKDOWN",

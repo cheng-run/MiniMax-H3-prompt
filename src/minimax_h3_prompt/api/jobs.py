@@ -86,6 +86,7 @@ from ..workbench_store import (
     JobNotFound,
     JobNotRunning,
     JobSummary,
+    QCBlocked,
     ProofreadConclusionOut,
     RevisionOut,
     RouteMismatch,
@@ -311,6 +312,14 @@ _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW = (
 # 第七个去向（D8 §12 / #266）：交付归档。它有自己的同步校验（包段数/成片宽高），
 # 过了才起 job；与其他交图分支不同，这一支的 job kind 是 ``delivery``。
 _BRANCH_DIRECTOR_DELIVERY = step_machine.ACTION_DIRECTOR_DELIVERY
+# 新主干两处检查点（#407）：镜头表审与逐镜词终审。approve 都要起专用续段 job
+# （写词续段 / 终审收尾不需要模型时不起？——见 ``_run_mainstream_continue``）；
+# revise 只重写被点名镜，同样走专用 job kind，不挤进通用 ``_run`` 的步进判据，
+# 理由与改词作业同源（#288）：「返工哪一镜」是裁定的事实，不是盘上步进能
+# 反推的——塞进 ``_resume_step`` 会让跨镜返工算错落点。
+_BRANCH_MAINSTREAM_SHOT_REVIEW = step_machine.ACTION_MAINSTREAM_SHOT_REVIEW
+_BRANCH_MAINSTREAM_PROMPT_REVIEW = step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW
+_JOB_KIND_MAINSTREAM = "mainstream_continue"
 
 
 def _asset_step_of(
@@ -1464,6 +1473,11 @@ class JobRunner:
             elif firstframe_redo:
                 # #386：按段落意见重出段首帧词——一次模型调用，必须在后台跑。
                 kind = JOB_KIND_DIRECTOR_FIRSTFRAME
+            elif branch in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
+                            _BRANCH_MAINSTREAM_PROMPT_REVIEW):
+                # 新主干续段（#407）：批准后续写词／返工定向重写，都是「局部」作业，
+                # 单独一个 kind 才回答得了任务列表里那条是什么（不是整片 advance）。
+                kind = _JOB_KIND_MAINSTREAM
             else:
                 kind = "advance"
             # 闸门分支通过审查不产生任务；其余去向照旧。``job`` 为 None 时下面所有
@@ -2001,6 +2015,79 @@ class JobRunner:
                     else:
                         raise FrameInvalid(
                             "director_firstframe_review 待办需要 decision=approve 或 revise。")
+                elif target.kind in (
+                        step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
+                        step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):
+                    # 新主干检查点裁定（#407）。approve 时先复核已落盘的 QC 报告：
+                    # 有阻断项即 422 QCBlocked——阻断项不论分数拦截（ADR 0045 决定
+                    # 6），分数再高也过不了这一关。复核结果不写回报告（报告是事实，
+                    # 裁定是事实的门卫，两件事一个字节都不共用）。
+                    # revise 只重写被点名的镜：意见文本里点名镜号（第N镜），写入
+                    # holder 交续段 job 按镜重写；没有点名则整表重写时须逐镜点名
+                    # （空意见不许静默变成「全改」，那等于没返工）。
+                    kind_name = target.kind
+                    if decision not in (step_machine.DECISION_APPROVE,
+                                        step_machine.DECISION_REVISE):
+                        raise FrameInvalid(
+                            f"{kind_name} 待办需要 decision=approve 或 revise。")
+                    if frames is not None or video_asset_id is not None:
+                        raise FrameInvalid(
+                            f"{kind_name} 待办不接受 frames/video_asset_id。")
+                    if (asset_id is not None or start_asset_id is not None
+                            or end_asset_id is not None):
+                        raise FrameInvalid(
+                            f"{kind_name} 待办不交图：这里只裁定文本。")
+                    # 详情快照不带 stage_state（INV-1）：QC 报告只活在会话文件里，
+                    # 锁内从会话状态读（与定稿出路读 settled_session 同一条路）。
+                    _qc_session = load_session(
+                        self.store.session_directory(session_id))
+                    _qc_state = (
+                        dict(_qc_session.stage_state) if _qc_session else {})
+                    reports = dict(_qc_state.get("qc_reports") or {})
+                    gate = ("pre" if target.kind
+                            == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW
+                            else "post")
+                    report = reports.get(gate) or {}
+                    if decision == step_machine.DECISION_APPROVE:
+                        if revisions:
+                            raise FrameInvalid(
+                                "检查点通过不接受 revisions：要改请选 revise。")
+                        blocking = [
+                            i for i in (report.get("issues") or [])
+                            if i.get("blocking")]
+                        # 镜头审看 PRE 门，词终审必须 POST 与 SEQUENCE 两门都净：
+                        # SEQUENCE 不净时拼装必然拼错，与阻断项同级拦截。
+                        if target.kind == step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW:
+                            seq = reports.get("sequence") or {}
+                            blocking += [
+                                i for i in (seq.get("issues") or [])
+                                if i.get("code") == "sequence_drift"]
+                        if blocking:
+                            detail = "；".join(
+                                f"第 {i.get('shot')} 镜（{i.get('code')}）："
+                                f"{i.get('message')}" for i in blocking)
+                            raise QCBlocked(
+                                f"QC 阻断项未清，不能通过：{detail}"
+                                "——先提修改意见返工被点名镜，阻断项不论分数。")
+                        recorded_decision = step_machine.DECISION_APPROVE
+                        holder["mainstream_gate"] = gate
+                    else:
+                        if not revisions:
+                            raise FrameInvalid(
+                                "检查点修订至少要给一条意见，点名要改的镜"
+                                "（如「第 2 镜：…」），系统只重写被点名的镜。")
+                        import re as _re_mainstream
+
+                        named: list[int] = []
+                        for revision in revisions:
+                            text = str(revision.get("text") or "")
+                            for hit in _re_mainstream.finditer(
+                                    r"第\s*(\d+)\s*镜", text):
+                                named.append(int(hit.group(1)))
+                        holder["mainstream_shots"] = sorted(set(named))
+                        holder["mainstream_gate"] = gate
+                        holder["mainstream_revisions"] = list(revisions or [])
+                        recorded_decision = step_machine.DECISION_REVISE
                 elif target.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
                     # 交付归档（D8 §12 / #266）：成片 mp4 + 最终包 zip，两个都必填。
                     # 两条校验在**这里**同步跑（AC 要 422，不能等异步 job）：包段数
@@ -2085,11 +2172,15 @@ class JobRunner:
                     # 素材图回交：台账条目记下「刚交的那张待校对图」，与决议同一笔落盘。
                     changes["asset_ledger"] = holder["asset_ledger"]
                 if (decision == step_machine.DECISION_REVISE
-                        and not firstframe_review):
+                        and not firstframe_review
+                        and branch not in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
+                                           _BRANCH_MAINSTREAM_PROMPT_REVIEW)):
                     # 累积语义只住 user_revisions.py（begin_round + record_user_revision）；
                     # 这里不另造轮次号，也不改清单形状。段首帧词是**按段**台账（#381），
                     # 已经在上面的分支里写进 firstframe-revisions.json，不能再往阶段 1
-                    # 的整片修订清单里塞一份（键不同、生命周期也不同）。
+                    # 的整片修订清单里塞一份（键不同、生命周期也不同）。新主干返工
+                    # （#407）同样排除：意见是「改第 N 镜」的定向台账，不是整片修订
+                    # 清单——塞进整片清单会让下一次无关唤醒把旧意见当新意见再改一轮。
                     from ..user_revisions import record_user_revision
 
                     if stage_state is None:
@@ -2214,6 +2305,17 @@ class JobRunner:
                 # ``_decide`` 写进 holder；不挤进 ``_resume_step`` 的按盘判据。
                 coroutine = self._run_director_firstframe_redo(
                     session_id, job.job_id, event, int(holder["number"]))
+            elif branch in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
+                            _BRANCH_MAINSTREAM_PROMPT_REVIEW):
+                # 新主干续段（#407）：与改词同形——门名与被点名镜号由锁内
+                # ``_decide`` 写进 holder，续段 job 按它执行（写词续段 / 定向返工 /
+                # 终审收尾），不挤进 ``_run`` 的步进判据。
+                coroutine = self._run_mainstream_continue(
+                    session_id, job.job_id, event,
+                    str(holder.get("mainstream_gate") or ""),
+                    str(holder.get("decision") or decision or ""),
+                    list(holder.get("mainstream_shots") or []),
+                    list(holder.get("mainstream_revisions") or []))
             elif branch in (_BRANCH_SEGMENT_VIDEO, _BRANCH_ASSET_LOOP,
                           _BRANCH_ASSET_EXTRA,
                           _BRANCH_DIRECTOR_START_IMAGE,
@@ -2267,6 +2369,10 @@ class JobRunner:
             return _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW
         if kind == step_machine.ACTION_DIRECTOR_DELIVERY:
             return _BRANCH_DIRECTOR_DELIVERY
+        if kind == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW:
+            return _BRANCH_MAINSTREAM_SHOT_REVIEW
+        if kind == step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW:
+            return _BRANCH_MAINSTREAM_PROMPT_REVIEW
         if (kind == step_machine.ACTION_STAGE1_REVIEW
                 and decision == step_machine.DECISION_APPROVE):
             # 走素材台账的路线通过审查先走素材循环（D7 §5.3 / #268）：ref 与导演台
@@ -3060,6 +3166,25 @@ class JobRunner:
         chain = list(full_chain)
         if resume_from is not None:
             chain = chain[chain.index(resume_from):]
+        # 检查点停顿（#407）：新链首次跑到镜头表审时在 qc_pre 后截断——后续
+        # 节点（逐镜写词）绝不能先发生。镜头审已决议（approve 或 revise 走完）
+        # 则不截断。待办状态是唯一事实：崩在截断点后账已落盘，重启重跑仍停
+        # 在同一处，不靠 job 历史。
+        stop_after: str | None = None
+        from ..brief_parser import is_mainstream_brief
+
+        if is_mainstream_brief(session.brief):
+            shot_review = [
+                i for i in session.action_items
+                if str(i.get("kind")) == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW]
+            decided_shot = any(
+                str(i.get("status")) != "pending" for i in shot_review)
+            # 逐镜词已写出＝停顿已过（批准后的续段已跑完），不再截断。已经决议过
+            # 一次（approve 的续段崩过、或 revise 后二次停顿又崩过）时，重启续跑
+            # 要能从盘上事实继续走完——用「有已决议待办」这条事实判，不靠 job 历史。
+            if not (state.get("per_shot_prompts") or []
+                    ) and "qc_pre" in chain and not decided_shot:
+                stop_after = "qc_pre"
         # 进度事件的节拍器：节点开始时发 started、完成时发 done。起点取自链而不是
         # 「上一个回调的节点名」：基础路线的 ``parallel_image_prompts`` 不产出资产图
         # 提示词，``graph.stream`` 里那一格是空的、回调根本不会来——只看回调会让
@@ -3111,7 +3236,8 @@ class JobRunner:
             _emit_node_started(0)
             final_state = dict(run_stage1(
                 self._stage1_brief(session), self.config, initial_state=state,
-                resume_from_node=resume_from, on_step_done=on_step_done)[0])
+                resume_from_node=resume_from, stop_after_node=stop_after,
+                on_step_done=on_step_done)[0])
             _close_open_node()
 
         # 最后一个节点跑完到收尾之间到达的取消请求也在这里生效。
@@ -3128,6 +3254,7 @@ class JobRunner:
         进度事件照真实路径成对发（started/done）——浏览器 E2E 要验证「当前节点」
         真的在动；节点名取自所选链（#406 新链会话报新链名），不另写一份名字清单。
         """
+        from ..brief_parser import is_mainstream_brief
         from ..graph.pipeline import _stage1_chain_for
         from .fake_pipeline import stage1_state
 
@@ -3135,7 +3262,21 @@ class JobRunner:
         session = load_session(directory)
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
-        for name in _stage1_chain_for(session.brief):
+        # 检查点停顿与真实路径同形（#407）：首次跑到 qc_pre 即停（进度发到该节点
+        # 为止），逐镜词与 POST/SEQUENCE 报告等镜头审通过后的续段再产。
+        shot_review = [
+            i for i in session.action_items
+            if str(i.get("kind")) == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW]
+        decided_shot = any(
+            str(i.get("status")) != "pending" for i in shot_review)
+        stop_at_pre = (
+            is_mainstream_brief(session.brief)
+            and not decided_shot
+            and not (session.stage_state.get("per_shot_prompts") or []))
+        chain_names = _stage1_chain_for(session.brief)
+        if stop_at_pre and "qc_pre" in chain_names:
+            chain_names = chain_names[:chain_names.index("qc_pre") + 1]
+        for name in chain_names:
             self._emit_progress(session_id, job_id, name, "started")
             if cancel_event.is_set():
                 raise JobCancelled(name)
@@ -3144,6 +3285,13 @@ class JobRunner:
             # 桩与真实两路只在「怎么跑」上不同，「交给管线的 brief 从哪来」必须同源；
             # 阶段 1 的路线分叉（ref 不注入 refs）也走同一个入口，否则桩上永远测不到它。
             self._stage1_brief(session), dict(session.stage_state))
+        if stop_at_pre:
+            # 停顿时不落逐镜词（真实节点还没跑到），QC 报告只留 PRE 一门。
+            final_state.pop("per_shot_prompts", None)
+            reports = final_state.get("qc_reports") or {}
+            if isinstance(reports, dict):
+                final_state["qc_reports"] = {
+                    k: v for k, v in reports.items() if k == "pre"}
         self._write_stage1_artifacts(session_id, job_id, final_state)
         return final_state
 
@@ -5997,11 +6145,87 @@ class JobRunner:
                        {"stage": stage, "node": node, "status": status},
                        job_id=job_id)])
 
+    def _mainstream_checkpoint_kind(self, session: Any,
+                                    stage_state: dict[str, Any]) -> str | None:
+        """新主干检查点该挂哪一处（#407）：只看已落盘的事实，不看 job。
+
+        两处停顿的先后由产物决定——镜头表定版后先审规划（``per_shot_prompts``
+        还空），逐镜词齐且 POST 报告在后才终审语义项。旧链会话两个键都不在，
+        返回 ``None``，收尾一字不变（expand 不断链）。
+        """
+        from ..brief_parser import is_mainstream_brief
+
+        if not is_mainstream_brief(session.brief):
+            return None
+        if not str(stage_state.get("mainstream_shot_table") or "").strip():
+            return None
+        if not (stage_state.get("per_shot_prompts") or []):
+            return step_machine.ACTION_MAINSTREAM_SHOT_REVIEW
+        reports = stage_state.get("qc_reports") or {}
+        if isinstance(reports, dict) and "post" in reports:
+            return step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW
+        return None
+
+    @staticmethod
+    def _qc_report_reason(stage_state: dict[str, Any], gate: str) -> str:
+        """检查点待办的 ``reason`` 文案（#407）：PRE/POST 报告的人读渲染。
+
+        呈现走待办 ``reason`` 而不新设产物文件——报告是检查点的判据材料、
+        不是交付物（AC2 的风险列要「在检查点呈现」）；新开一个 artifact kind
+        会改契约、改前端分组，是把「看一眼的结论」升格成「可交付的件」。
+        从已落盘的字典重建 ``QCReport`` 渲染，与判定层同一个出口
+        ``render_report``，语义分从字典带回（终审要看见分数才知道哪一镜弱）。
+        """
+        from ..qc_gates import (
+            QCIssue,
+            QCReport,
+            QCShotRow,
+            QCGateThresholds,
+            render_report,
+        )
+
+        reports = stage_state.get("qc_reports") or {}
+        raw = reports.get(gate) if isinstance(reports, dict) else None
+        if not isinstance(raw, dict):
+            return ""
+        thr_raw = raw.get("thresholds") or {}
+        thresholds = QCGateThresholds(
+            min_semantic_score=float(thr_raw.get("min_semantic_score", 0.0) or 0.0),
+            min_prompt_chars=int(thr_raw.get("min_prompt_chars", 20) or 20),
+            min_shots=int(thr_raw.get("min_shots", 1) or 1))
+        issues = tuple(
+            QCIssue(code=str(i.get("code") or ""), shot=int(i.get("shot") or 0),
+                    message=str(i.get("message") or ""))
+            for i in (raw.get("issues") or []) if isinstance(i, dict))
+        rows = tuple(
+            QCShotRow(number=int(r.get("number") or 0),
+                      face_risk=bool(r.get("face_risk")),
+                      verdict=str(r.get("verdict") or "pass"))
+            for r in (raw.get("rows") or []) if isinstance(r, dict))
+        scores_raw = raw.get("semantic_scores") or {}
+        scores = tuple(sorted(
+            (int(k), float(v)) for k, v in scores_raw.items()
+            if str(k).strip().lstrip("-").isdigit()))
+        return render_report(QCReport(
+            gate=gate, issues=issues, rows=rows,
+            thresholds=thresholds, semantic_scores=scores))
+
     def _finish_succeeded(self, session_id: str, job_id: str,
                           stage_state: dict[str, Any]) -> None:
+        session = load_session(self.store.session_directory(session_id))
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        checkpoint_kind = self._mainstream_checkpoint_kind(session, stage_state)
+        # 新主干检查点的 reason 呈现当门报告（#407）：风险列与阻断项必须在卡上看得见，
+        # 不是只活在 state 里（前端按工单不变量不读 stage_state）。
+        qc_reason = self._qc_report_reason(
+            stage_state, "pre" if checkpoint_kind
+            == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW else "post") \
+            if checkpoint_kind else ""
         item = ActionItemOut(
-            item_id=uuid.uuid4().hex, kind=step_machine.ACTION_STAGE1_REVIEW,
-            status="pending", created_at=_now())
+            item_id=uuid.uuid4().hex,
+            kind=checkpoint_kind or step_machine.ACTION_STAGE1_REVIEW,
+            status="pending", created_at=_now(), reason=qc_reason or "")
         # 资产清单的派生与「落齐 N 行」跟 stage1_review 待办**同一次 mutate**（#279
         # 「资产清单的派生与落盘」）：分两次写就会出现「阶段 1 已收尾、台账还空着」的
         # 中间态，而那个中间态与「本片确实没有素材」长得一模一样。
@@ -6010,9 +6234,6 @@ class JobRunner:
         # 改创意后，阶段 1 会再跑一遍，清单可能改名/增减；跳过派生会让台账停在旧集合上，
         # 对账硬失败失效，错误退化成后面出词时「阶段 1 没有为「旧名」写提示词」。此刻
         # 审查待办还没批准、素材循环尚未开始，整段替换 Picture 行是安全的。
-        session = load_session(self.store.session_directory(session_id))
-        if session is None:
-            raise RuntimeError(f"会话文件读不到：{session_id}")
         derive = session.brief.is_ref
         derived_rows: list[dict[str, Any]] | None = None
         if derive:
@@ -6029,9 +6250,11 @@ class JobRunner:
         def _apply(detail: Any) -> dict[str, Any]:
             jobs = self._succeed_job(detail, job_id)
             # 「恰好一条」是 AC5 的原话：同一种待办若有未决的旧项，先收掉再挂新的。
+            # 同 kind 才收（#407）：新链两处停顿是两个 kind，收尾挂词终审时不许把
+            # 还没审的镜头表待办顺手收掉——那会让一处停顿静默消失。
             items = [
                 existing.model_dump(mode="json") for existing in detail.action_items
-                if not (existing.kind == step_machine.ACTION_STAGE1_REVIEW
+                if not (existing.kind == item.kind
                         and existing.status == "pending")
             ]
             items.append(item.model_dump(mode="json"))
@@ -6215,6 +6438,268 @@ class JobRunner:
             session_id, job_id, node, "done",
             stage=step_machine.STEP_STAGE2)
         return {"number": number}
+
+    async def _run_mainstream_continue(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, gate: str, decision: str,
+        shots: list[int], revisions: list[dict[str, Any]],
+    ) -> None:
+        """新主干检查点续段的后台执行（#407）：自己的入口，不走 ``_resume_step``。
+
+        门名与被点名镜号由锁内 ``_decide`` 给出（续段要做的事是裁定的事实，
+        不是盘上步进能反推的）。失败照常落 ``job.failed``——续段不半落盘：
+        写词在线程里整批算完才由收尾一次落盘，失败时原词与原报告都在。
+        """
+        try:
+            result = await asyncio.to_thread(
+                self._execute_mainstream_continue,
+                session_id, job_id, cancel_event, gate, decision, shots,
+                revisions)
+        except JobCancelled as exc:
+            await asyncio.to_thread(
+                self._finish_cancelled, session_id, job_id, exc.node)
+        except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
+            logger.exception("新主干续段失败：%s / %s", session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id, error_code(exc), str(exc))
+        else:
+            await asyncio.to_thread(
+                self._finish_mainstream_continue, session_id, job_id, result)
+        finally:
+            await asyncio.to_thread(self._cleanup, session_id, job_id)
+
+    def _execute_mainstream_continue(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, gate: str, decision: str,
+        shots: list[int], revisions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """续段线程体（#407）：四种去向只有两类动作——写镜、收尾。
+
+        - 镜头审 approve：从 逐镜词条目表 为空的断点续跑写词段
+          （``resume_from_node=per_shot_prompts``），跑完 POST/SEQUENCE；
+        - 词终审 revise（或镜头审 revise 点了名）：只重写被点名镜（意见文本
+          互指），其余镜原样不动，再重跑 POST/SEQUENCE；
+        - 镜头审 revise 未点名任何镜：整表逐镜重写（等价于续段重跑写词节点）。
+        - 词终审 approve：无模型调用，直接收尾 ``completed``。
+        """
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        brief = self._stage1_brief(session)
+        state = dict(session.stage_state)
+        node = "mainstream_continue"
+        self._emit_progress(session_id, job_id, node, "started",
+                            stage=step_machine.STEP_STAGE1)
+        self._write_active_job(session_id, job_id, node)
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+
+        if gate == "post" and decision == step_machine.DECISION_APPROVE:
+            # 终审通过且无阻断（``_decide`` 已复核）：不调模型，收尾落 completed。
+            self._emit_progress(session_id, job_id, node, "done",
+                                stage=step_machine.STEP_STAGE1)
+            return {"state": state, "complete": True}
+
+        feedback_by_shot: dict[int, str] = {}
+        for revision in revisions or []:
+            text = str(revision.get("text") or "")
+            import re as _re_ms
+
+            for hit in _re_ms.finditer(r"第\s*(\d+)\s*镜", text):
+                feedback_by_shot.setdefault(int(hit.group(1)), text)
+
+        if self.fake_pipeline:
+            from .fake_pipeline import mainstream_rewrite_shots
+
+            if gate == "pre" and decision == step_machine.DECISION_APPROVE:
+                state = self._execute_stage1_fake_continue(session, shots)
+            else:
+                targets = shots or sorted({
+                    int(r["number"]) for r in (state.get("per_shot_prompts") or [])
+                    if isinstance(r, dict)})
+                state["per_shot_prompts"] = mainstream_rewrite_shots(
+                    state.get("per_shot_prompts") or [], targets,
+                    feedback_by_shot)
+                from ..film_lock import FilmLockCard
+                from ..qc_gates import evaluate_post, evaluate_sequence
+
+                card = FilmLockCard.from_state(state)
+                reports = dict(state.get("qc_reports") or {})
+                table_text = str(state.get("mainstream_shot_table") or "")
+                prompts = list(state.get("per_shot_prompts") or [])
+                reports["post"] = evaluate_post(
+                    table_text, prompts,
+                    lock_clauses=tuple(card.appearance)).to_dict()
+                reports["sequence"] = evaluate_sequence(
+                    table_text, prompts).to_dict()
+                state["qc_reports"] = reports
+            self._write_stage1_artifacts(session_id, job_id, state)
+            self._emit_progress(session_id, job_id, node, "done",
+                                stage=step_machine.STEP_STAGE1)
+            return {"state": state, "complete": False}
+
+        from ..graph.nodes import rewrite_one_shot_prompt
+        from ..model_factory import build_chat_model
+
+        # 真实路径：装配与 ``run_stage1`` 同源（同一份 agent 表），只多一件事——
+        # 按裁定只调被点名镜的那一次请求。
+        from ..agents import build_role_agents
+        from ..graph.pipeline import _stage1_chain_for
+
+        model = build_chat_model()
+        agents = build_role_agents(
+            model, brief.refs, brief.mode, brief.duration, brief.variant)
+        from ..film_lock import FilmLockCard
+        from ..qc_gates import evaluate_post, evaluate_sequence
+
+        # 图节点要 TypedDict 形态（state["brief"] 直读）：这一份快照只是喂节点
+        # 函数的入参、从不写盘，cast 成本地签名要的形态即可（返回的 state
+        # 更新仍按 dict 收集，见本函数尾）。
+        from typing import cast as _cast
+
+        from ..graph.state import PipelineState as _PipelineState
+
+        graph_state = _cast(_PipelineState, dict(state))
+        graph_state["brief"] = brief
+        chain = _stage1_chain_for(brief)
+        if gate == "pre" and decision == step_machine.DECISION_APPROVE:
+            # 镜头审通过：从写词节点续跑到链尾（POST/SEQUENCE 在图上）。
+            from ..graph.pipeline import build_pipeline_graph
+
+            start = chain.index("per_shot_prompts")
+            graph, _agents = build_pipeline_graph(
+                model, brief, self.config, stage=1,
+                chain=chain[start:])
+            for chunk in graph.stream(graph_state, stream_mode="updates"):
+                for node_name, update in chunk.items():
+                    if update:
+                        graph_state.update(update)
+                        if cancel_event.is_set():
+                            raise JobCancelled(node_name)
+                    if node_name == "qc_sequence":
+                        break
+            state = dict(graph_state)
+        else:
+            # 定向返工：只重写被点名镜（或未点名时整表），其余条目原样保留。
+            existing = {
+                int(r["number"]): dict(r)
+                for r in (state.get("per_shot_prompts") or [])
+                if isinstance(r, dict) and r.get("number")}
+            from ..segment_prompts import _shot_blocks as _ms_blocks
+
+            targets = shots or sorted(existing) or [
+                n for n, _s, _t in _ms_blocks(
+                    str(state.get("mainstream_shot_table") or ""))]
+            for number in targets:
+                if cancel_event.is_set():
+                    raise JobCancelled(node)
+                rewritten = rewrite_one_shot_prompt(
+                    agents, graph_state, brief, shot_number=int(number),
+                    feedback=feedback_by_shot.get(int(number), ""))
+                if rewritten.get("prompt"):
+                    existing[int(number)] = rewritten
+            state["per_shot_prompts"] = [
+                existing[n] for n in sorted(existing)]
+            card = FilmLockCard.from_state(state)
+            reports = dict(state.get("qc_reports") or {})
+            table_text = str(state.get("mainstream_shot_table") or "")
+            # 语义项同一口径（#407）：返工后照样走一次 qa 自评给人终审看分数，
+            # 与图内 qc_post 节点的入参同一条路（图节点侧 ``_qc_semantic_scores``）。
+            from ..graph.nodes import _qc_semantic_scores
+
+            sem_scores, sem_blocking = _qc_semantic_scores(agents, graph_state)
+            reports["post"] = evaluate_post(
+                table_text, list(state["per_shot_prompts"]),
+                lock_clauses=tuple(card.appearance),
+                semantic_scores=sem_scores,
+                semantic_blocking=sem_blocking).to_dict()
+            reports["sequence"] = evaluate_sequence(
+                table_text, list(state["per_shot_prompts"])).to_dict()
+            state["qc_reports"] = reports
+        # 续段意见只是本轮入参：不进持久化白名单，收尾前摘掉（与设定级修订同纪律）。
+        state.pop("_progress", None)
+        self._write_stage1_artifacts(session_id, job_id, state)
+        self._emit_progress(session_id, job_id, node, "done",
+                            stage=step_machine.STEP_STAGE1)
+        return {"state": state, "complete": False}
+
+    def _execute_stage1_fake_continue(
+        self, session: Any, shots: list[int],
+    ) -> dict[str, Any]:
+        """桩续段（#407）：镜头审通过后续写词——与 ``_execute_stage1_fake`` 同形，
+        只从写词节点往后发进度并由 ``stage1_state`` 产出（此时已过停点，不截断）。
+        """
+        from .fake_pipeline import stage1_state
+
+        state = stage1_state(self._stage1_brief(session),
+                             dict(session.stage_state))
+        return state
+
+    def _finish_mainstream_continue(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> None:
+        """续段收尾（#407）：终审通过落 ``completed``；其余重挂对应检查点待办。
+
+        与 ``_finish_succeeded`` 同形（恰好一条、与 stage_state 同一次 mutate）：
+        续段失败不改任何状态（原词与原报告都在快照里），用户在原卡上再提意见。
+        """
+        state = dict(result.get("state") or {})
+        complete = bool(result.get("complete"))
+        session = load_session(self.store.session_directory(session_id))
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        if complete:
+            def _apply_complete(detail: Any) -> dict[str, Any]:
+                return {
+                    "status": step_machine.STATUS_COMPLETED,
+                    "stage_state": state,
+                    "jobs": self._succeed_job(detail, job_id),
+                }
+
+            self.store.mutate(session_id, _apply_complete, events=[
+                EventDraft("job.succeeded",
+                           {"next": step_machine.STATUS_COMPLETED},
+                           job_id=job_id)])
+            return
+        checkpoint = self._mainstream_checkpoint_kind(session, state)
+        if checkpoint is None:
+            # 续段跑完却没有检查点事实（报告缺失）：按原判据失败收尾，而不是
+            # 静默挂一条不存在的卡——那会让会话停在无人能点的死端。
+            self._finish_failed(
+                session_id, job_id, "mainstream_checkpoint_missing",
+                "续段完成但找不到应挂的检查点（镜头表或词缺失）："
+                "请推进一次续跑补齐，再进入检查点。")
+            return
+        item = ActionItemOut(
+            item_id=uuid.uuid4().hex, kind=checkpoint,
+            status="pending", created_at=_now(),
+            reason=self._qc_report_reason(
+                state, "pre" if checkpoint
+                == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW else "post"))
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            items = [
+                existing.model_dump(mode="json") for existing in detail.action_items
+                if not (existing.kind == checkpoint
+                        and existing.status == "pending")
+            ]
+            items.append(item.model_dump(mode="json"))
+            return {
+                "status": step_machine.STATUS_AWAITING_HUMAN,
+                "stage_state": state,
+                "jobs": self._succeed_job(detail, job_id),
+                "action_items": items,
+            }
+
+        self.store.mutate(session_id, _apply, events=[
+            EventDraft("job.succeeded",
+                       {"next": step_machine.STATUS_AWAITING_HUMAN},
+                       job_id=job_id),
+            EventDraft("action_item.created",
+                       {"item_id": item.item_id, "kind": item.kind},
+                       job_id=job_id),
+        ])
 
     async def _run_director_rewrite(
         self, session_id: str, job_id: str,

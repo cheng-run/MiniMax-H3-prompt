@@ -768,6 +768,11 @@ describe('pendingAction', () => {
     expect(pendingAction(actions('director_delivery'), [])?.text).toBe('交付成片与最终包')
     // 补交口（#284）：循环走完之后的阻塞决定点，不能退化成通用文案。
     expect(pendingAction(actions('asset_extra'), [])?.text).toBe('确认要不要补交素材视频/音频')
+    // 新主干两处停顿（#407）：文案要点名是哪一处停顿，不许退化成「审查阶段 1 结果」。
+    expect(pendingAction(actions('mainstream_shot_review'), [])?.text).toBe(
+      '审查镜头表（逐镜写词前）',
+    )
+    expect(pendingAction(actions('mainstream_prompt_review'), [])?.text).toBe('终审逐镜词')
   })
 
   it('段号 / 件号进说明；素材语义名从 refs 台账取', () => {
@@ -808,6 +813,8 @@ describe('pendingAction', () => {
       'director_start_image',
       'director_firstframe_review',
       'director_segment_image',
+      'mainstream_shot_review',
+      'mainstream_prompt_review',
     ]) {
       expect(pendingAction(actions(kind), [])?.target).toBe('review')
     }

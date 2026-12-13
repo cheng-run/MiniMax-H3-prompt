@@ -139,6 +139,10 @@ _STATE_KEYS = (
     # 节点退回「空表」硬失败（报错点离丢键处隔了一整轮续跑）。独立键名的理由见
     # ``graph.state.PipelineState`` 的声明处。
     "mainstream_shot_table", "per_shot_prompts",
+    # QC 三门报告（#407）：三门节点写 ``qc_reports``，检查点裁定入口读它判阻断。
+    # 不在白名单 → 中断续跑后报告静默消失，检查点没有报告可依、按「没查过」放行
+    # （与 ``per_shot_prompts`` 同一事故形态，键的声明在 ``graph.state``）。
+    "qc_reports",
     "user_revisions", "frame_round", "asset_proofreads", "asset_loop",
     "resume_answers", "asset_proofread_progress",
     # 尺寸差一档的确认记录（#176）：向导侧键、不进图。键名住在

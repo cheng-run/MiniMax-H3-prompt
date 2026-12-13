@@ -3793,6 +3793,23 @@ MUTATIONS: tuple[Mutation, ...] = (
         "新主干分叉失效＝整片组装出口被重新调用（盘面多出整片词）——"
         "「整片组装停用」这条守卫必须咬住（#408）",
     ),
+    # --- #407 QC 三门检查点：阻断拦截守卫 ---
+    Mutation(
+        "qc_blocking_gate_bypassed",
+        # 检查点 approve 的阻断复核被绕开：有阻断项也能点通过——
+        # 「阻断项不论分数拦截」当场红（approve 应为 422 qc_blocked，变异后得 202）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                        if blocking:\n"
+        "                            detail = \"；\".join(\n"
+        "                                f\"第 {i.get('shot')} 镜（{i.get('code')}）：\"\n"
+        "                                f\"{i.get('message')}\" for i in blocking)\n",
+        "                        if False:  # 变异：阻断复核旁路（#407）\n"
+        "                            pass\n",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_shot_review_approve_with_pre_blocking_is_rejected",),
+        "阻断复核旁路＝有阻断项仍能通过检查点——"
+        "「阻断项不论分数拦截」这条守卫必须咬住（#407）",
+    ),
 )
 
 
