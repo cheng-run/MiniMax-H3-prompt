@@ -8,6 +8,7 @@
 
 1. 「角色提示词不得与官方规范相反」（issue #8）；
 2. 「官方原文只准有一处可写来源，角色 .md 只留指针、原文由加载处注入」（issue #35）——
+   #410 整片出口删后，这条钉的是 ``per_shot_writer`` 一份（原文块唯一注入面）。
    第 2 条原先靠人工抄写维持，而抄写会漂移：本文件因此**同时**钉住「原文到得了模型眼前」
    （查加载口返回值）与「.md 里没有第二份手抄」（查文件本身）。
 """
@@ -25,29 +26,37 @@ from minimax_h3_prompt.tools.h3_validator import ALIGN_TEMPLATES, EDGE_STABILITY
 PROMPTS_DIR = Path(__file__).parents[1] / "src" / "minimax_h3_prompt" / "prompts"
 
 
-def test_prompt_engineer_requires_edge_stability_sentence():
-    """整片提示词工程师必须要求块尾 edge-stability 句，且不得再禁它。"""
-    prompt = load_role_prompt("prompt_engineer")
+def test_per_shot_writer_requires_edge_stability_sentence():
+    """逐镜写词工程师必须要求块尾 edge-stability 句，且不得再禁它。
+
+    原钉 ``prompt_engineer``（整片组装出口，#410 已删、提示词文件同删）——
+    官方原文的注入面随 #406/#413 收口到 ``per_shot_writer``（唯一
+    ``OFFICIAL_VERBATIM_ROLES``），钉它的理由不变：这份 .md 一旦转头禁了
+    官方明令的原句，产出跟着错还不报红（issue #8 教训原文）。
+    """
+    prompt = load_role_prompt("per_shot_writer")
 
     assert EDGE_STABILITY_SENTENCE in prompt, \
-        "prompt_engineer.md 未要求 edge-stability 原句（每个镜头块都要以此收尾）"
+        "per_shot_writer.md 未要求 edge-stability 原句（每个镜头块都要以此收尾）"
     # 这份 .md 不该再用「防波纹咒语」框架提它——那正是 2026-09-22 误判的原话，
     # 留着它会把这个要求重新读成自创结构
     assert "防波纹" not in prompt, \
-        "prompt_engineer.md 仍以「防波纹咒语」框架描述官方要求（那不是自创结构）"
+        "per_shot_writer.md 仍以「防波纹咒语」框架描述官方要求（那不是自创结构）"
 
 
-def test_prompt_engineer_carries_every_official_verbatim_line():
+def test_per_shot_writer_carries_every_official_verbatim_line():
     """逐字符原文必须**到达**加载口返回值：三行对齐指令 + edge-stability 原句，逐字符在场。
 
     缝在加载口：`load_role_prompt` 的返回值就是进 system prompt 的那份文本（#30 Testing
     Decisions 缝 1）。四条都要：少一条就有一种变体的首行、或每个镜头块的收尾句没依据。
+    角色名单随 #410 删除翻转：整片出口下线后 ``per_shot_writer`` 是唯一
+    拿到原文块的角色（``OFFICIAL_VERBATIM_ROLES``，#406）。
     """
-    prompt = load_role_prompt("prompt_engineer")
+    prompt = load_role_prompt("per_shot_writer")
 
     for variant, line in ALIGN_TEMPLATES.items():
-        assert line in prompt, f"prompt_engineer 拿不到 {variant} 首行对齐指令原文"
-    assert EDGE_STABILITY_SENTENCE in prompt, "prompt_engineer 拿不到 edge-stability 原句"
+        assert line in prompt, f"per_shot_writer 拿不到 {variant} 首行对齐指令原文"
+    assert EDGE_STABILITY_SENTENCE in prompt, "per_shot_writer 拿不到 edge-stability 原句"
 
 
 def test_official_verbatim_block_stays_off_other_roles():

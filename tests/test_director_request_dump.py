@@ -69,8 +69,8 @@ def _write_session(root: Path, mode: str = "fl2v") -> Path:
         "brief": {"mode": "director", "director_mode": mode, "duration": 4.5},
         "stage_state": {
             "shot_table": SHOT_TABLE,
-            # 两个上下文块的来源值：画面决策块由后两键渲染，修订块没有待落地条目。
-            "shot_review_lock": "LOCK-SENTINEL",
+            # 上下文块的来源值：画面决策块由 visual_design 渲染（锁定已随
+            # 分镜圆桌下线（#409），墓碑断言在 test_segment_prompts）。
             "visual_design": "VISUAL-SENTINEL",
         },
         "status": "director_segments_running",
@@ -99,7 +99,7 @@ def test_segment_filter_exports_only_the_requested_segment(tmp_path):
     # 分镜表按本段窗口切片（#301 的同一份解析）：窗内的 Shot 2/3 进了请求，窗外的 Shot 1 没进。
     assert "SHOT-TWO-PROSE" in request and "SHOT-THREE-PROSE" in request
     assert "SHOT-ONE-PROSE" not in request, "窗口外的镜头原文串进了请求"
-    assert "LOCK-SENTINEL" in request and "VISUAL-SENTINEL" in request, \
+    assert "VISUAL-SENTINEL" in request, \
         "画面决策块的来源值没有进请求（上下文块接错了）"
 
 

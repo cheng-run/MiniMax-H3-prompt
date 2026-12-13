@@ -2023,7 +2023,8 @@ def test_action_motivation_rule_reaches_first_write_and_rewrite_in_every_mode(tm
 # ---------------------------------------------------------------------------
 
 _VISUAL_STATE = {
-    "shot_review_lock": "镜头评审锁定：全片 Static Shot，色温 4300K，风自海向陆。",
+    # #409：分镜圆桌下线后 shot_review_lock 不再有生产者——state 里只放
+    # 现行仍在产出的画面细化一份（锁定原文的墓碑断言在 test_segment_prompts）。
     "visual_design": "画面细化：她背对镜头，身后侧旧木格长窗的窗框压住画面右缘。",
 }
 
@@ -2073,8 +2074,8 @@ def test_visual_decision_source_is_empty_when_stage_one_has_nothing_to_say():
     from minimax_h3_prompt.director.prompts import visual_decision_source
 
     assert visual_decision_source({}, _VISUAL_SHOT_TABLE) == ""
-    assert visual_decision_source({"shot_review_lock": "  ",
-                                   "visual_design": "\n"}, _VISUAL_SHOT_TABLE) == ""
+    assert visual_decision_source({"visual_design": "\n"},
+                                  _VISUAL_SHOT_TABLE) == ""
 
 
 def test_visual_decision_reaches_batch_first_write_and_rewrite_requests(tmp_path):

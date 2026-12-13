@@ -188,9 +188,10 @@ _DESIGN_STATE = {
     "prop_design": "道具设计：外卖箱，贴着蓝色贴纸。",
     "background_design": "背景设计：旧街雨棚，红色立柱。",
     "art_design": "美术统筹：冷蓝雨夜配暖黄灯。",
-    "shot_review_lock": "镜头评审锁定：本镜用中景。",
+    # shot_review_lock 与 identity_lock 已随分镜圆桌下线（#409）从本请求
+    # 上下文摘掉（003c5f2 两行删除）：原键从夹具摘掉，墓碑断言在
+    # test_segment_prompts 的注入面。
     "visual_design": "画面细化：雨丝斜落，地面反光。",
-    "identity_lock": "身份锁定：林远不得换装、不得戴帽。",
 }
 
 
@@ -202,7 +203,7 @@ def _brief_with_language(language: str = "English"):
 
 
 def test_request_carries_the_eight_design_contexts_and_the_language():
-    """#152 AC：切镜首帧请求补齐分场剧本／三类设计／美术／镜头评审／细化／身份／语言。"""
+    """#152 AC：切镜首帧请求带齐仍在产出的设计上下文（镜头评审锁定随 #409 下线，已摘）。"""
     from minimax_h3_prompt.director.firstframe import build_firstframe_request
 
     request = build_firstframe_request(

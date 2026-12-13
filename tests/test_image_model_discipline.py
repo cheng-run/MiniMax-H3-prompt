@@ -343,7 +343,7 @@ def test_the_default_discipline_is_still_zimage():
 def test_other_roles_do_not_get_an_image_discipline():
     """纪律块只追加给资产图提示词工程师：别的角色拿到的提示词里没有它。"""
     needle = _rule_lines(discipline_text("z_image"))[0]
-    for role in ("frame_prompt_engineer", "prompt_engineer", "art_director"):
+    for role in ("frame_prompt_engineer", "per_shot_writer", "art_director"):
         assert needle not in load_role_prompt(role), f"{role} 拿到了生图纪律块"
 
 

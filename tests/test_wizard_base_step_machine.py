@@ -230,8 +230,8 @@ def _stub_base_pipeline(monkeypatch) -> None:
                         lambda brief, config, **kw: (
                             {"fl2va_prompt_bundle": _BUNDLE, "shot_table": "[Shot 1] 庭院"},
                             SimpleNamespace(), {"frame_prompt_engineer": object()}))
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda state, brief, config, **kw: (dict(state), "最终视频提示词正文"))
+    # run_stage2 已于 #410 全删：短片交付由 _material_text_for 现拼取材文本，
+    # 不再有「整片提示词正文」这个中转物——桩摘掉，长片/短片判定走现行收尾。
     monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *a, **k: None)
 
 
@@ -265,7 +265,10 @@ def test_wizard_and_direct_step_machine_produce_the_same_files(tmp_path, monkeyp
     files_direct = _artifact_files(cfg_direct.sessions_root)
 
     assert files_wizard == files_direct
-    assert "video-prompt.md" in files_wizard, "产物文件集合是空的，这条对照没有咬住东西"
+    # #410 后短片的交付文件是 video-prompt-short.md（取材文本经确定性修复
+    # 落盘），整片名 video-prompt.md 已是墓碑——断言取现行名，咬住「对照
+    # 不是空集」这条原意。
+    assert "video-prompt-short.md" in files_wizard, "产物文件集合是空的，这条对照没有咬住东西"
 
 
 # ---------------------------------------------------------------------------
