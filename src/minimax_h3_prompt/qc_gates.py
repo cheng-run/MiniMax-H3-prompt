@@ -122,14 +122,21 @@ class QCGateThresholds:
     """
 
     # 语义自评的最低分（LLM 自评 0..1）：低于它整镜不通过，进入人终审清单。
-    min_semantic_score: float = 0.0
+    # 定版值 0.8（#413 实跑校准 2026-12-13，见 #405 修订评论）：样本会话
+    # GEN002 四镜自评 0.88–0.97、最低 0.88；0.8 留一档余量，低于它即
+    # 「模型自己也觉得没达意」——记 low_semantic_score 待改项、人终审
+    # 裁定，不设硬阻断（语义项归人终审，ADR 0045 决定 6）。
+    min_semantic_score: float = 0.8
     # 一镜词最短长度（字符）：短于它基本是没写完的残句，按缺失处理。
-    min_prompt_chars: int = 20
+    min_prompt_chars: int = 200
     # 镜头表最少镜数下限由时长在节点侧给；这里只声明「至少一镜」这一条结构线。
     min_shots: int = 1
 
 
-# 默认阈值：数值先定骨架，实测数值留 #413（spec #405 原文「数值随实跑校准」）。
+# 默认阈值（#413 定版 2026-12-13）：数值由真实文生会话实跑校准后写死于此，
+# 判据代码路径不变——改数值只改这三个默认值（spec #405 原文「数值随实跑校准」）。
+# min_prompt_chars=200：（GEN002 实测逐镜词 3932–6015 字，远高于下限；
+#   200 只拦「没写完的残句」，不误杀短镜的正常全量词）。
 DEFAULT_THRESHOLDS = QCGateThresholds()
 
 
@@ -259,12 +266,30 @@ def _shot_numbers(table: str) -> list[int]:
 
 
 def _row_texts(table: str) -> dict[int, str]:
-    """镜头表切行（与 ``segment_prompts._shot_blocks`` 同一标记口径）。"""
+    """镜头表切行：与生产侧 segment_prompts._shot_blocks 同一口径——
+    按 SHOT_TAG 子串扫描切块，不认行首形态。
+
+    为什么判据层必须跟生产侧同口径（#413 实跑暴露）：分镜师提示词
+    （prompts/storyboard.md）定的是列表粗体形 - **[Shot N]**，
+    真实模型照此产出；旧切行只认行首裸标记，真实表整份切不到——
+    每镜动作判缺失、脸部风险全假阴性，整张镜头表被误杀在写词前。
+    生产侧 _shot_blocks 本就是子串扫描（写词链切得到），判据层
+    再自立一份行首正则就是「同一契约两处口径」，改一处漏另一处。
+    子串扫描会把正文中顺带提到的 [Shot N] 也当块首——与生产侧
+    _shot_starts 排除 (from [Shot N]) 交叉引用的处理一致：
+    紧跟 ) 的引用不切（真实引用形见 segment_prompts docstring）。
+    """
+    from .text_patterns import SHOT_TAG
+
+    text = str(table or "")
+    starts = [
+        match for match in SHOT_TAG.finditer(text)
+        if text[match.end():match.end() + 1] != ")"
+    ]
     blocks: dict[int, str] = {}
-    matches = list(re.finditer(r"(?m)^\[Shot\s+(\d+)\].*$", str(table or "")))
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(table)
-        blocks[int(match.group(1))] = table[match.start():end].strip()
+    for index, match in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        blocks[int(match.group(1))] = text[match.start():end].strip()
     return blocks
 
 

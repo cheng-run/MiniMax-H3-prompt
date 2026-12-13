@@ -3834,6 +3834,23 @@ MUTATIONS: tuple[Mutation, ...] = (
         "这条守卫必须咬住（#411）",
     ),
     Mutation(
+        "qc_row_split_back_to_line_start_only",
+        # 切行换回只认行首裸标记：列表粗体形的真实镜头表（分镜师提示词定的
+        # 形态，#413 实跑暴露）整份切不到，用例当场红（动作全缺、风险全假阴性）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    starts = [\n"
+        "        match for match in SHOT_TAG.finditer(text)\n"
+        "        if text[match.end():match.end() + 1] != \")\"\n"
+        "    ]\n",
+        "    starts = [  # 变异：切行退回行首裸标记（#413）\n"
+        "        match for match in re.finditer(r\"(?m)^\\[Shot\\s+(\\d+)\\]\", text)\n"
+        "    ]\n",
+        ("tests/test_qc_gates_407.py"
+         "::test_pre_reads_bold_list_markers_like_the_real_storyboard_reply",),
+        "切行退回行首裸标记＝真实镜头表整份切不到、三镜误杀——"
+        "「判据层与生产侧同一标记口径」这条守卫必须咬住（#413）",
+    ),
+    Mutation(
         "old_chain_regrows_sound_node",
         # 把独立声音链位塞回旧链尾：链面零残留用例同时红（旧链断言点名它）。
         "src/minimax_h3_prompt/graph/pipeline.py",

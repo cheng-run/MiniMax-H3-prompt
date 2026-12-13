@@ -182,3 +182,30 @@ def test_face_risk_words_derive_from_one_lexicon():
 def test_evaluate_rejects_an_unknown_gate():
     with pytest.raises(qc_gates.QCError):
         qc_gates.evaluate("bogus", _GOOD_TABLE, [])
+
+
+def test_pre_reads_bold_list_markers_like_the_real_storyboard_reply():
+    """分镜师提示词定的就是列表粗体形（prompts/storyboard.md），行首裸标记
+    只是夹具里的假想形状——切行只认后者会让真实镜头表整份切不到：
+    动作全缺、脸部风险全假阴性（#413 实跑实测，三镜全 blocked）。
+    夹具第 1 镜的动作取「停下」与真实表第 1 镜同源：它靠英文行
+    walking 蒙混过关，纯中文「行进/停稳/驻足」不在词表——那是词表
+    覆盖缺口，校准结论里点名，不在本用例里替词表扩词。"""
+    table = (
+        "- **[Shot 1]**：全景；她持黑伞沿湿石板缓慢行进，双脚在积水边停下驻足。\n"
+        "- **[Shot 2]**：近景；面部与米白旧信居中，她低头站稳轻压纸面阅读。\n"
+        "- **[Shot 3]**：中景；她仍低头望向手中旧信，头部抬起，视线停在巷口。\n"
+    )
+    report = qc_gates.evaluate_pre(table)
+    assert report.blocked is False
+    assert [row.face_risk for row in report.rows] == [False, True, False]
+
+
+def test_default_thresholds_are_the_413_calibrated_values():
+    """阈值默认值是 #413 实跑校准定版的那三个数（2026-12-13，样本会话
+    GEN002：语义分 0.88–0.97、逐镜词 3932–6015 字）——改这里的期望就等于
+    改定版结论，须同步 #405 修订评论，不许静默漂。"""
+    thresholds = qc_gates.DEFAULT_THRESHOLDS
+    assert thresholds.min_semantic_score == 0.8
+    assert thresholds.min_prompt_chars == 200
+    assert thresholds.min_shots == 1
