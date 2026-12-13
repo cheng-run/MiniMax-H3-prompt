@@ -39,10 +39,9 @@ RUNTIME = SimpleNamespace(
 ENV = "MINIMAX_FAKE_PIPELINE"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
-# 20 秒 = 2 × 10 秒：ref 的分段门槛是 15 秒（>15 才拆段），10 秒段落在 H3 单段
-# 4–15 秒的整数档内。桩造件按 24fps 折算（帧数表只校准到 6 秒，见 fake_pipeline）。
+# 20 秒（>15 才拆段），桩造件按 24fps 折算（帧数表只校准到 6 秒，见 fake_pipeline）。
+# 拆段边界随桩分镜表时间戳变（见下方边界断言处注释），不预设等分。
 REF_SECONDS = 20.0
-SEGMENT_SECONDS = 10
 CAT = "橘猫"
 
 
@@ -220,7 +219,12 @@ def test_fake_ref_closed_loop_rejects_then_settles(fake_app, tmp_path):
         artifacts = {item["name"]: item for item in detail["artifacts"]}
         assert "assets/picture-02.md" in artifacts
 
-        # 第 2 件一次通过 → 素材循环收尾 → **补交口**（#284）→ 阶段 2 → 2 段 × 10 秒。
+        # 第 2 件一次通过 → 素材循环收尾 → **补交口**（#284）→ 阶段 2 → 2 段
+        # （12+8：桩分镜表每 2 秒一镜，机械打包贪心吞窗到 ≤15 秒上限后收口）。
+        # 边界不是 10+10：#410 后取材从 state 现拼，切点取自桩分镜表时间戳
+        # （fake_pipeline 每 2 秒切一镜：窗 [(0,2),(2,4),(4,20)]，贪心合并越过
+        # 切点在 12 秒处先收口——期望值以 pack_shots_into_segments 的机械口径为准，
+        # 不是整片词时期的 10 秒等分（那时切点是 duration*index/len(refs)）。
         third_image = _upload(client, session_id, _png(13), "lamp-1.png", "image/png")
         todo2 = [item for item in _pending(detail, "asset_image")
                  if item["asset_index"] == 2][0]
@@ -247,21 +251,30 @@ def test_fake_ref_closed_loop_rejects_then_settles(fake_app, tmp_path):
         card = (root / Path(session_id) / "injection-card.md").read_text(encoding="utf-8")
         assert first_name in card and second_name in card, "注入卡按台账列出两件素材"
         assert [(seg["index"], seg["start_s"], seg["end_s"])
-                for seg in detail["segments"]] == [(1, 0, 10), (2, 10, 20)]
+                for seg in detail["segments"]] == [(1, 0, 12), (2, 12, 20)]
         # 严格串行：第 1 段写完就停下来收视频，第 2 段还是待写（pending）。
         assert [seg["status"] for seg in detail["segments"]] == ["waiting_video", "pending"]
-        assert [asset["name"] for asset in detail["segments"][0]["assets"]] == [first_name]
+        # 段内子集走机械回退的重叠归属（_window_blocks）：第 1 段窗 (0,12) 与两镜块
+        # （Shot 1：0–2s、Shot 2：2–20s）都重叠，Shot 原文含两镜，故子集两件——
+        # 这是回退路径的预期口径（跨窗长块重复进相邻窗，docstring 明写机械降级接受），
+        # 不是串段 bug；规划式路径才按 shots_in_segment 精确切。第 2 段窗 (12,20)
+        # 只与 Shot 2 重叠，子集一件（第二件）。
+        assert [asset["name"] for asset in detail["segments"][0]["assets"]] == [first_name, second_name]
         assert [asset["name"] for asset in detail["segments"][1]["assets"]] == [second_name]
         assert artifacts["segments/segment-01.md"]["kind"] == "segment_prompt"
         assert "segments/order-card.md" in artifacts
         assert "segments/ref-shot-table.md" in artifacts
 
-        # 逐段交桩视频（4–15 整数秒档，真实技术闸门判过）→ 拼接 → completed。
+        # 逐段交桩视频（按段计划时长造件：12/8 秒，真实技术闸门按 4–15 整数秒档判过）
+        # → 拼接 → completed。时长取自段表（detail["segments"]）——机械打包的边界随
+        # 分镜时间戳变，没有与段表对齐的等分常量可依。
+        segment_seconds = {seg["index"]: seg["end_s"] - seg["start_s"]
+                           for seg in detail["segments"]}
         for number in (1, 2):
             todo = [item for item in _pending(detail, "segment_video")
                     if item["segment_index"] == number][0]
             video = fake_pipeline.write_ref_segment_video(
-                tmp_path / f"seg-{number:02d}.mp4", SEGMENT_SECONDS)
+                tmp_path / f"seg-{number:02d}.mp4", segment_seconds[number])
             video_asset = _upload(
                 client, session_id, video.read_bytes(), video.name, "video/mp4")
             response = client.post(
@@ -287,7 +300,8 @@ def test_fake_ref_closed_loop_rejects_then_settles(fake_app, tmp_path):
     final_path = root / Path(session_id) / "final.mp4"
     assert final_path.is_file()
     # 多参拼接口径是 stream-copy（首尾帧链才裁首帧）：成片帧数＝两段之和，一帧不丢。
-    assert video_meta(final_path)["frames"] == 2 * SEGMENT_SECONDS * fake_pipeline.H3_VIDEO_FPS
+    # 总时长恒为 REF_SECONDS（12+8 亦然），帧数公式仍锚在总时长而非等分段长。
+    assert video_meta(final_path)["frames"] == int(REF_SECONDS) * fake_pipeline.H3_VIDEO_FPS
     assert [seg["status"] for seg in detail["segments"]] == ["passed", "passed"]
 
     types = [event["type"] for event in _events(root, session_id)]
