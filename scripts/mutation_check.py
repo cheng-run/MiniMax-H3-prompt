@@ -3851,6 +3851,60 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「判据层与生产侧同一标记口径」这条守卫必须咬住（#413）",
     ),
     Mutation(
+        "pipeline_switch_accepts_non_t2va",
+        # 新主干开关白名单被放行到非 T2VA 变体上：创建口的组合校验
+        # （base+T2VA 才许带开关）被绕开时，开关校验用例当场红（应 422 得 201）。
+        "src/minimax_h3_prompt/api/routes/sessions.py",
+        "    if pipeline_value == PIPELINE_MAINSTREAM and not (",
+        "    if False and pipeline_value == PIPELINE_MAINSTREAM and not (  # 变异：开关组合校验旁路（复审补）",
+        ("tests/test_mainstream_pipeline_406.py"
+         "::test_switch_on_non_t2va_variant_is_rejected",),
+        "开关组合校验旁路＝新主干开关能带到 FL2VA 上选错链——"
+        "「开关只对 base+T2VA 生效」这条守卫必须咬住（#405 复审补）",
+    ),
+    Mutation(
+        "pipeline_switch_accepts_unknown_value",
+        # 管线开关坏值校验被摘掉：bogus 值直接放行创建时，开关坏值用例当场红
+        # （应 422 得 201）。与上一条同属 #406 开关校验面、互为两档。
+        "src/minimax_h3_prompt/brief_parser.py",
+        "    if value and value not in PIPELINE_MODES:",
+        "    if False and value and value not in PIPELINE_MODES:  # 变异：坏值放行（复审补）",
+        ("tests/test_mainstream_pipeline_406.py"
+         "::test_unknown_pipeline_value_is_rejected",),
+        "管线开关坏值放行＝选错链静默回落——"
+        "「坏值当场 422 不扶正」这条守卫必须咬住（#405 复审补）",
+    ),
+    Mutation(
+        "stage2_tombstone_revived",
+        # 整片墓碑复活：run_stage2 不再大声失败、悄悄返回成功三元组时，
+        # 墓碑断言（状态字段文件头点名的翻转用例）当场红——「调了即接线错误」
+        # 这条守卫必须咬住。锚在 raise 行。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        '    raise RuntimeError(\n        "run_stage2 已删除（#410）',
+        '    return (state, "")  # 变异：墓碑复活（复审补）\n    raise RuntimeError(\n        "run_stage2 已删除（#410）',
+        ("tests/test_state_single_sided_fields.py"
+         "::test_stage2_refine_loop_is_gone_since_410",
+         "tests/test_frame_sanity.py"
+         "::test_stage2_qa_loop_hands_upstream_products_to_the_judge"),
+        "墓碑复活＝整片精修环能被静默接回——"
+        "「调已删出口即响」这条守卫必须咬住（#410/#405 复审补）",
+    ),
+    Mutation(
+        "finalize_factory_revived",
+        # finalize 工厂复活：_make_finalize_node 重新可调时墓碑断言当场红。
+        # 实现面：把工厂从 nodes 摘除注释行改回真实导出需要整段函数——本变异
+        # 只在 make_nodes 定义前注入一个模块级同名工厂（墓碑断言钉的是
+        # hasattr 模块属性面——注入返回字典键面够不着它，首轮即因此存活），
+        # 断言「属性不存在」被打破即红，钉的是「不许复活」而非复活后的行为。
+        "src/minimax_h3_prompt/graph/nodes.py",
+        "def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, Callable]:",
+        "def _make_finalize_node():  # 变异：工厂复活（复审补）\n    return lambda state: state\n\n\ndef make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, Callable]:",
+        ("tests/test_state_single_sided_fields.py"
+         "::test_finalize_is_gone_since_410",),
+        "finalize 工厂复活＝已删整片终检链位回流——"
+        "「墓碑断言」这条守卫必须咬住（#405 复审补）",
+    ),
+    Mutation(
         "old_chain_regrows_sound_node",
         # 把独立声音链位塞回旧链尾：链面零残留用例同时红（旧链断言点名它）。
         "src/minimax_h3_prompt/graph/pipeline.py",

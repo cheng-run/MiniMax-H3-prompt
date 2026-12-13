@@ -124,7 +124,9 @@ _KNOWN_TOP = frozenset({
 _KNOWN_SECTIONS: dict[str, frozenset[str]] = {
     "pipeline": frozenset({
         "default_duration", "max_qa_iterations", "max_clarification_rounds",
-        "roundtable_max_rounds", "output_path", "save_stages", "stages_path",
+        # roundtable_max_rounds 已随三场圆桌下线删除（#409）：键留在已知表里
+        # 只会让用户写一个永远生效不了的值——复审补删死配置（三处定义面同删）。
+        "output_path", "save_stages", "stages_path",
         "common_sense_qa",
     }),
     "cost": frozenset({"price_per_m_input", "price_per_m_output"}),
@@ -255,7 +257,6 @@ _NUMERIC_FIELDS: tuple[tuple[str, str, Any, str], ...] = (
     ("pipeline", "default_duration", float, "数字"),
     ("pipeline", "max_qa_iterations", int, "整数"),
     ("pipeline", "max_clarification_rounds", int, "整数"),
-    ("pipeline", "roundtable_max_rounds", int, "整数"),
     ("cost", "price_per_m_input", float, "数字"),
     ("cost", "price_per_m_output", float, "数字"),
 )
@@ -339,7 +340,6 @@ class Config:
         # 起步前置澄清最多问几个问题（0 = 关闭澄清）。与质检轮数上限并列的第二个「轮数上限」；
         # 向导每次提问时都从这个对象读，所以改 YAML 重启即生效，不存在第二处硬编码默认值。
         self.max_clarification_rounds: int = int(pipeline.get("max_clarification_rounds", 3))
-        self.roundtable_max_rounds: int = int(pipeline.get("roundtable_max_rounds", 2))
         self.output_path: Path = paths.data_path(
             pipeline.get("output_path", "output/final_prompt.txt"))
         self.save_stages: bool = bool(pipeline.get("save_stages", True))

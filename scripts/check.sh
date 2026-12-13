@@ -182,6 +182,9 @@ FAST_TESTS=(
   # 慢一档就退化成「全量才跑到」（#370）。含旧链收尾代理这条最贵接缝同一条断言，
   # 不在这里挂就是给禅意留后门（2026-12-13 #410 收口复审同形）。
   tests/test_mainstream_whole_film_retired_410.py
+  # 状态单边字段契约（#334/#410 复审）：两条墓碑用例保证已删字段与已删工厂
+  # 不复活——原先只在 full 跑，#410 删符号后 fast 全绿、full 才炸（复审阻断项）。
+  tests/test_state_single_sided_fields.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

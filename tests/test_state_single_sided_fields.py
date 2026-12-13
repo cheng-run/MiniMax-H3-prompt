@@ -12,9 +12,16 @@
 
 1. **契约不回头**：三个键不许重新出现在 ``PipelineState`` / 白名单 / 排除表里。
    变异检验：往 schema 加回任一键（不登记出处）→ 红。
-2. **删除没带走行为**：``finalize`` 仍把组装修好的正文写回 ``final_prompt``；
-   storyboard 在均分重试仍失败时仍把警告打到控制台、且**不**往 state 里塞字段。
-   变异检验：把 ``finalize`` 的返回值改成空更新、或把 storyboard 的警告打印删掉 → 红。
+2. **删除没带走行为**：storyboard 在均分重试仍失败时仍把警告打到控制台、且
+   **不**往 state 里塞字段。变异检验：把 storyboard 的警告打印删掉 → 红。
+
+#410 退役处理（2026-12-13 复审点名）：原第 2 类里还有两条行为钉——finalize 写回复
+``final_prompt``、阶段 2 精修循环续跑同一对校验器。#410 整片出口删除后两者工厂与
+精修循环已不存在，两条翻转为墓碑断言（``test_finalize_is_gone_since_410`` /
+``test_stage2_refine_loop_is_gone_since_410``，同 ``test_frame_sanity.py`` 形态）：
+断言「被复活」即红。原删除保留的行为由替代面钉住——组装器修复在落盘点
+``output.assembler.assemble_and_repair``（各写词路径调用）、校验由新主干 QC 三门
+（#407/#413）与各路径落盘前确定性校验承接，不再靠 finalize 与整片精修环。
 """
 from __future__ import annotations
 
@@ -45,29 +52,17 @@ def test_removed_keys_stay_out_of_the_state_contract():
     assert not set(REMOVED_KEYS) & set(session_store.PERSISTENCE_EXCLUSIONS)
 
 
-def test_finalize_still_repairs_the_prompt_it_writes_back():
-    """``final_report`` 删了，但 ``finalize`` 的修复行为必须还在。
+def test_finalize_is_gone_since_410():
+    """整片终检 ``finalize`` 已随 #410 删除——断言它不再被造出来（墓碑翻转）。
 
-    它唯一的产品级输出是「组装器修好的正文」：抽掉围栏、补齐缺失段头。这条用例喂一段
-    被围栏包住的正文，断言写回的 ``final_prompt`` 是被修过的那份、且更新里**只有**
-    ``final_prompt``（报告字段没了）。
+    原用例 ``test_finalize_still_repairs_the_prompt_it_writes_back`` 钉的是
+    「finalize 抽围栏、补段头、写回 final_prompt」；整片出口删除后该工厂不存在，
+    继续调它等于钉一个已删行为。修复行为本身未消失：``assemble_and_repair``
+    在各写词路径落盘点调用（见文件头 #410 退役说明）。
     """
-    brief = Brief(mode="base", duration=5.0, plot="庭院里的橘猫")
-    node = nodes._make_finalize_node()
-
-    update = node({"brief": brief, "final_prompt": "```text\nbody\n```"})
-
-    assert set(update) == {"final_prompt"}, f"finalize 又写了别的键：{sorted(update)}"
-    repaired = update["final_prompt"]
-    assert "```" not in repaired, f"围栏没有被抽掉：{repaired!r}"
-    assert repaired.startswith("body"), inspected(repaired)
-    # 修复的第二个动作是补齐缺失段头（assembler 的既有行为），证明修复真的跑了，
-    # 不只是把原文原样返回。
-    assert "integrated_multimodal_description:" in repaired, repaired
-
-
-def inspected(text: str) -> str:
-    return f"组装器没把围栏里的正文放在最前：{text!r}"
+    assert not hasattr(nodes, "_make_finalize_node"), (
+        "_make_finalize_node 复活了：整片终检已于 #410 删除（ADR 0045），"
+        "修复走 assemble_and_repair 落盘点，不许再立一个图节点版本")
 
 
 def test_storyboard_warns_on_console_and_writes_no_warning_field(monkeypatch, capsys):
@@ -158,46 +153,16 @@ def test_old_session_files_with_removed_keys_still_resume(tmp_path):
         f"再保存后文件里还留着已删的键：{sorted(set(REMOVED_KEYS) & set(after))}")
 
 
-def test_stage2_refine_loop_runs_the_same_two_validators_finalize_dropped(monkeypatch):
-    """``finalize`` 删掉的两个校验器，阶段 2 精修循环仍在跑——不是「删了就不查了」。
+def test_stage2_refine_loop_is_gone_since_410():
+    """阶段 2 精修环已随 #410 删除——原行为断言翻转为墓碑（见文件头说明）。
 
-    删之前那对结论**只进 ``final_report``**（无读者）：它们既不改提示词，也不发事件。
-    删之后同一对校验器照旧在精修循环里核一遍，且结论会**驱动重写**——比原来只多不少。
-    这条用记录型桩把两个校验器都换掉，断言循环真的调了它们（而不是靠读代码相信）。
-    变异检验：把循环里任一处校验调用删掉 → 本条红。
+    原用例断言精修循环对同一对校验器各调一次并驱动重写；环删除后
+    ``run_stage2`` 只剩墓碑存根，任何接线再调它当场大声失败。校验职责
+    由 QC 三门与落盘前确定性校验承接（pipeline.py 文件头口径）。
     """
+    import pytest
     from types import SimpleNamespace
 
-    from minimax_h3_prompt.tools.h3_validator import ValidationIssue
-
     brief = Brief(mode="base", duration=5.0, plot="庭院里的橘猫")
-    called = {"validate": 0, "theme": 0}
-
-    class _FakeGraph:
-        def stream(self, *a, **k):
-            return iter([])
-
-    monkeypatch.setattr(pipeline, "build_pipeline_graph",
-                        lambda *a, **k: (_FakeGraph(), {"qa": object(), "prompt_engineer": object()}))
-
-    def fake_validate(*a, **k):
-        called["validate"] += 1
-        return [ValidationIssue("error", "X", "格式问题")]
-
-    def fake_theme(*a, **k):
-        called["theme"] += 1
-        return []
-
-    monkeypatch.setattr(pipeline, "validate_prompt", fake_validate)
-    monkeypatch.setattr(pipeline, "theme_fidelity_issues", fake_theme)
-    monkeypatch.setattr(pipeline, "run_agent", lambda agent, msg: "fixed prompt")
-    monkeypatch.setattr(pipeline, "assemble_and_repair", lambda p, m: ("fixed prompt", ""))
-    monkeypatch.setattr(pipeline, "format_issues", lambda issues: "issues")
-    monkeypatch.setattr(pipeline, "_theme_repair_injection", lambda s, b: "")
-    monkeypatch.setattr(pipeline, "stage_saver", SimpleNamespace(save=lambda *a, **k: None))
-    config = SimpleNamespace(common_sense_qa=False, max_qa_iterations=1)
-
-    pipeline.run_stage2({"script": "s"}, brief, config, model=object())
-
-    assert called == {"validate": 1, "theme": 1}, (
-        f"阶段 2 精修循环没跑满这对校验器：{called}（finalize 删掉它们的前提就是这里有）")
+    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
+        pipeline.run_stage2({"script": "s"}, brief, SimpleNamespace(), model=object())

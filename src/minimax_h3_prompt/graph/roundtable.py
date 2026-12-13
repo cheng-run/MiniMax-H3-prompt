@@ -7,6 +7,13 @@
 一句判据句，主持人收束时逐项核锁定决策——缺项续轮并点名，最后一轮把
 「【判据核对】」附进锁定决策。清单真源在 ``quality_criteria``，本模块只做接线；
 镜头评审/身份圆桌不传该开关，行为逐字不变。
+
+保留理由（#409 复审点名）：三场圆桌(prod 链节点）已下线，本子图无产线调用方，
+仅 ``tests/test_creative_criteria_guard.py`` 的直调覆盖守卫与
+``tests/test_roundtable.py`` 的子图行为用例消费它。删本体须连同那两份守卫一起
+退役（替换判据=导演阐述前置+QC 三门人终审），不在圆桌删除票内顺手做。
+两条已下线角色 persona（sound_designer/composer）已删——留着只会让人以为
+声音线还能经圆桌回来。
 """
 from __future__ import annotations
 
@@ -39,8 +46,6 @@ DISCUSSION_PERSONAS = {
     "prop_designer": "你是道具设计师：关注叙事道具的外观、用途、持有关系与跨镜头连续性。",
     "storyboard": "你是分镜师：关注镜头拆分、景别、构图、节奏。",
     "cinematographer": "你是摄影指导：关注构图、机位运动、光线、景深。",
-    "sound_designer": "你是声音设计师：关注对白标注、环境声。",
-    "composer": "你是配乐师：关注非剧情音乐的配器与动态。",
     "reference_consistency": "你是参考资产与一致性经理：关注 <Picture N> 标签映射与跨镜头身份一致性。",
     "feasibility_reviewer": "你是可生成性审查员：关注每个镜头能否被 H3 生成、风险与修改建议。",
     "qa": "你是质检员：关注格式与内容是否合格。",

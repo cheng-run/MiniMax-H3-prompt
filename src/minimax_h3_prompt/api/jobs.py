@@ -6099,10 +6099,16 @@ class JobRunner:
         if not isinstance(raw, dict):
             return ""
         thr_raw = raw.get("thresholds") or {}
+        # 回退值从判定层唯一默认口取（#413 复审）：这里曾自带 0.0/20 的第二份
+        # 字面量，定版改数值时漏同步——缺键字典会按定版前口径重建报告。
+        from ..qc_gates import DEFAULT_THRESHOLDS as _QC_DEFAULTS
+
         thresholds = QCGateThresholds(
-            min_semantic_score=float(thr_raw.get("min_semantic_score", 0.0) or 0.0),
-            min_prompt_chars=int(thr_raw.get("min_prompt_chars", 20) or 20),
-            min_shots=int(thr_raw.get("min_shots", 1) or 1))
+            min_semantic_score=float(
+                thr_raw.get("min_semantic_score") or _QC_DEFAULTS.min_semantic_score),
+            min_prompt_chars=int(
+                thr_raw.get("min_prompt_chars") or _QC_DEFAULTS.min_prompt_chars),
+            min_shots=int(thr_raw.get("min_shots") or _QC_DEFAULTS.min_shots))
         issues = tuple(
             QCIssue(code=str(i.get("code") or ""), shot=int(i.get("shot") or 0),
                     message=str(i.get("message") or ""))

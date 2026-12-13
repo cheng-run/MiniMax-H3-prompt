@@ -25,7 +25,10 @@ CHOOSING_ROLES = ("storyboard", "cinematographer")
 # 落笔侧（issue #32）：写最终正文的角色。两条写段路径不是角色（请求由
 # ``segment_prompts`` 拼），它们的到达性在 ``tests/test_segment_prompts.py`` 里钉，
 # 那里能断言真实请求字符串；此处只管角色加载口这一根。
-WRITING_ROLES = ("prompt_engineer", "per_shot_writer")
+# prompt_engineer 已于 #410 随整片出口删除（#405 复审点名）：还在名单里时
+# load_role_prompt("prompt_engineer") 读不到文件直接炸、整份守卫失效——摘了，
+# 落笔侧只剩逐镜写词工程师与两条写段路径共享键。
+WRITING_ROLES = ("per_shot_writer",)
 # 生图侧（issue #33 关键帧 / issue #36 资产图）：静态画面是**另一份真源**，两条出站路径读它。
 # `image_prompt_engineer`（资产图那条路）在 #36 之前**不在**里面——它的三个节点从没接进链，
 # 喂进 ComfyUI 的实际是设计正文；三个节点接通后那条理由消失，它随之进白名单。
@@ -88,10 +91,12 @@ def test_video_wordlist_stays_out_of_roles_that_must_not_have_it():
 def test_writing_side_declares_one_shared_slice():
     """落笔侧三条路径声明的是**同一个**元组（issue #32）。
 
-    整片（prompt_engineer）与两条写段路径（segment_prompts 经 "segment_writer" 取）
-    各声明各的会在改动时漂移，而漂移的后果正是本票要防的「一套有、一套没有」。
+    逐镜写词工程师（per_shot_writer）与两条写段路径（segment_prompts 经
+    "segment_writer" 取）各声明各的会在改动时漂移——「一套有、一套没有」
+    正是本票要防的。原整片 prompt_engineer 一侧已随 #410 删除，本用例随之
+    改钉现行两键（复审点名）。
     """
-    assert film_language.VIDEO_SLICES["prompt_engineer"] == \
+    assert film_language.VIDEO_SLICES["per_shot_writer"] == \
         film_language.VIDEO_SLICES["segment_writer"]
 
 
@@ -121,7 +126,7 @@ def test_camera_and_discipline_rules_reach_all_four_consumers():
 
     为什么要钉四个而不是钉一个：「运镜怎么写」「写作纪律」两节由分镜师、摄影指导、
     整片提示词工程师与三条写段路径**共用一份**（``film_language.py`` 的白名单）。
-    措辞只进一份、四个消费者一起变是本设计的有意结果；漏掉任何一处就是本仓
+    措辞只进一份、消费者一起变是本设计的有意结果；漏掉任何一处就是本仓
     「规则在、接线不在」的老毛病。标记串取每条判据的**自述词**，改判据就得改这里
     ——那是一次显式决定，不是静默漂移。
     """
@@ -137,7 +142,9 @@ def test_camera_and_discipline_rules_reach_all_four_consumers():
         "一镜一主动作",     # L2-09
         "活动主体 ≤3",      # L2-12
     )
-    for consumer in ("storyboard", "cinematographer", "prompt_engineer", "segment_writer"):
+    # prompt_engineer 已随 #410 删除（复审点名）：消费者从四个收成三个，
+    # 函数名里的「all_four」是历史名，名单以这里为准。
+    for consumer in ("storyboard", "cinematographer", "segment_writer"):
         text = film_language.video_slice(consumer)
         for marker in markers:
             assert marker in text, f"{consumer} 拿不到新判据「{marker}」（真源改了、切片没到）"

@@ -70,8 +70,9 @@ ROLE_KEYS = [
     "frame_prompt_engineer",
     "storyboard",
     "cinematographer",
-    "sound_designer",
-    "composer",
+    # sound_designer / composer 已于 #409 随独立声音步下线删除（复审补齐半删面）：
+    # 链面与 state 字段当时已摘，装配清单漏删——每会话还在白构建两个没人调的 agent。
+    # 声音事实改由分场剧本取数进逐镜词（#408），配乐意图只进全片锁定。
     "reference_consistency",
     "feasibility_reviewer",
     # 整片提示词工程师（原 ``prompt_engineer``）于 #410 删除：逐镜写词工程师

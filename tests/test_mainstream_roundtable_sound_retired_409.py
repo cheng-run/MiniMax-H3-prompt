@@ -152,6 +152,12 @@ def test_mainstream_chain_has_no_roundtable_or_sound_nodes():
                  "sound_designer", "composer"):
         assert name not in chain, f"新主干链混入已下线节点：{name}"
     assert "prompt_engineer" not in chain, "整片组装不在本票删除面，但不得混进新链（#410 的事）"
+    # 装配面同删（复审补）：链面摘节点不等于角色不装配——ROLE_KEYS 还留着
+    # sound_designer/composer 时 build_role_agents 每会话白构建两个没人调的 agent。
+    from minimax_h3_prompt.agents import ROLE_KEYS
+
+    for role in ("sound_designer", "composer"):
+        assert role not in ROLE_KEYS, f"已下线声音角色还在装配清单里：{role}"
     # 旧链全删（#409 裁定，见文件头）：链位、折叠组、节点产物标签三处都不许再有圆桌与声音面。
     for name in chain:
         assert "roundtable" not in name and "_rt" not in name

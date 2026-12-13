@@ -275,7 +275,6 @@ def test_director_canvas_misaligned_is_422(settings_env):
     ('  default_duration: "abc"', "pipeline.default_duration"),
     ("  max_qa_iterations: abc", "pipeline.max_qa_iterations"),
     ("  max_clarification_rounds: true", "pipeline.max_clarification_rounds"),
-    ("  roundtable_max_rounds: 1.5x", "pipeline.roundtable_max_rounds"),
 ])
 def test_non_numeric_pipeline_field_is_422(settings_env, fragment, field):
     """构造期会 ``float()`` / ``int()`` 的字段必须在落盘前拒绝（#388 复审）。
