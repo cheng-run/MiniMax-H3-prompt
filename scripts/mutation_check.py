@@ -3724,6 +3724,22 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「不要有字幕/画面里不要出现字幕」漏登记＝排除项根本没上卡，模型照常加字幕"
         "（2026-12-12 验收探针实测漏登记）",
     ),
+    # --- retro 2026-12-13：钩子 GIT_* 泄漏必须被 git_env() 摘掉（#403/#401 复发） ---
+    Mutation(
+        "git_env_leaks_hook_location_vars",
+        # git_env 是真源：_GIT_ENV_VARS 里删掉 GIT_DIR 等于钩子导出的（含用户 shell
+        # export 的）定位变量原样透传给测试子进程——git -C <临时仓库> init/add 会被
+        # 劫持到指向的真实库（2026-12-12 #373 同型：临时库一个 .git 都没建、受害库
+        # 被灌进测试文件并多出提交）。新用例断言两层：字典里九个变量全被摘掉 +
+        # 进程级 init 落临时目录；本变异把摘除判据改恒假，两层必红。
+        "tests/conftest.py",
+        "    env = {key: value for key, value in os.environ.items() if key not in _GIT_ENV_VARS}",
+        "    env = dict(os.environ)  # 变异：定位变量透传不摘（retro 2026-12-13）",
+        ("tests/test_line_endings_guard.py::"
+         "test_git_env_strips_hook_leaked_location_vars",),
+        "git_env 透传泄漏变量＝钩子/用户 shell 导出的 GIT_DIR 劫持测试里所有 "
+        "git -C 临时仓库的操作（幻影 tracked.py 进真提交、真仓被写裸，#373 同型）",
+    ),
 )
 
 

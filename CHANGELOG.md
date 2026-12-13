@@ -150,6 +150,13 @@
   以模型档纪律为准。
 
 ### 工程化
+- **retro 三项落地（2026-12-13，#400 复盘）**：① 真实验收默认走前端工作台、ComfyUI 归用户、
+  其余产物代理读盘核验——规则单源在 `docs/agents/workbench.md`「验收」节，本仓 `AGENTS.md`
+  只放指针（此前先按终端流程给步骤被纠正）；② 钩子导出的 `GIT_DIR`/`GIT_INDEX_FILE` 泄漏
+  升成机械守卫：`tests/test_line_endings_guard.py::test_git_env_strips_hook_leaked_location_vars`
+  钉 `git_env()` 把九个定位变量摘干净且临时库真能建成（#403/#401 两度复发：幻影 `tracked.py`
+  进提交、真仓被写裸），配变异 `git_env_leaks_hook_location_vars`；③ 子代理 403 恢复四步清单
+  （先核工作树→按符号查在跑代理→恢复原代理→先要状态回报）落 `docs/agents/engineering-cadence.md`。
 
 - **配置报错时点进快档，workbench.md 补读取口径**（retro 2026-12-10，spec #388）：
   `#390` 把导演台/数值校验提前到 `Config()` 构造期后，两条既有用例仍断言「构造后

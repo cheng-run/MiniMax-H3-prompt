@@ -94,3 +94,36 @@ def test_mixed_worktree_crlf_blobs_are_not_reported(tmp_path, monkeypatch):
     # 工作区翻成整篇 CRLF（检出假象）；索引 blob 仍是 LF —— 不报。
     _write(tmp_path / "tracked.py", "a = 1\r\nb = 2\r\n")
     assert offenders(["tracked.py"]) == []
+
+
+def test_git_env_strips_hook_leaked_location_vars(tmp_path, monkeypatch):
+    """钩子导出的 GIT_DIR/GIT_INDEX_FILE 泄漏进测试环境时，临时仓库操作不得被劫持。
+
+    为什么单独立一例而不是复用上面第三条：那条测的是「offenders 判据对 blob
+    口径的识别」，剥离只是它的前置动作（fixture 摘环境）。单独钉 ``git_env``
+    本身剥得干净——``_GIT_ENV_VARS`` 少列一个变量（签名漂移）、或 ``git_env``
+    哪天被改成透传原文，这条当场红，而不是等某个用例把文件写进真实仓库索引
+    才被发现（2026-12-12 #403/#401 实测：幻影 tracked.py 进提交、主仓被写成
+    core.bare=true；retro 2026-12-13 据此升成机械守卫）。构造：把定位变量
+    指向一个现存的受害库后用 git_env() 起子进程在临时目录 init——剥干净时
+    临时目录自己建出 .git；透传时子进程被劫持到受害库、临时目录里没有 .git
+    （签名与本仓 #373 实测逐字同形）。
+    """
+    import subprocess
+
+    from conftest import _GIT_ENV_VARS, git_env
+
+    victim_git = tmp_path / "victim" / ".git"
+    victim_git.parent.mkdir(parents=True)
+    monkeypatch.setenv("GIT_DIR", str(victim_git))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(victim_git / "index"))
+    clean = git_env()
+    for key in _GIT_ENV_VARS:
+        assert key not in clean, f"git_env 漏剥定位变量 {key}"
+    work = tmp_path / "work"
+    work.mkdir()
+    subprocess.run(["git", "-C", str(work), "init", "-q", "."],
+                   check=True, env=clean)
+    assert (work / ".git").is_dir(), (
+        "临时仓库没有建出 .git——git_env 没把泄漏的 GIT_DIR 摘掉，"
+        "子进程被劫持到受害库（#373 同型）")

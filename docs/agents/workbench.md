@@ -509,6 +509,20 @@ CI 侧由桩管线覆盖三段闭环（`tests/test_api_fake_pipeline_segments.py
 
 ## 验收
 
+### 真实验收分工与阅读路径（retro 2026-12-13，#400 实测）
+
+用户验收默认走前端工作台真实流程，不走终端向导。分工只有一句：ComfyUI 出图、出片
+与成片观感归用户；其余全部由代理读盘核验，不请用户转述界面内容。
+
+| 阶段 | 代理读什么（主树 `output/sessions/<会话>/GEN001/`） | 判据 |
+|---|---|---|
+| 阶段 1 审查（`stage1_review` 待办） | `session-state.json` 的 `stage_state`（`script`/`script_objections`/`creative_lock` 末尾判据核对段/`film_lock` 登记）＋`events.jsonl` 事件链 | 编剧自补逐条标来源且异议块不漏正文；核对段七项齐；镜头表有独立叙事弧行 |
+| 段首帧词审批（`director_firstframe_review` 待办） | `director/firstframe-NN.md`＋同名 `.meta.json`（`firstframe_prompt_sha256`）＋`director/plan.json` | 每段一张词、哈希与正文实算一致、只写本段起点一帧 |
+| 提交视频（`segment_video` 待办） | `director/initial.mmxpack.zip`（`timeline.json`、`asset_groups/NN/group.json`+`start.png`）与盘上段词比对 | 帧数拼满时间线、包内提示词与段词逐字一致、图源哈希可追溯 |
+
+工作台里看不到的、不要请用户截图验收的：阶段状态快照不出 API，`film_lock` 等登记只在
+`session-state.json` 里——代理自己读盘即可；界面只承担流程推进（通过/修订/交图/提交）。
+
 会话停滞排查（#394 真实验收第 6 段入口缺失沉淀）——「段等视频却没交件入口」时按序查：
 
 1. 盘面先看三样：会话状态、段状态、待办项是否还有 pending（`session-state.json`）。死局形态＝`awaiting_human` + 当前段 `waiting_video` + 无任何 pending 待办。
