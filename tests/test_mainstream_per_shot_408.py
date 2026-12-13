@@ -102,9 +102,9 @@ def workbench(tmp_path, monkeypatch):
     return root, model
 
 
-def _run_mainstream_to_gate(client: TestClient) -> str:
+def _run_mainstream_to_gate(client: TestClient, duration: float = 4.0) -> str:
     session = client.post(
-        "/api/v1/sessions", json=_brief_body(pipeline="mainstream"))
+        "/api/v1/sessions", json=_brief_body(pipeline="mainstream", duration=duration))
     assert session.status_code == 201, session.text
     session_id = session.json()["session_id"]
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
@@ -218,6 +218,51 @@ def test_mainstream_approve_finishes_without_whole_film_assembly(workbench):
     # 不是把代码删了；角色口径一旦出现在请求里就说明链又接回去了。
     for body in model.requests:
         assert "# 提示词工程师" not in body
+
+
+def test_mainstream_long_form_finishes_without_segment_loop(workbench):
+    """长片新主干同样逐镜即交付、不进机械拆段（#411 新守卫，变异锚在排除款）。
+
+    判据落在收尾的真实后果上：approve 两卡后会话 **completed**、盘面有逐镜
+    文件且无 ``segments/``。注意这条走的是 HTTP 闭环行为面，**不是**
+    ``mainstream_stage2_finish_bypassed`` 变异的目标用例——新主干两卡
+    approve 走续段收尾直落 completed，排除款的存活与否在这条路上看不见
+    （#411 三次存活实测）；变异目标是下面那条直调判据的纯函数用例。
+    """
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _run_mainstream_to_gate(client, duration=30.0)
+        done = _approve(client, session_id)
+        by_name, final = _artifacts(client, session_id)
+
+    assert done["status"] == "succeeded"
+    assert final["status"] == "completed", final
+    names = set(by_name)
+    assert {"shots/shot-01.md", "shots/shot-02.md"} <= names
+    assert not any(name.startswith("segments/") for name in names), (
+        "长片新主干落进机械拆段规划了——逐镜即交付被破（#411 变异面）")
+
+
+def test_mainstream_long_form_needs_no_segment_loop():
+    """段循环排除款的纯函数钉（#411）：长片新主干为假、长片旧链为真。
+
+    为什么直调而不是走 HTTP 闭环：新主干两卡 approve 走
+    ``_finish_mainstream_continue`` 直落 completed，这条路上
+    ``_needs_segment_loop`` 的排除款根本不被问到——HTTP 闭环上删掉排除款
+    照样全绿（#411 三次存活实测）。排除款的真实可达面是旧链收尾分叉
+    （``_finish_stage2`` 长片挂段规划）与续跑步判定，共用这一份判据；
+    直调真函数是这条判据唯一咬得住的接缝，双向断言防「恒假化」蒙混。
+    """
+    from minimax_h3_prompt.brief_parser import Brief
+    from minimax_h3_prompt.api.jobs import JobRunner
+
+    long_mainstream = Brief(mode="base", variant="T2VA", duration=30.0,
+                            plot="雨夜旧信", pipeline="mainstream")
+    long_old_chain = Brief(mode="base", variant="T2VA", duration=30.0,
+                           plot="雨夜旧信")
+    assert JobRunner._needs_segment_loop(long_mainstream) is False
+    assert JobRunner._needs_segment_loop(long_old_chain) is True
 
 
 def test_old_chain_approve_still_assembles_whole_film(workbench):

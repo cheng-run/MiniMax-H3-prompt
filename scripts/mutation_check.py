@@ -3754,19 +3754,27 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "mainstream_stage2_finish_bypassed",
-        # 新主干分叉被绕开：approve 又跑整片组装——盘面长出 video-prompt.md 当场红。
+        # 新主干长片排除款失效（#411 第二次重锚）：整片组装已于 #410 全删，
+        # 旧锚「把新主干分叉改恒假」在现行收尾上不再有任何盘面后果——正确
+        # 分叉与绕开它都落「完成且无 video-prompt.md」，变异实测存活。
+        # 现行可达后果只剩一处：``_needs_segment_loop`` 对新主干 brief 的
+        # 排除款——删掉它，长片新主干会落进机械拆段规划、盘面长出 segments/
+        # 且不 completed。锚改挂排除款，守的正是「逐镜即交付、长片也不拆段」
+        # 这一条现行判据。目标用例直调判据真函数双向钉（长片新主干为假、
+        # 长片旧链为真）——不走 HTTP 闭环：新主干两卡 approve 走续段收尾
+        # （``_finish_mainstream_continue``）直落 completed，根本不经
+        # ``_finish_stage2`` 的段循环分叉，HTTP 闭环上该变异无从咬人
+        # （#411 三次存活实测，见用例 docstring）。
         "src/minimax_h3_prompt/api/jobs.py",
-        "        if director_session is not None and is_mainstream_brief(\n"
-        "                director_session.brief):\n"
-        "            return self._execute_mainstream_stage2_finish(",
-        "        if False:  # 变异：新主干分叉失效（#408）\n"
-        "            return self._execute_mainstream_stage2_finish(",
+        "        if is_mainstream_brief(brief):\n"
+        "            return False\n",
+        "        if False:  # 变异：新主干长片排除失效（#411）\n"
+        "            return False\n",
         ("tests/test_mainstream_per_shot_408.py"
-         "::test_mainstream_approve_finishes_without_whole_film_assembly",),
-        "新主干分叉失效＝整片组装出口被重新调用（盘面多出整片词）——"
-        "「整片组装停用」这条守卫必须咬住（#408）",
+         "::test_mainstream_long_form_needs_no_segment_loop",),
+        "排除款失效＝长片新主干落进机械拆段、盘面长段词且不完成——"
+        "「逐镜即交付」这条守卫必须咬住（#411 重锚）",
     ),
-    # --- #407 QC 三门检查点：阻断拦截守卫 ---
     Mutation(
         "qc_blocking_gate_bypassed",
         # 检查点 approve 的阻断复核被绕开：有阻断项也能点通过——
@@ -3797,6 +3805,57 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_mainstream_chain_has_no_roundtable_or_sound_nodes",),
         "独立声音折叠组回流＝旧链的圆桌/声音口径复活（两套口径）——"
         "「链面零残留」这条守卫必须咬住（#409）",
+    ),
+    # --- #411 守卫同步：新链序 / 阻断拦截 / 旧链链位三条新守卫的变异 ---
+    Mutation(
+        "mainstream_chain_grows_assembly_node",
+        # 把已删的整片组装节点塞回新链尾：链序钉合用例当场红（元组逐字比对）。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        '    "qc_sequence",         # SEQUENCE 门：拼装前序列检查\n)',
+        '    "qc_sequence",         # SEQUENCE 门：拼装前序列检查\n'
+        '    "prompt_engineer",  # 变异：整片组装回流新链（#411）\n)',
+        ("tests/test_mainstream_pipeline_406.py"
+         "::test_mainstream_chain_order_is_the_adr0045_order",),
+        "整片组装节点回流新链＝ADR 0045 删除清单被破——"
+        "「新链序钉合」这条守卫必须咬住（#411）",
+    ),
+    Mutation(
+        "qc_blocked_ignores_blocking_issues",
+        # blocked 属性第一分支恒假：阻断项不论分数拦截当场失效——
+        # 纯函数层用例断言 blocked 为真，变异后得假必红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "        if any(issue.blocking for issue in self.issues):\n"
+        "            return True\n",
+        "        if False:  # 变异：阻断项不拦截（#411）\n"
+        "            return True\n",
+        ("tests/test_qc_gates_407.py"
+         "::test_blocking_item_overrides_a_high_semantic_score",),
+        "阻断项被分数盖过＝「阻断项不论分数拦截」被破——"
+        "这条守卫必须咬住（#411）",
+    ),
+    Mutation(
+        "old_chain_regrows_sound_node",
+        # 把独立声音链位塞回旧链尾：链面零残留用例同时红（旧链断言点名它）。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        '    "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词\n]',
+        '    "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词\n'
+        '    "parallel_sound",  # 变异：独立声音回流旧链（#411）\n]',
+        ("tests/test_mainstream_roundtable_sound_retired_409.py"
+         "::test_mainstream_chain_has_no_roundtable_or_sound_nodes",),
+        "独立声音链位回流旧链＝#409 全删裁定被破（两套口径）——"
+        "「链面零残留」这条守卫必须咬住（#411）",
+    ),
+    Mutation(
+        "linear_chain_regrows_assembly",
+        # _LINEAR_CHAIN 派生改写死含 prompt_engineer：链序用例的
+        # 「不在 _LINEAR_CHAIN」断言当场红。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        "_LINEAR_CHAIN = list(_STAGE1_CHAIN)\n",
+        '_LINEAR_CHAIN = [*_STAGE1_CHAIN, "prompt_engineer"]  # 变异：整片回流（#411）\n',
+        ("tests/test_mainstream_pipeline_406.py"
+         "::test_mainstream_chain_order_is_the_adr0045_order",),
+        "整片组装回流 _LINEAR_CHAIN＝已删链位复活——"
+        "「新链序钉合」这条守卫必须咬住（#411）",
     ),
 )
 
