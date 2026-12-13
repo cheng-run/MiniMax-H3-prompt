@@ -421,9 +421,7 @@ def build_firstframe_request(segment: DirectorSegment,
         道具设计=str(state.get("prop_design") or ""),
         背景设计=str(state.get("background_design") or ""),
         美术统筹=str(state.get("art_design") or ""),
-        镜头评审锁定=str(state.get("shot_review_lock") or ""),
         画面细化=str(state.get("visual_design") or ""),
-        身份一致性锁定=str(state.get("identity_lock") or ""),
     )
     # 两块修订分开说：会话级的是阶段 1 累积（开场首帧提过的意见），段级的是本段
     # 重出时用户针对这一格提的意见。合并成一块会让模型分不清「整片口径」与

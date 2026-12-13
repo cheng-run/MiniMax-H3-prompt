@@ -188,22 +188,9 @@ def test_prompt_engineer_request_carries_image_prompts_as_descriptions(tmp_path,
         assert f"<Picture {n}>：{name}" in req
 
 
-def test_identity_rt_request_carries_numbered_registry(tmp_path, monkeypatch):
-    """身份一致性圆桌的上下文同样带编号登记（<Picture N> 映射正是它的锁定对象）。"""
-    brief = _brief()
-    state = {
-        "script": TOPIC,
-        "art_design": "美术统筹正文",
-        "character_image_prompts": [
-            {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
-            {"name": "红裙女孩", "positive_prompt": "人物·红裙女孩专属生图提示词"},
-        ],
-    }
-    captured: dict = {}
-    fake_rt = SimpleNamespace(invoke=lambda payload: captured.update(payload) or {"lock": "已锁定"})
-    node = nodes.make_identity_rt_node(fake_rt, object(), brief)
-    node(state)
-    assert "<Picture 1>：红裙女孩" in captured["context"]
+# 身份一致性圆桌的用例随 #409 下线删除：其编号登记职责已由 test_stage1_defs_
+# request_carries_numbered_registry（reference_consistency 节点）与组装器请求覆盖，
+# 不再为已删节点保留一条「它也带登记」的影子断言。
 
 
 # ---------------------------------------------------------------------------

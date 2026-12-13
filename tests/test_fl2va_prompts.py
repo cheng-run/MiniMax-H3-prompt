@@ -116,7 +116,8 @@ def test_fl2va_generation_persists_prompt_files(tmp_path):
 
 def test_pipeline_chain_places_frame_node_after_visual():
     assert pipeline._LINEAR_CHAIN.index("parallel_visual") < pipeline._LINEAR_CHAIN.index("fl2va_frame_prompts")
-    assert pipeline._LINEAR_CHAIN.index("fl2va_frame_prompts") < pipeline._LINEAR_CHAIN.index("parallel_sound")
+    # #409：独立声音链位已下线，帧节点就是阶段 1 链尾（旧断言钉的是 parallel_sound 在其后）
+    assert pipeline._STAGE1_CHAIN[-1] == "fl2va_frame_prompts"
 
 
 def test_frame_node_uses_shot_and_visual_context(monkeypatch):

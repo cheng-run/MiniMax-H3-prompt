@@ -68,13 +68,13 @@ def test_prompt_common_sense_parses(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 上游登记产物是合法来源（#401 AC3）：导演阐述 + 创意锁定（圆桌锁定决策）
+# 上游登记产物是合法来源（#401 AC3）：导演阐述 + 全片锁定卡（创意锁定随圆桌下线，#409）
 # ---------------------------------------------------------------------------
 
 def test_common_sense_judge_sees_upstream_registered_products_as_legal_sources(monkeypatch):
     """已登记补全不被判「无中生有」：上游产物必须进判官请求并写成合法来源。
 
-    短题面下编剧按导演阐述/圆桌锁定自补事件与动机；判官的「禁止无中生有」原先只认
+    短题面下编剧按导演阐述自补事件与动机；判官的「禁止无中生有」原先只认
     主题/澄清/剧本/镜头表/关键帧。少了这块，补全会被判成 UNSOURCED_DETAIL 删回流水账
     ——补全开关与删除开关同时开着（票面 AC3）。
     """
@@ -85,13 +85,13 @@ def test_common_sense_judge_sees_upstream_registered_products_as_legal_sources(m
 
     issues = prompt_common_sense_issues(
         "integrated_multimodal_description: [Shot 1] ...", brief, _agents(),
-        upstream_sources={"导演阐述": "导演补的雨夜", "创意锁定": "圆桌锁定母亲生病"})
+        upstream_sources={"导演阐述": "导演补的雨夜", "全片锁定卡": "全片卡登记的母亲生病"})
 
     assert issues == []
     rules = seen[0].split("【待审内容】")[0]
-    assert "导演补的雨夜" in rules and "圆桌锁定母亲生病" in rules, \
+    assert "导演补的雨夜" in rules and "全片卡登记的母亲生病" in rules, \
         "上游登记产物的正文没进判官请求 → 判官无法核实补全的来源"
-    assert "上游登记产物" in rules and "导演阐述" in rules and "创意锁定" in rules, \
+    assert "上游登记产物" in rules and "导演阐述" in rules and "全片锁定卡" in rules, \
         "规则的合法来源清单里没有上游登记产物"
     assert "只打回无任何上游依据的私自新增" in rules, \
         "规则没区分「上游已登记补全」与「无依据私自新增」"
@@ -108,7 +108,7 @@ def test_common_sense_judge_keeps_flagging_ungrounded_additions(monkeypatch):
 
     issues = prompt_common_sense_issues(
         "integrated_multimodal_description: [Shot 1] ...", brief, _agents(),
-        upstream_sources={"导演阐述": "无雨", "创意锁定": "无雨"})
+        upstream_sources={"导演阐述": "无雨", "全片锁定卡": "无雨"})
 
     assert len(issues) == 1
     assert issues[0].code == "UNSOURCED_DETAIL" and issues[0].severity == "error", \
@@ -123,7 +123,7 @@ def test_stage1_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
     state = {
         "fl2va_prompt_bundle": {"scene_anchor": "beach", "first": [], "last": []},
         "director_brief": "导演补的雨夜",
-        "creative_lock": "圆桌锁定母亲生病",
+        "film_lock": {"appearance": ["圆桌锁定母亲生病"]},
     }
     captured: dict = {}
 
@@ -137,7 +137,8 @@ def test_stage1_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
 
     upstream = captured.get("upstream_sources") or {}
     assert upstream.get("导演阐述") == "导演补的雨夜"
-    assert upstream.get("创意锁定") == "圆桌锁定母亲生病"
+    assert "创意锁定" not in upstream, "已下线的创意锁定不许再当合法来源（#409）"
+    assert upstream.get("全片锁定卡") == "造型锁定：\n- 圆桌锁定母亲生病"
 
 
 def test_stage2_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
@@ -163,12 +164,14 @@ def test_stage2_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
     monkeypatch.setattr(frame_sanity, "prompt_common_sense_issues", fake_cs)
 
     pipeline.run_stage2(
-        {"script": "s", "director_brief": "导演补的雨夜", "creative_lock": "圆桌锁定母亲生病"},
+        {"script": "s", "director_brief": "导演补的雨夜",
+         "film_lock": {"appearance": ["圆桌锁定母亲生病"]}},
         _brief(), config, model=object())
 
     upstream = captured.get("upstream_sources") or {}
     assert upstream.get("导演阐述") == "导演补的雨夜"
-    assert upstream.get("创意锁定") == "圆桌锁定母亲生病"
+    assert "创意锁定" not in upstream, "已下线的创意锁定不许再当合法来源（#409）"
+    assert upstream.get("全片锁定卡") == "造型锁定：\n- 圆桌锁定母亲生病"
 
 
 
@@ -279,7 +282,7 @@ def test_stage2_repair_loop_carries_upstream_sources_and_new_rule():
 
     修复环是在 ``run_stage2`` 里真正改最终提示词的 qa+prompt_engineer 轮。它的
     「禁止无中生有」曾停在旧清单（只有主题/澄清/剧本/镜头表/关键帧），短题面下
-    编剧按导演阐述/创意锁定/全片锁定卡补全的事件会被这个环当成无源删回。
+    编剧按导演阐述/全片锁定卡补全的事件会被这个环当成无源删回。
     本条钉三件事：规则原文与 ``frame_sanity`` 同源、登记正文递进修复消息、
     空登记时消息不多一个字。
     """
@@ -287,8 +290,7 @@ def test_stage2_repair_loop_carries_upstream_sources_and_new_rule():
     state = {
         "fl2va_prompt_bundle": {},
         "director_brief": "导演阐述登记的补全事件XYZ",
-        "creative_lock": "创意锁定登记的动机ABC",
-        "film_lock": {"appearance": ["The skirt stays knee-length."], "exclusions": ["No subtitles"]},
+        "film_lock": {"appearance": ["创意锁定登记的动机ABC", "The skirt stays knee-length."], "exclusions": ["No subtitles"]},
     }
     injection = pipeline._theme_repair_injection(state, brief)
 

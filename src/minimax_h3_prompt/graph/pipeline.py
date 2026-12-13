@@ -1,4 +1,4 @@
-"""LangGraph 主管线：线性 DAG（含 3 个有界圆桌）+ Python 层有界质检精修。
+"""LangGraph 主管线：线性 DAG + Python 层有界质检精修。
 
 v0.1 采用线性执行：并行 fan-in 深度不对齐时 LangGraph 会重复触发 fan-in 节点，
 图内循环 + 并行会放大执行次数（已实测确认）。质检精修移到 Python 层：
@@ -30,19 +30,12 @@ from ..tools.h3_validator import format_issues, validate_prompt
 from ..tools.ref_metadata import to_tuple
 from ..tools.theme_guard import theme_fidelity_issues, theme_requirements_text
 from ..user_revisions import FRAME_BASELINE_KEY, LAYER_SPECS, LayerSpec
-from .nodes import (
-    make_creative_rt_node,
-    make_identity_rt_node,
-    make_nodes,
-    make_parallel,
-    make_shot_rt_node,
-)
-from .roundtable import build_roundtable
+from .nodes import make_nodes, make_parallel
 from .state import PipelineState
 
 
 def _upstream_source_lines(state: dict) -> list[str]:
-    """上游登记产物正文行（#401/#404）：导演阐述 / 创意锁定 / 全片锁定卡。
+    """上游登记产物正文行（#401/#404）：导演阐述 / 全片锁定卡。
 
     键名与形状与常识质检共用 ``_qa_upstream_sources`` 这一处——修复环与判官环
     看到的合法来源必须同源，短题面下编剧按它们补的事件才不会在动手改最终
@@ -79,7 +72,7 @@ def _theme_repair_injection(state: dict, brief: Brief) -> str:
         lines.append(clarify)
     # 上游登记产物正文与「禁止无中生有」原文同源（#400 复审）：合法来源清单只有一个
     # 家（``frame_sanity``），这里复用同一句原文并把登记正文递进来——短题面下编剧
-    # 按导演阐述/创意锁定/全片锁定卡补的事件不许被修复环按旧清单删回。取不到规则
+    # 按导演阐述/全片锁定卡补的事件不许被修复环按旧清单删回。取不到规则
     # 原文是真源被改坏（规则条删/改名），必须显式失败：静默退回第二份旧清单等于
     # 在两处各养一份来源口径，正是本轮要堵的「同一语义只许一处口径」分叉形态。
     rule = unsourced_rule()
@@ -96,15 +89,14 @@ def _theme_repair_injection(state: dict, brief: Brief) -> str:
 
 
 def _qa_upstream_sources(state: dict) -> dict[str, str]:
-    """常识质检的「上游已登记产物」合法来源（#401 AC3）：导演阐述 + 创意锁定。
+    """常识质检的「上游已登记产物」合法来源（#401 AC3）：导演阐述 + 全片锁定卡。
 
     短题面下编剧按这两份自补事件与动机；判官看不到它们，补全就会被判成
-    ``UNSOURCED_DETAIL`` 删回流水账——补全开关与删除开关同时开着。两个键名与
-    ``graph.nodes`` 请求里的标签同源（导演阐述 / 创意锁定），别另起名字。
+    ``UNSOURCED_DETAIL`` 删回流水账——补全开关与删除开关同时开着。创意锁定键随
+    创意圆桌一并下线（#409），不再是合法来源里的一项——它的内容本由导演阐述承载。
     """
     return {
         "导演阐述": str(state.get("director_brief") or ""),
-        "创意锁定": str(state.get("creative_lock") or ""),
         # 全片锁定卡（#404 / spec #400 Q19）：造型锁定、排除清单与缺陷分配也是上游登记
         # 产物——短题面下编剧/美术按它补全的细节同样不该被判「无中生有」。卡片为空时
         # 这一项渲染成空串、在 ``frame_sanity._upstream_line`` 里被跳过，请求不多一个字。
@@ -112,20 +104,19 @@ def _qa_upstream_sources(state: dict) -> dict[str, str]:
     }
 
 # 线性执行顺序（独立子任务在组合节点内并发，整图保持线性、每个节点恰好一次）
-# 阶段 1：创意 → 设计 → 分镜 → 首尾帧生图提示词 + 声音；阶段 2：组装视频正文 + 终检
+# 阶段 1：设计 → 分镜 → 首尾帧生图提示词；阶段 2：组装视频正文 + 终检
+# 三场圆桌与独立声音‖配乐已下线（#409 / ADR 0045）：两条链共用同一份删除面，
+# 不留「旧链还跑圆桌」的第二口径；旧链保留的是资产图/关键帧/整片组装等模式步。
 _STAGE1_CHAIN = [
     "producer",
     "director",
-    "creative_rt",
     "screenwriter",
     "parallel_designers",  # character ‖ background ‖ prop designers
     "art_director",
     "parallel_image_prompts",  # 人物 ‖ 道具 ‖ 场景 资产图生图提示词（issue #36）
     "storyboard",
-    "parallel_decisions",  # shot_rt ‖ identity_rt
     "parallel_visual",     # cinematographer ‖ reference_consistency
     "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词
-    "parallel_sound",      # sound_designer ‖ composer
 ]
 _STAGE2_CHAIN = [
     "prompt_engineer",
@@ -136,9 +127,9 @@ _LINEAR_CHAIN = _STAGE1_CHAIN + _STAGE2_CHAIN
 # 新主干平行链（#406 / ADR 0045）：制片→导演→编剧→设计→美术统筹（含全片锁定登记，
 # 旧链的 ``art_director`` 节点同时登记 film_lock）→镜头表定版→逐镜全量词。
 # **expand 平行接入**：这条链与旧 ``_STAGE1_CHAIN`` 并列存在，只有
-# ``is_mainstream_brief`` 为真（开关＋base+T2VA）时阶段 1 才走它；旧链的圆桌、
-# 独立声音‖配乐、整片组装（``prompt_engineer``）全部保留不动——删除是 #409/#410
-# 的事，出口切换是 #408 的事（与本票并行）。新链没有阶段 2 节点：逐镜产物即最终产物。
+# ``is_mainstream_brief`` 为真（开关＋base+T2VA）时阶段 1 才走它；整片组装
+# （``prompt_engineer``）的删除是 #410 的事，出口切换是 #408 的事（与本票并行）。
+# 新链没有阶段 2 节点：逐镜产物即最终产物。
 #
 # QC 三门（#407）：PRE 在镜头表后、逐镜写词前；POST 在逐镜词写完后；SEQUENCE
 # 随后（拼装发生在 #408 的整片组装停用之后，这里先把序列检查放在链尾——拼装
@@ -175,13 +166,11 @@ def _stage1_chain_for(brief: Brief) -> list[str]:
 # 节点返回它们——清单与注释都是手写的第二份真相，谁也没跟着谁改（issue #36，本仓「规则在、
 # 接线不在」的第 8 次）。现推之后，「清单说折叠了」与「真的有组合节点跑它」不可能再分家。
 #
-# ``parallel_decisions`` 不在表里：它折的是**两场圆桌**（``make_shot_rt_node`` /
-# ``make_identity_rt_node``），不是 ``nodes`` 表里的角色节点，故它在 ``_combined_node`` 里单列。
+# 折叠声明只有这一处；``_FOLDED_NODES`` 由它现推（理由见原注释：手写第二份清单曾说谎）。
 _PARALLEL_GROUPS: dict[str, tuple[str, ...]] = {
     "parallel_designers": ("character_designer", "background_designer", "prop_designer"),
     "parallel_image_prompts": ("image_prompt_character", "image_prompt_prop", "image_prompt_scene"),
     "parallel_visual": ("cinematographer", "reference_consistency"),
-    "parallel_sound": ("sound_designer", "composer"),
 }
 
 # 已折叠进并行组合节点、不再作为独立图节点的角色节点（由上面那张表现推）。
@@ -205,14 +194,6 @@ def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
     )
     nodes = make_nodes(agents, model, brief, config)
 
-    # 只有创意圆桌开判据核对（#402）：镜头评审/身份圆桌评的是可生成性与映射，
-    # 套剧情判据清单会让主持人去核与议题无关的项。开关的消费在 roundtable.moderate。
-    creative_rt = build_roundtable(
-        model, ["producer", "director", "screenwriter"],
-        config.roundtable_max_rounds, quality_gate=True)
-    shot_rt = build_roundtable(model, ["storyboard", "cinematographer", "feasibility_reviewer"], config.roundtable_max_rounds)
-    identity_rt = build_roundtable(model, ["art_director", "reference_consistency"], config.roundtable_max_rounds)
-
     if chain is None:
         if stage == 1:
             # 阶段 1 按 brief 选链（#406）：新主干会话走新链，其余走旧链。
@@ -224,7 +205,7 @@ def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
 
     g = StateGraph(PipelineState)
     for name in chain:
-        fn = _combined_node(name, nodes, shot_rt, identity_rt, creative_rt, model, brief)
+        fn = _combined_node(name, nodes, brief)
         g.add_node(name, fn)
     g.add_edge(START, chain[0])
     for a, b in zip(chain, chain[1:]):
@@ -279,20 +260,13 @@ def _guard_asset_manifests(inner, brief: Brief):
     return node
 
 
-def _combined_node(name, nodes, shot_rt, identity_rt, creative_rt, model, brief):
+def _combined_node(name, nodes, brief):
     """按链位名字返回对应节点实现；组合节点与全图构建共用。
 
-    并行组合按 ``_PARALLEL_GROUPS`` 现推（折叠声明只有那一处）；只有圆桌组合与普通节点
-    在这里单列。链位名写错（比如漏了某组的键）会在构建时就取不到实现，不会静默少跑一个
-    节点——这正是本仓「规则在、接线不在」要防的形态。
+    并行组合按 ``_PARALLEL_GROUPS`` 现推（折叠声明只有那一处）。链位名写错
+    （比如漏了某组的键）会在构建时就取不到实现，不会静默少跑一个节点——
+    这正是本仓「规则在、接线不在」要防的形态。
     """
-    if name == "creative_rt":
-        return make_creative_rt_node(creative_rt, model, brief)
-    if name == "parallel_decisions":
-        return make_parallel(
-            make_shot_rt_node(shot_rt, model, brief),
-            make_identity_rt_node(identity_rt, model, brief),
-        )
     group = _PARALLEL_GROUPS.get(name)
     if group is not None:
         return _guard_asset_manifests(
@@ -319,7 +293,7 @@ class Stage1RerunPlan:
 
 
 # 链上节点产出的产物（人读标签）。**只列可能出现在重跑计划里的节点**：最早的设定级起点是
-# 编剧，之前的制作人/导演/创意圆桌永远不在截断链里，给它们编标签就又是一条没人读的接线。
+# 编剧，之前的制作人/导演永远不在截断链里，给它们编标签就又是一条没人读的接线。
 # 有测试核对「重跑计划能碰到的节点」与这张表逐一对应——链上加了节点而表没加，确认门会
 # **少报**一件被替换的产物，而用户是凭这份清单决定要不要跑的。
 _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
@@ -330,10 +304,8 @@ _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # 前者是拿去生成资产参考图的，后者是视频首尾帧（人物/道具/场景已融合在一张里）。
     "parallel_image_prompts": ("人物资产图提示词", "道具资产图提示词", "场景资产图提示词"),
     "storyboard": ("分镜表",),
-    "parallel_decisions": ("镜头评审锁定", "身份一致性锁定"),
     "parallel_visual": ("画面细化", "参考一致性素材"),
     "fl2va_frame_prompts": ("关键帧生图提示词（首/尾帧）",),
-    "parallel_sound": ("对白与环境声", "配乐"),
     # 新主干两节点（#406）：不在任何设定级重跑计划的起点切片里（重跑计划只对旧链
     # 的节点面成立，见 ``stage1_rerun_plan`` 的链上现推）——但标签表与链面必须
     # 对齐：新链加了节点而这里没加，确认门念的替换清单就会少报（同上条纪律）。
@@ -346,13 +318,13 @@ _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     "qc_sequence": ("SEQUENCE 门报告",),
 }
 
-# base 模式下这些产物根本不产出：身份评审与参考一致性节点直接返回空串
-# （nodes.make_identity_rt_node / _make_reference_consistency_node）；三件资产图提示词
-# 是同一形态的路线专属产物——首尾帧把人物/道具/场景**融合**进一张关键帧，没有「每件资产
-# 单独出图」这一步，资产图节点直接早退（issue #78 / 父 spec #77）。把它们列进
-# 「会被替换」就是对用户说谎——那是不存在、也就无所谓被替换的产物。
+# base 模式下参考一致性节点返回空串（nodes._make_reference_consistency_node）；
+# 三件资产图提示词是同一形态的路线专属产物——首尾帧把人物/道具/场景
+# **融合**进一张关键帧，没有「每件资产单独出图」这一步，资产图节点直接早退
+# （issue #78 / 父 spec #77）。把它们列进「会被替换」就是对用户说谎——那是不存在、
+# 也就无所谓被替换的产物。
 _REF_ONLY_ARTIFACTS = frozenset({
-    "身份一致性锁定", "参考一致性素材",
+    "参考一致性素材",
     "人物资产图提示词", "道具资产图提示词", "场景资产图提示词",
 })
 

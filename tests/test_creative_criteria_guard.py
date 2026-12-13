@@ -132,23 +132,9 @@ def test_lock_decision_text_carries_the_criteria_audit():
     assert "缺项" in lock
 
 
-def test_creative_lock_state_field_carries_the_audit():
-    """流水线缝：创意圆桌节点写进 state 的 ``creative_lock`` 带核对结果。
-
-    圆桌子图不是产线终点——下游编剧读的是主状态里的 ``creative_lock``。这里走
-    ``make_creative_rt_node`` 的真实映射（含 focus 初值），确认核对段一路到得 state。
-    """
-    from minimax_h3_prompt.brief_parser import Brief
-    from minimax_h3_prompt.graph import nodes
-
-    model = _ScriptedModel(moderator_replies=["锁定决策：自拟方向。"])
-    graph = roundtable.build_roundtable(
-        model, list(CREATIVE_ROLES), 1, quality_gate=True)
-    brief = Brief(mode="base", variant="FL2VA", duration=5.0, plot="雨夜")
-    out = nodes.make_creative_rt_node(graph, object(), brief)(
-        {"production_plan": "制作计划", "director_brief": "导演阐述"})
-
-    assert qc.AUDIT_HEADER in out["creative_lock"]
+# 本条（creative_lock 流水线缝）随 #409 删：make_creative_rt_node 已下线，
+# 「核对段进 state」这一缝不存在了；quality_criteria 纯函数与主持人接线的
+# 其余用例仍在（导演提示词占位符、persona 判据句、缺项续轮），统一改写留 #411。
 
 
 def test_missing_criteria_trigger_a_focused_round_and_are_named():

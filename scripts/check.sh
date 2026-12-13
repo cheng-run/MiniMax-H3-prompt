@@ -176,6 +176,8 @@ FAST_TESTS=(
   # 定向返工走工作台最高接缝——与 #406/#408 同族，慢一档就退化成「全量才跑到」。
   tests/test_qc_gates_407.py
   tests/test_mainstream_qc_checkpoints_407.py
+  # 圆桌与声音下线（#409，约 4s）：链面/盘面/出站三面机检——与 #406 同族。
+  tests/test_mainstream_roundtable_sound_retired_409.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

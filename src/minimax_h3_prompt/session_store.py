@@ -108,7 +108,7 @@ FRAME_SUBMISSION_KEY = "_frame_submission"
 DIRECTOR_REWRITE_FEEDBACK_KEY = "_director_rewrite_feedback"
 
 _STATE_KEYS = (
-    "production_plan", "director_brief", "creative_lock", "script",
+    "production_plan", "director_brief", "script",
     # 编剧「骨架异议清单」留痕（#401）：剧情层重跑要拿它逐条修订（``graph.nodes`` 的
     # ``_make_screenwriter_node`` 读）。不在白名单 → 中断续跑后异议静默消失，重跑只能
     # 凭空再编一份，与上一轮补全的口径对不上。
@@ -120,7 +120,7 @@ _STATE_KEYS = (
     # 设计端资产清单三键（issue #173 / spec #166 D）同理从常量展开。丢掉它等于续跑后
     # 出词节点退回「本会话无资产清单」，清单校验整条静默失效。
     *ASSET_MANIFEST_KEYS,
-    "identity_lock", "shot_table", "shot_review_lock", "visual_design",
+    "shot_table", "visual_design",
     "fl2va_prompt_bundle", "fl2va_frame_descriptions", "subject_defs",
     # `frame_images` 是关键帧入库记录（role → 用户原路径/正本副本/SHA256）。阶段 2 的
     # 「续跑不再问帧图路径、不重付读图」全靠它（issue #51）：漏登记则组装窗口一断，
@@ -131,7 +131,7 @@ _STATE_KEYS = (
     # 续跑时账上已通过的那段不再过闸门、不再剥帧读图，锚只能从这条键读回；save 时静默
     # 丢掉它，下一段的写段请求就退回「图片是唯一事实源」——桥接链在中断处断掉且不报错。
     "bridge_frame_descriptions",
-    "sound_design", "music", "final_prompt", "_progress",
+    "final_prompt", "_progress",
     # 全片锁定卡（#404）：四字段的整片级产物。不在白名单 → 中断续跑后写段组装器读到
     # 空卡、段词退回逐段重写漂移（裙长/花位/朝向三处实测形态复现），且不报错。
     "film_lock",

@@ -426,21 +426,20 @@ VISUAL_DECISION_HEADER = "【阶段 1 已定的画面决策（本段落笔依据
 def _visual_decision_block_for_request(state: dict, shots: tuple[int, ...] = ()) -> str:
     """请求模板里用的画面决策块：无内容返回空串，有则**自带前后换行**。
 
-    ``shot_review_lock``（分镜圆桌的可生成性结论）与 ``visual_design``（摄影指导的逐镜
-    构图／机位运动／光线／景深）**本来就在 state 里、也在持久化白名单里**，此前只是没人
-    递给写段——长视频每一段只看到分镜表原文，于是「没水平」在长视频上是结构性的（#30
-    记录，``docs/research/2026-09-26-film-language-prompt-sources.md`` P4）。
+    ``visual_design``（摄影指导的逐镜构图／机位运动／光线／景深）**本来就在 state 里、
+    也在持久化白名单里**，此前只是没人递给写段——长视频每一段只看到分镜表原文，
+    于是「没水平」在长视频上是结构性的（#30 记录，见调研 P4）。镜头评审锁定已随
+    分镜圆桌下线（#409），本块只剩画面细化一份。
 
     两份一起、且**整份**注入，理由：
 
-    - 二者都是**全片**产物（视觉基调、全片硬约束、每个镜头的构图）。逐镜切片会把跨段
+    - 它是**全片**产物（视觉基调、全片硬约束、每个镜头的构图）。逐镜切片会把跨段
       一致性所依据的那半切掉——「同一只猫、同一套色温」正是靠这份全片声明立住的。
       故整份送入，靠块首那条「只取本段 Shot N」的纪律约束时间窗，与既有的
       「时间窗外剧情禁区」同形。分镜表之所以逐镜切（``_segment_shot_texts``），是因为
       它是**会被整段照抄的原文**，且那套切法只认 ``[Shot N]`` 标记；画面细化用 markdown
       标题分镜，不在那套切法的适用面内。
-    - 缺任一份只注入另一份（圆桌与摄影指导谁先产出不保证）；两份都缺则整块不出现——
-      **不注入空块、不报错**（设定级重跑与降级路径都可能出现空值）。
+    - 缺它则整块不出现——**不注入空块、不报错**（设定级重跑与降级路径都可能出现空值）。
 
     前后换行在这里一并做完，不另拆一个「只出内容」的函数：本块只有这一个消费者
     （``render_revision_context`` 之所以分成两层，是因为向导的写段前核对块是第二个读者）。
@@ -455,20 +454,16 @@ def _visual_decision_block_for_request(state: dict, shots: tuple[int, ...] = ())
     校验的可判定对照物，要不要给它画面决策得单独裁定——与「词表不进规划师」同一个理由
     （ADR 0007 的「不做」清单）。
     """
-    lock = str(state.get("shot_review_lock", "") or "").strip()
     design = str(state.get("visual_design", "") or "").strip()
-    if not lock and not design:
+    if not design:
         return ""
     scope = "、".join(f"Shot {int(n)}" for n in shots) if shots else "本段时间窗内的镜头"
     lines = [
         VISUAL_DECISION_HEADER,
-        f"下面两份是**全片**产物（含其他时间窗的镜头）：本段只取 {scope} 的内容，"
+        f"下面这份是**全片**产物（含其他时间窗的镜头）：本段只取 {scope} 的内容，"
         f"{FUTURE_EVENTS_DISCIPLINE}（与「时间窗外剧情禁区」同一条纪律）。",
     ]
-    if lock:
-        lines.append(f"镜头评审锁定（分镜圆桌的可生成性结论，含全片硬约束）：\n{lock}")
-    if design:
-        lines.append(f"画面细化（摄影指导：每镜的构图／机位运动／光线／景深）：\n{design}")
+    lines.append(f"画面细化（摄影指导：每镜的构图／机位运动／光线／景深）：\n{design}")
     lines.append(
         f"优先序照旧（{PRIORITY_TIERS}）：这两份与分镜表同属**计划侧**的细化，"
         "故与首帧图冲突一律以画面为准、与修订冲突一律以修订为准。"

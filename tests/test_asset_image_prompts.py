@@ -212,14 +212,14 @@ def test_base_stage1_sends_no_asset_prompt_request(tmp_path, monkeypatch, capsys
     """
     state, requests, roles = _run_stage1(tmp_path, monkeypatch, brief=_brief())
 
-    # 引入资产节点之前的调用水平（spec #77）：12 次、角色固定。用集合断言是因为
-    # 设计/声音两组在组合节点里并发跑，追加顺序不保证。
-    assert len(roles) == 12, f"首尾帧阶段 1 的模型调用数不是 12：{sorted(roles)}"
+    # 圆桌与独立声音下线（#409）后的调用水平：10 次、角色固定。用集合断言是因为
+    # 设计两组在组合节点里并发跑，追加顺序不保证。
+    assert len(roles) == 10, f"首尾帧阶段 1 的模型调用数不是 10：{sorted(roles)}"
     assert set(roles) == {
         "producer", "director", "screenwriter",
         "character_designer", "background_designer", "prop_designer",
         "art_director", "storyboard", "cinematographer",
-        "frame_prompt_engineer", "sound_designer", "composer",
+        "frame_prompt_engineer",
     }, f"首尾帧阶段 1 的调用清单变了：{sorted(set(roles))}"
     assert "image_prompt_engineer" not in roles, "首尾帧阶段 1 仍在校资产图提示词"
     assert not any(_ASSET_HEAD in request for request in requests), \

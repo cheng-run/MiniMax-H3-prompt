@@ -293,7 +293,9 @@ def test_every_rerun_plan_node_has_an_artifact_label():
     """
     planned = {name for spec in SETTING_LAYERS
                for name in stage1_rerun_plan(spec.value).nodes}
-    mainstream_nodes = {"mainstream_shots", "per_shot_prompts"}
+    # 新链面（含 #407 三门节点）：标签表必须与「旧链计划 ∪ 新链节点」逐一对齐。
+    mainstream_nodes = {"mainstream_shots", "per_shot_prompts",
+                        "qc_pre", "qc_post", "qc_sequence"}
     assert planned | mainstream_nodes == set(_NODE_ARTIFACTS), \
         f"重跑计划的节点与产物标签表对不上：{planned ^ set(_NODE_ARTIFACTS)}"
 
@@ -309,13 +311,12 @@ def test_rerun_plan_starts_at_the_layer_node_and_runs_to_the_chain_end():
 
 
 def test_rerun_plan_does_not_promise_ref_only_products_in_base_mode():
-    """base 模式下身份评审与参考一致性节点直接返回空串：列它们等于承诺两份不存在的产物。"""
+    """base 模式下参考一致性节点直接返回空串：列它等于承诺一份不存在的产物。"""
     base = stage1_rerun_plan(LAYER_STORY, mode="base")
     ref = stage1_rerun_plan(LAYER_STORY, mode="ref")
 
-    assert "身份一致性锁定" not in base.artifacts
     assert "参考一致性素材" not in base.artifacts
-    assert "身份一致性锁定" in ref.artifacts and "参考一致性素材" in ref.artifacts
+    assert "参考一致性素材" in ref.artifacts
 
 
 def test_rerun_plan_rejects_a_non_setting_layer():

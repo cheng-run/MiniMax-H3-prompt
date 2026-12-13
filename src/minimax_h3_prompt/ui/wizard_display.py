@@ -398,16 +398,13 @@ def semantic_reference(previous_text: str | None) -> str | None:
 NODE_LABELS = {
     "producer": "制作人",
     "director": "导演",
-    "creative_rt": "创意圆桌",
     "screenwriter": "编剧",
     "parallel_designers": "人物/场景/道具设计",
     "art_director": "美术指导",
     "parallel_image_prompts": "资产图生图提示词",
     "storyboard": "分镜设计",
-    "parallel_decisions": "镜头/身份决策",
     "parallel_visual": "摄影与一致性校验",
     "fl2va_frame_prompts": "首尾帧生图提示词",
-    "parallel_sound": "声音设计与配乐",
     "prompt_engineer": "视频提示词组装",
     "finalize": "终检收尾",
 }

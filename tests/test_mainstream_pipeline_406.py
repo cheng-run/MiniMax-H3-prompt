@@ -136,10 +136,11 @@ def test_mainstream_chain_order_is_the_adr0045_order():
         "mainstream_shots", "qc_pre", "per_shot_prompts",
         "qc_post", "qc_sequence",
     )
-    # 旧链保持可走通：expand 只平行接入，不删圆桌/独立声音/整片组装的链位。
-    for name in ("creative_rt", "parallel_decisions", "parallel_sound",
-                 "prompt_engineer"):
-        assert name in pipeline._LINEAR_CHAIN
+    # #409 全删裁定：旧链的圆桌/独立声音链位一并摘除（共用主干只有一份实现），
+    # 整片组装（prompt_engineer）留 #410——本票只断言它还在，不动它的删除。
+    for name in ("creative_rt", "parallel_decisions", "parallel_sound"):
+        assert name not in pipeline._LINEAR_CHAIN
+    assert "prompt_engineer" in pipeline._LINEAR_CHAIN
 
 
 def test_mainstream_graph_builds_and_routes_only_t2va():
@@ -229,7 +230,8 @@ def test_mainstream_requests_carry_no_deleted_role_system_prompts(workbench):
 
 
 def test_old_chain_t2va_without_switch_still_runs_old_chain(workbench):
-    """expand 不断链：不带开关的 T2VA 会话仍走旧链并产出旧的阶段 1 产物集合。"""
+    """expand 不断链（#409 修订）：不带开关的 T2VA 会话仍走旧链产物面（无逐镜文件），
+    但圆桌口径已随 #409 全删下线——不断的是模式步链面，不是已删节点。"""
     root, model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
@@ -240,8 +242,8 @@ def test_old_chain_t2va_without_switch_still_runs_old_chain(workbench):
     assert {"script.md", "shot-table.md"} <= names
     assert not any(name.startswith("shots/") for name in names), \
         "旧链会话不许长出逐镜文件（那是新链的产物形态，混在一起就是两套口径）"
-    assert any("圆桌主持人" in body for body in model.requests), \
-        "旧链的圆桌口径没了＝旧链被误伤（expand 要求旧链不断）"
+    assert not any("圆桌主持人" in body for body in model.requests), \
+        "旧链出站仍混圆桌口径＝#409 全删没落到旧链（两套口径）"
 
 
 def test_switch_on_non_t2va_variant_is_rejected(workbench):

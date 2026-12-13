@@ -1146,8 +1146,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 反向：白名单里留着已删的键（删除时忘了同步持久化表）。反向核对当场红——
         # 这正是票面 AC「若删除字段，状态声明与持久化契约同步更新」的机读证明。
         "src/minimax_h3_prompt/session_store.py",
-        '"sound_design", "music", "final_prompt", "_progress",',
-        '"sound_design", "music", "final_prompt", "final_report", "_progress",',
+        '"final_prompt", "_progress",',
+        '"final_prompt", "final_report", "_progress",',
         ("tests/test_state_contract.py"
          "::test_every_persisted_key_is_in_the_schema_or_runs_outside_the_graph",),
         "白名单留着一个 schema 里没有、也没登记成「图外」的键＝保存时把它当产物写盘，"
@@ -1197,8 +1197,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 白名单里加回任一已删键：旧会话再保存时它会被**留在文件里**（而不是静默收敛）。
         # 这条钉住「删除也要能续跑」的另一半——残留读回来无害，但必须被后续保存淘汰。
         "src/minimax_h3_prompt/session_store.py",
-        '"sound_design", "music", "final_prompt", "_progress",',
-        '"sound_design", "music", "final_prompt", "shot_duration_warning", "_progress",',
+        '"final_prompt", "_progress",',
+        '"final_prompt", "shot_duration_warning", "_progress",',
         ("tests/test_state_single_sided_fields.py"
          "::test_old_session_files_with_removed_keys_still_resume",),
         "已删键留在白名单＝旧会话里的残留每次保存都被原样抄回去，删了等于没删",
@@ -3809,6 +3809,21 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_shot_review_approve_with_pre_blocking_is_rejected",),
         "阻断复核旁路＝有阻断项仍能通过检查点——"
         "「阻断项不论分数拦截」这条守卫必须咬住（#407）",
+    ),
+    # --- #409 圆桌与声音下线：链面/折叠组三处零残留守卫 ---
+    Mutation(
+        "retired_sound_group_reintroduced",
+        # 把已下线的独立声音折叠组塞回 _PARALLEL_GROUPS：_FOLDED_NODES 由它现推，
+        # 也会跟着长出 sound_designer/composer——「链位、折叠组、产物标签三处都不许
+        # 残留圆桌/声音面」的守卫当场红（两处断言同时红）。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        '    "parallel_visual": ("cinematographer", "reference_consistency"),\n}',
+        '    "parallel_visual": ("cinematographer", "reference_consistency"),\n'
+        '    "parallel_sound": ("sound_designer", "composer"),  # 变异：声音组回流（#409）\n}',
+        ("tests/test_mainstream_roundtable_sound_retired_409.py"
+         "::test_mainstream_chain_has_no_roundtable_or_sound_nodes",),
+        "独立声音折叠组回流＝旧链的圆桌/声音口径复活（两套口径）——"
+        "「链面零残留」这条守卫必须咬住（#409）",
     ),
 )
 

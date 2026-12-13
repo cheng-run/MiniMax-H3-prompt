@@ -88,10 +88,10 @@ def _rendered_labels(build_node, state: dict) -> set[str] | None:
 def _state(brief: Brief) -> dict:
     """哨兵 state：每个键都有值，这样「没传」只会因为节点真的没传，而不是值为空被跳过。"""
     sentinel = {key: "哨兵" for key in (
-        "production_plan", "director_brief", "creative_lock", "script",
+        "production_plan", "director_brief", "script",
         "shot_table", "visual_design", "art_design", "character_design",
-        "background_design", "prop_design", "sound_design", "music",
-        "shot_review_lock", "subject_defs", "identity_lock", "duration_to_stub",
+        "background_design", "prop_design",
+        "subject_defs", "duration_to_stub",
     )}
     sentinel["brief"] = brief
     sentinel["fl2va_prompt_bundle"] = {}
@@ -119,9 +119,6 @@ _CASES = [
     ("storyboard", lambda a: nodes._make_storyboard_node({"storyboard": a}), _BASE),
     ("cinematographer",
      lambda a: nodes._make_cinematographer_node({"cinematographer": a}), _BASE),
-    ("composer", lambda a: nodes._make_composer_node({"composer": a}), _BASE),
-    ("sound_designer",
-     lambda a: nodes._make_sound_designer_node({"sound_designer": a}), _BASE),
     ("art_director", lambda a: nodes._make_art_director_node({"art_director": a}), _BASE),
     ("character_designer",
      lambda a: nodes._make_design_node(

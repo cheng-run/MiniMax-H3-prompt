@@ -62,7 +62,7 @@ def test_screenwriter_node_keeps_augmented_text_and_stores_objections(monkeypatc
         "形式：短叙事（18 秒）\n"
         "第一场 夜 屋内\n动作：她起身走向窗（来源：补全）\n\n"
         "```skeleton-objections\n"
-        '{"objections": [{"scene": "第一场", "problem": "缺动机", "source": "创意锁定"}]}\n'
+        '{"objections": [{"scene": "第一场", "problem": "缺动机", "source": "导演阐述"}]}\n'
         "```\n"
     )
     seen: list[str] = []
@@ -72,14 +72,14 @@ def test_screenwriter_node_keeps_augmented_text_and_stores_objections(monkeypatc
     update = nodes._make_screenwriter_node({"screenwriter": object()})({
         "brief": SHORT_BRIEF,
         "director_brief": "导演补的雨夜",
-        "creative_lock": "圆桌锁定母亲生病",
+        "film_lock": {"appearance": ["圆桌锁定母亲生病"]},
     })
 
     assert "第一场" in update["script"] and "（来源：补全）" in update["script"]
     assert so.OBJECTIONS_FENCE not in update["script"]
-    assert "创意锁定" in update["script_objections"]
-    assert "导演补的雨夜" in seen[0] and "圆桌锁定母亲生病" in seen[0], \
-        "短题面自补所需的上游产物没进编剧请求"
+    assert "导演阐述" in update["script_objections"]
+    assert "导演补的雨夜" in seen[0], \
+        "短题面自补所需的上游产物（导演阐述）没进编剧请求"
 
 
 def test_screenwriter_node_without_block_still_returns_empty_objections(monkeypatch):

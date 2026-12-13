@@ -388,20 +388,22 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
             "crossing the rainy street.",
             "[Shot 2] At 00:02.000, a closer shot as she lowers the umbrella and looks up.",
         ]
+    # 新主干平行链（#406）/ 圆桌声音下线（#409）：判据走 ``is_mainstream_brief``
+    # 这一处。命中时同时给出镜头表独立键与逐镜条目；圆桌与独立声音的字段已随
+    # 节点下线（#409 全删裁定），桩不再为任何路线写它们——桩与真实图同源。
+    from ..brief_parser import is_mainstream_brief
+
+    _mainstream = is_mainstream_brief(brief)
     update: dict[str, Any] = {
         "production_plan": "制作计划：4 秒竖屏短视频，双场景呈现（桩管线）。",
         "director_brief": f"导演阐述：围绕「{brief.plot}」的写实电影感，低饱和冷调（桩管线）。",
-        "creative_lock": "创意锁定：雨夜旧街，人物与旧信（桩管线）。",
         "script": "\n".join(script_lines),
         "character_design": "人物设计：一位成年女性，米色风衣，黑伞（桩管线）。",
         "background_design": "背景设计：雨夜老城街口，霓虹与积水（桩管线）。",
         "prop_design": "道具设计：一把黑伞、一封旧信（桩管线）。",
         "art_design": "美术统筹：冷蓝主调，霓虹点缀，湿反光（桩管线）。",
         "shot_table": "\n".join(shot_lines),
-        "shot_review_lock": "镜头评审锁定：两镜，中景到近景（桩管线）。",
         "visual_design": "画面细化：手持跟随，冷蓝侧逆光，浅景深（桩管线）。",
-        "sound_design": "对白表：无对白。环境声：雨声与脚步声（桩管线）。",
-        "music": "non_diegetic_music：低频弦乐铺底（桩管线）。",
     }
     if route_emits_asset_prompts(brief):
         # 资产图词一件一份，语义名是台账与阶段 1 之间的唯一对号键（D7 §7）：出词
@@ -423,13 +425,11 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
     bundle = _frame_bundle(brief, round_no)
     if bundle is not None:
         update["fl2va_prompt_bundle"] = bundle
-    # 新主干平行链（#406）：桩与真实图同源——开关命中时同时给出镜头表独立键与
-    # 逐镜条目，落盘走 ``jobs._write_stage1_artifacts`` 的真实路径（镜头表落
-    # ``shot-table.md``、逐镜落 ``shots/shot-NN.md``）。判据走
-    # ``is_mainstream_brief`` 这一处，不另抄一份路线判断。
-    from ..brief_parser import is_mainstream_brief
-
-    if is_mainstream_brief(brief):
+    # 新主干平行链（#406）：命中时同时给出镜头表独立键与逐镜条目，落盘走
+    # ``jobs._write_stage1_artifacts`` 的真实路径（镜头表落 ``shot-table.md``、逐镜落
+    # ``shots/shot-NN.md``）。判据复用上面的 ``_mainstream`` 一处结果，
+    # 不另抄一份路线判断。
+    if _mainstream:
         update["mainstream_shot_table"] = "\n".join(shot_lines)
         update["per_shot_prompts"] = _mainstream_per_shot_prompts(brief, round_no)
         # QC 三门报告（#407）：桩与真实图同源——判据走 ``qc_gates`` 同一份纯函数，

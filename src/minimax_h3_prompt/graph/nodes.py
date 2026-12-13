@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable, cast
 
-from langgraph.graph.state import CompiledStateGraph
-
 from .. import image_config, image_routing
 from ..agents import image_prompt_agent_key, run_agent
 from ..asset_manifest import (
@@ -147,7 +145,6 @@ def _make_screenwriter_node(agents: dict) -> Callable:
                 上一版骨架异议=(
                     str(state.get("script_objections") or "") if story_revision else ""),
                 导演阐述=state.get("director_brief", ""),
-                创意锁定=state.get("creative_lock", ""),
             )
         )
         reply = run_agent(agents["screenwriter"], msg)
@@ -172,7 +169,6 @@ def _design_context(state: PipelineState, brief: Brief, layer: str) -> str:
         起步澄清=brief.clarifications,
         设定级修订=setting_revision_block(state, layer),
         导演阐述=state.get("director_brief", ""),
-        创意锁定=state.get("creative_lock", ""),
         分场剧本=state.get("script", ""),
         风格=brief.style,
         参考资产=refs if brief_uses_refs(brief) else "",
@@ -988,9 +984,7 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
                 背景设计=state.get("background_design", ""),
                 美术统筹=state.get("art_design", ""),
                 分镜表=state.get("shot_table", ""),
-                镜头评审锁定=state.get("shot_review_lock", ""),
                 画面细化=state.get("visual_design", ""),
-                身份一致性锁定=state.get("identity_lock", ""),
                 # state 里的值是动态的：先当 list 看（cast 只影响类型），
                 # 再只收字符串条目——别让一处坏形状把 join 炸掉。
                 质检问题="\n".join(
@@ -1048,7 +1042,6 @@ def _make_art_director_node(agents: dict) -> Callable:
             原始剧情=brief.plot,
             起步澄清=brief.clarifications,
             导演阐述=state.get("director_brief", ""),
-            创意锁定=state.get("creative_lock", ""),
             分场剧本=state.get("script", ""),
             人物设计=state.get("character_design", ""),
             背景设计=state.get("background_design", ""),
@@ -1200,10 +1193,10 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
     逐镜词只许逐字引用锁定句，不另立第二份身份设定（ADR 0045 设计分两层）。
     缺陷按镜轮转分配（``segment_index`` 以镜号-1 计），与段轮转同纪律。
 
-    声音事实取自**分场剧本**（#408 写词口径切换）：新链没有独立声音节点，旧链
-    ``parallel_sound`` 的环境声/对白事实只能从编剧的分场剧本里取——把取数挂在
-    新链不存在的键上，声音描述就会静默消失（#406 实现在 ``sound_design`` 上恒空，
-    就是这一形态）。逐镜声音写进该镜词，配乐意图只进全片锁定。
+    声音事实取自**分场剧本**（#408 写词口径切换，取数链本票不动）：独立声音节点
+    已下线（#409），环境声/对白事实只能从编剧的分场剧本里取——把取数挂在不存在的
+    键上，声音描述就会静默消失（#406 实现在已退役键上恒空，就是这一形态）。逐镜
+    声音写进该镜词，配乐意图只进全片锁定。
     """
     from ..film_lock import FilmLockCard, render_readonly_block
 
@@ -1429,23 +1422,6 @@ def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
     return {"number": shot_number, "prompt": prompt}
 
 
-def _make_roundtable_node(rt: CompiledStateGraph, lock_field: str, topic: str,
-                          context_getter: Callable[[PipelineState], str]) -> Callable:
-    def node(state: PipelineState) -> dict:
-        result = rt.invoke({
-            "discussion": [],
-            "round": 1,
-            "topic": topic,
-            "context": context_getter(state),
-            "lock": "",
-            # 创意圆桌的判据缺项由主持人写入、下一轮发言者读取（#402）；
-            # 其他圆桌不产 focus，初值空串让状态键始终存在。
-            "focus": "",
-        })
-        return {lock_field: result.get("lock", "")}
-    return node
-
-
 def _make_cinematographer_node(agents: dict) -> Callable:
     def node(state: PipelineState) -> dict:
         brief: Brief = state["brief"]
@@ -1453,7 +1429,6 @@ def _make_cinematographer_node(agents: dict) -> Callable:
             原始剧情=brief.plot,
             起步澄清=brief.clarifications,
             镜头表=state.get("shot_table", ""),
-            镜头评审锁定=state.get("shot_review_lock", ""),
         )
         return {"visual_design": run_agent(agents["cinematographer"], msg)}
     return node
@@ -1474,28 +1449,9 @@ def _make_reference_consistency_node(agents: dict) -> Callable:
             参考资产=refs, 美术设计=state.get("art_design", ""),
             人物设计=state.get("character_design", ""),
             背景设计=state.get("background_design", ""),
-            道具设计=state.get("prop_design", ""), 一致性锁定=state.get("identity_lock", ""),
+            道具设计=state.get("prop_design", ""),
         )
         return {"subject_defs": run_agent(agents["reference_consistency"], msg)}
-    return node
-
-
-def _make_sound_designer_node(agents: dict) -> Callable:
-    def node(state: PipelineState) -> dict:
-        brief: Brief = state["brief"]
-        msg = "请给出对白表与环境声：\n" + _ctx(
-            画面细化=state.get("visual_design", ""),
-            分场剧本=state.get("script", ""),
-            对白语言=f"{brief.language}（对白原文必须保留）" if brief.language else "",
-        )
-        return {"sound_design": run_agent(agents["sound_designer"], msg)}
-    return node
-
-
-def _make_composer_node(agents: dict) -> Callable:
-    def node(state: PipelineState) -> dict:
-        msg = "请给出 non_diegetic_music 素材：\n" + _ctx(画面细化=state.get("visual_design", ""))
-        return {"music": run_agent(agents["composer"], msg)}
     return node
 
 
@@ -1577,21 +1533,18 @@ def _make_prompt_engineer_node(agents: dict) -> Callable:
                 背景设计=state.get("background_design", ""),
                 道具设计=state.get("prop_design", ""),
                 画面细化=state.get("visual_design", ""),
-                对白与环境声=state.get("sound_design", ""),
-                配乐=state.get("music", ""),
+                分场剧本=state.get("script", ""),
             )
         return head + "\n" + _ctx(
             关键帧锚定=fl2va_ctx,
             锚定规则=anchor_rule,
             镜头表=state.get("shot_table", ""),
-            镜头评审锁定=state.get("shot_review_lock", ""),
             统筹美术设计=state.get("art_design", ""),
             人物设计=state.get("character_design", ""),
             背景设计=state.get("background_design", ""),
             道具设计=state.get("prop_design", ""),
             画面细化=state.get("visual_design", ""),
-            对白与环境声=state.get("sound_design", ""),
-            配乐=state.get("music", ""),
+            分场剧本=state.get("script", ""),
             subject_definitions_素材=state.get("subject_defs", "") if brief.mode == "ref" else "",
             # 编号登记 + 指称纪律（issue #41）：语义名为主、<Picture N> 格式处兜底、
             # 画面描述以生图提示词为描述主体（素材画面事实）。
@@ -1655,8 +1608,6 @@ def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, C
         "storyboard": _make_storyboard_node(agents),
         "cinematographer": _make_cinematographer_node(agents),
         "reference_consistency": _make_reference_consistency_node(agents),
-        "sound_designer": _make_sound_designer_node(agents),
-        "composer": _make_composer_node(agents),
         # 新主干两节点（#406）：只在新链的链上出现，旧链不装——装进 ``make_nodes``
         # 全表是为了 ``_combined_node`` 按链位名取实现时两条链共用一张表；
         # 旧链的链上没有这两个名字，构造了也不会被调用（死构造的成本是一次
@@ -1673,36 +1624,6 @@ def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, C
         "finalize": _make_finalize_node(),
     }
     return nodes
-
-
-def make_creative_rt_node(rt, model, brief) -> Callable:
-    return _make_roundtable_node(
-        rt, "creative_lock", "锁定创意方向、情绪基调、任务类型与叙事节奏",
-        lambda s: _ctx(原始剧情=brief.plot, 起步澄清=brief.clarifications,
-                       制作计划=s.get("production_plan", ""), 导演阐述=s.get("director_brief", "")))
-
-
-def make_shot_rt_node(rt, model, brief) -> Callable:
-    return _make_roundtable_node(
-        rt, "shot_review_lock", "评审镜头表的可生成性并锁定镜头方案",
-        lambda s: _ctx(原始剧情=brief.plot, 起步澄清=brief.clarifications,
-                       镜头表=s.get("shot_table", ""), 美术设计=s.get("art_design", ""),
-                       时长=f"{s['duration']}s"))
-
-
-def make_identity_rt_node(rt, model, brief) -> Callable:
-    # 身份圆桌锁的是角色/场景与 `<Picture N>` 的映射，只在有参考素材的路线成立（#103 判据）。
-    if not route_emits_asset_prompts(brief):
-        return lambda s: {"identity_lock": ""}
-    return _make_roundtable_node(
-        rt, "identity_lock", "锁定角色/场景身份定义与 <Picture N> 映射",
-        # 参考资产从 state 现算（issue #41）：<Picture N> 映射正是本圆桌的锁定对象，
-        # 向导多参路线的登记要到资产图提示词产出后才存在，构造时抄一份就是空的。
-        lambda s: _ctx(统筹美术设计=s.get("art_design", ""),
-                       人物设计=s.get("character_design", ""),
-                       背景设计=s.get("background_design", ""),
-                       道具设计=s.get("prop_design", ""),
-                       参考资产=_ref_assets_block(s, brief) or "（无）"))
 
 
 def _same_value(left, right) -> bool:

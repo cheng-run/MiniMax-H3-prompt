@@ -216,7 +216,7 @@ def test_stage1_job_emits_the_documented_events(workbench):
                   if event["payload"]["status"] == "done"]
     # 节点级开始/结束成对出现：链上每个节点一次 started、一次 done。
     assert started_nodes == done_nodes
-    assert "producer" in started_nodes and "parallel_sound" in started_nodes
+    assert "producer" in started_nodes and "fl2va_frame_prompts" in started_nodes
     # elapsed_ms 是可选的：没有产出的节点（基础路线的 parallel_image_prompts）不回调，
     # 只能靠「图前进」收尾，没有起点可算耗时；有它的必须是非负整数。
     with_elapsed = [event["payload"]["elapsed_ms"] for event in progress

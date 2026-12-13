@@ -110,7 +110,7 @@ def _session(tmp_path, *, status: str, revisions: list[dict],
     """造一个带累积清单的续接现场：阶段 1 已产出关键帧产物，清单里已有旧修订。
 
     ``stage1_running`` 那份就是 ``_resume_stage1`` 的真实现场（默认断在 ``parallel_visual``；
-    ``last_node`` 传 ``parallel_sound`` 则是「节点全跑完、只差收尾没落盘」的现场）；
+    ``last_node`` 传 ``fl2va_frame_prompts`` 则是「节点全跑完、只差收尾没落盘」的现场）；
     ``awaiting_frames`` 那份是「阶段 1 完成、等帧图」的现场。
     """
     gen = tmp_path / "sessions" / "某主题" / "GEN001"
@@ -190,13 +190,13 @@ def test_resumed_awaiting_session_offers_the_revision_loop(tmp_path, monkeypatch
 def test_resume_stage1_with_all_nodes_done_still_reaches_the_loop(tmp_path, monkeypatch, capsys):
     """节点全跑完、只差收尾没落盘的续接也要有修改入口（同日实测的第三处同类接线）。
 
-    现场：``_save_progress`` 在**最后一个节点**完成时就记下 ``parallel_sound``，随后
-    ``common_sense_qa``（默认开，最多 2 轮 LLM，好几分钟）期间中断 → 会话停在
-    ``stage1_running`` 而链上已无下一节点。此前这条路径 ``_resume_stage1`` 直接返回会话：
-    提示词不展示、意见提不了，状态还一直挂在「可续接」上。
+    现场：``_save_progress`` 在**最后一个节点**完成时就记下链尾节点（#409 后为
+    ``fl2va_frame_prompts``），随后 ``common_sense_qa``（默认开，最多 2 轮 LLM，
+    好几分钟）期间中断 → 会话停在 ``stage1_running`` 而链上已无下一节点。此前这条路径
+    ``_resume_stage1`` 直接返回会话：提示词不展示、意见提不了，状态还一直挂在「可续接」上。
     """
     session = _session(tmp_path, status=session_store.STATUS_STAGE1_RUNNING,
-                       revisions=[_rev(1, EXISTING)], last_node="parallel_sound")
+                       revisions=[_rev(1, EXISTING)], last_node="fl2va_frame_prompts")
     _scripted(monkeypatch, prompts=["1", NEW, ""], confirms=[True, False])
     requests = _fake_llm(monkeypatch)
     # 这条路径手上没有 run_stage1 的返回值 → 重出时**就地**建 model/agents，必须打桩：

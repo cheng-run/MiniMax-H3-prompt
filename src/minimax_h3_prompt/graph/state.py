@@ -32,7 +32,6 @@ class PipelineState(TypedDict, total=False):
     # 前期（串行）
     production_plan: str  # 制片
     director_brief: str  # 导演
-    creative_lock: str  # 创意会（圆桌 1）锁定
     script: str  # 编剧
     # 编剧「骨架异议清单」留痕（#401）：短题面自补时编剧记下哪些骨架问题、缺口补了什么
     # 来源，供下一轮修订（剧情层重跑）消费。**必须在这里声明**：LangGraph 只搬运 schema
@@ -56,24 +55,19 @@ class PipelineState(TypedDict, total=False):
     character_asset_manifest: list  # 人物母版清单（粒度到张；空表＝本轮不产母版）
     prop_asset_manifest: list  # 道具母版清单
     scene_asset_manifest: list  # 场景母版清单
-    identity_lock: str  # 一致性对齐会（圆桌 3）锁定
 
-    # 视觉（分镜 → 并行决策 → 并行制作）
+    # 视觉（分镜 → 并行制作）
     shot_table: str  # 分镜
     # 这里曾声明 ``shot_duration_warning``（均分警告）。它只有写者没有读者，
     # 于 #334 删除：警告本来就会打控制台（``[警告] 分镜时长仍是均分``），写进 state
     # 的那一份只被 ``output/stages/*.txt`` 抄成一段给人读的文本——那条路走的是
     # ``StageSaver`` 对任意字符串字段的通用落盘，不需要 schema 里有这个键。
-    shot_review_lock: str  # 镜头评审会（圆桌 2）锁定
     visual_design: str  # 摄影指导
     fl2va_prompt_bundle: dict  # FL2VA 融合首帧/尾帧提示词
     fl2va_frame_descriptions: list[dict]  # 真实首尾帧图片的 qwen3.7-plus 读图描述（阶段 2 注入）
     frame_images: list[dict]  # 已入库关键帧图片追溯记录（copy_frame_image 结果）
     subject_defs: str  # 参考资产与一致性（subject_definitions 素材）
 
-    # 声音（并行）
-    sound_design: str  # 对白表 + 环境声
-    music: str  # 配乐
     # 全片锁定卡（#404，父 spec #400）：音乐意图/排除清单/造型锁定/介质缺陷分配四字段
     # 合并的一张整片级产物，由美术统筹节点登记、写段组装器逐字注入官方字段。**必须在这里
     # 声明**：LangGraph 只搬运 schema 里声明过的键，漏声明就是「美术统筹写了、写段读不到」
