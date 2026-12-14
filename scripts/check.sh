@@ -185,6 +185,9 @@ FAST_TESTS=(
   # 状态单边字段契约（#334/#410 复审）：两条墓碑用例保证已删字段与已删工厂
   # 不复活——原先只在 full 跑，#410 删符号后 fast 全绿、full 才炸（复审阻断项）。
   tests/test_state_single_sided_fields.py
+  # 已删符号墓碑扫描（retro 2026-12-14）：#405 八票删符号后残引用在 full 才爆的
+  # 同形事故从秒级拦——本条考的是「扫描器坏了也不红」自检，不是全量条目。
+  tests/test_retired_symbol_guard.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

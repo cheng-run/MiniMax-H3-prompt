@@ -3905,6 +3905,19 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「墓碑断言」这条守卫必须咬住（#405 复审补）",
     ),
     Mutation(
+        "retired_symbol_guard_disabled",
+        # 符号表清空＝扫描开关关：主用例的非空断言必须红（「扫描器坏了也不红」
+        # 在这里露头）。锚在元组声明首字，只改声明首行、其余四行符号条目留着——
+        # 清空到 () 可达 _WORD 的 zip 构造也安全（构建期不炸，炸只该在守卫上炸）。
+        "tests/test_retired_symbol_guard.py",
+        'RETIRED_SYMBOLS: tuple[str, ...] = (',
+        'RETIRED_SYMBOLS: tuple[str, ...] = ()  # 变异：扫描开关关（retro 补）\n_ = (',
+        ("tests/test_retired_symbol_guard.py"
+         "::test_no_retired_symbol_outside_tombstone_files",),
+        "符号表清空后主用例仍绿＝守卫是摆设（扫描器坏了也不红的 sibling）——"
+        "retro 2026-12-14 补",
+    ),
+    Mutation(
         "old_chain_regrows_sound_node",
         # 把独立声音链位塞回旧链尾：链面零残留用例同时红（旧链断言点名它）。
         "src/minimax_h3_prompt/graph/pipeline.py",

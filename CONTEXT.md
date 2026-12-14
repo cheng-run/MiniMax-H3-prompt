@@ -37,6 +37,7 @@
 
 - 路线能力判据的**唯一真源**是 `brief_parser` 的 `route_emits_asset_prompts` / `route_emits_frame_prompts` / `director_frame_variant`；节点早退、会话过滤与产物出站都从这三处派生，别在别处写裸 `mode` 比较。
 - 阶段 1 每节点产物落 `output/stages/<节点>.txt`，向导另把 state 增量写进 `session-state.json`（`on_step_done`），中断可续。
+- **链定义真源指针**：阶段 1 两条链（旧 `_STAGE1_CHAIN` 与新主干 `_MAIN_STREAM_STAGE1_CHAIN`）定义在 `graph/pipeline.py` 的链常量区，选链判据只有 `brief_parser.is_mainstream_brief` 一处（开关＋`base`＋`T2VA`）——问「现在管线怎么走」先读那两处常量，不必重扫全图。
 - **用户修订**与**修订台账**只属于首尾帧链的人机修改循环（`frame-rounds.jsonl`）：多参的设计改走**素材循环**，导演台只有画面级修改。
 
 ### 1. 路线 A：首尾帧链（base）终端流程
