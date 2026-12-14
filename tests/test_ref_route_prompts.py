@@ -1,11 +1,12 @@
-"""多参（ref2va）路线贯通测试（issue #41）：≤15 秒直出官方 ref 六段式视频提示词。
+"""多参（ref2va）路线贯通测试（issue #41，#410 翻面订正）：整片组装出口已删，编号登记住阶段 1。
 
 接缝（spec #39 Testing Decisions 的既有缝，扩 mode=\"ref\"）：
 
-1. **结构化产物出口**：打桩 LLM 跑阶段 1+2 → 六段式视频提示词 + N 资产提示词，
+1. **登记接缝**：打桩 LLM 跑阶段 1 → N 资产提示词 + 编号登记（语义名 + `<Picture N>` + 生图提示词），
    请求里带**编号登记**（语义名 + `<Picture N>` + 生图提示词）与指称纪律；
-2. **校验层**：N 张 `<Picture N>` 覆盖式校验在阶段 2 质检里**真接线**（缺一张就触发
-   修复轮）——「规则在、接线不在」是本仓七次同族的惯犯形态，光测校验器不够。
+2. **校验层**：N 张 `<Picture N>` 覆盖式校验（``validate_ref``）对登记逐张判
+   ``PICTURE_UNUSED``——缺一张就报得出；整片质检修复轮随 #410 出口一并删除
+   （ADR 0045 决定 4），不再钉「触发修复轮」这条已删行为。
 
 登记编号按**剧本出场顺序**（编号即叙事顺序）；画面描述以**生图提示词**为描述主体
 （素材画面事实规则）。全部 LLM 调用打桩（历史教训：暗读真 key 的用例只在本机能过）。
@@ -20,7 +21,7 @@ from minimax_h3_prompt import model_factory
 from minimax_h3_prompt.asset_manifest import MANIFEST_FENCE
 from minimax_h3_prompt.brief_parser import Brief, RefItem
 from minimax_h3_prompt.generation import REF_WORKFLOW_NAME, ref_asset_registry
-from minimax_h3_prompt.graph import nodes, pipeline, roundtable
+from minimax_h3_prompt.graph import nodes, pipeline
 from minimax_h3_prompt.tools.h3_validator import REF_SECTIONS, validate_ref
 from minimax_h3_prompt.tools.ref_metadata import to_tuple
 
@@ -45,10 +46,11 @@ EXPECTED_NUMBERING = [
     (1, "红裙女孩"), (2, "秋日庭院"), (3, "青铜钥匙"), (4, "蓝衫少年"),
 ]
 
-_REF_HEAD = "请按官方规范组装最终 H3 提示词（模式 ref"
 _DEFS_HEAD = "请给出 subject_definitions 与 retention_analysis 素材"
 
-# 六段式正样本（打桩回复）：语义名为主指称、<Picture N> 在格式处兜底，四张登记图全覆盖。
+# 六段式正样本（校验器夹具新面，#410 翻面订正）：整片组装出口已删后这份底本
+# 不再是某次模型回复，而是喂给 ``validate_ref`` 的固定文本——钉「登记四张全绿」
+# 与「缺一张报 PICTURE_UNUSED」两条判据面，语义名主指称、<Picture N> 格式兜底。
 def _six_section_prompt(include: tuple[int, ...] = (1, 2, 3, 4)) -> str:
     pics = set(include)
     definitions = {
@@ -105,17 +107,16 @@ def _brief() -> Brief:
     return Brief(mode="ref", variant="T2VA", duration=5.0, style="写实", plot=TOPIC)
 
 
-def _run_pipeline(tmp_path, monkeypatch, *, first_video_prompt: str | None = None,
-                  checkpoint_dir=None, brief: Brief | None = None):
-    """打桩跑阶段 1+2，返回 ``(final_state, prompt, 全部出站请求, prompt_engineer 调用次数)``。
+def _run_stage1(tmp_path, monkeypatch, *, brief: Brief | None = None):
+    """打桩跑阶段 1（#410 后整片阶段 2 已删，见文件头订正），返回 (state, 全部出站请求)。
 
-    ``first_video_prompt``：prompt_engineer 的首回复（默认完整六段式）。传缺一张图的版本
-    可以让质检修复轮真的跑起来——修复轮能不能发现「缺 <Picture 4>」，正是 N 张登记
-    是否接进校验的物证。
+    编号登记的两个现行面都从这条真链上长出来：``reference_consistency`` 节点的
+    请求（``_DEFS_HEAD`` 起头）与 ``ref_asset_registry`` 对产出 state 的现算。
+    用户显式登记（brief.refs）走同一条链——阶段 1 入口先把 ``brief.refs`` 封进
+    ``ref_meta``，登记派生只认它、不按剧本出场顺序重排（缺口 4 的现行形态）。
     """
     brief = brief or _brief()
     requests: list[str] = []
-    prompt_engineer_calls: list[str] = []
     replies = {
         "请完成人物形象设计": "人物设计正文" + _manifest_block(
             [name for name, _prompt in _ASSETS[0][3]]),
@@ -131,15 +132,6 @@ def _run_pipeline(tmp_path, monkeypatch, *, first_video_prompt: str | None = Non
         for _node, kind, _out, assets in _ASSETS:
             if "各生成一条可直接复制的生图提示词" in message and f"请为{kind}" in message:
                 return _assets_json(assets)
-        # 主组装请求与质检修复轮都走 prompt_engineer：修复轮数得出来，才知道 N 张登记
-        # 真的接进了校验（缺图不修复＝接线断了）。
-        if message.startswith(_REF_HEAD) or "请修正后重新输出完整提示词" in message:
-            prompt_engineer_calls.append(message)
-            if len(prompt_engineer_calls) == 1 and first_video_prompt is not None:
-                return first_video_prompt
-            return _six_section_prompt()
-        if message.startswith("质检以下 H3 提示词"):
-            return "建议补全缺失素材定义。"
         if message.startswith(_DEFS_HEAD):
             return "subject_definitions 与 retention_analysis 素材草稿"
         if message.startswith("请写出分场剧本"):
@@ -151,15 +143,12 @@ def _run_pipeline(tmp_path, monkeypatch, *, first_video_prompt: str | None = Non
         return "上游产物正文"
 
     monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
-    monkeypatch.setattr(pipeline, "run_agent", fake_run_agent)
-    monkeypatch.setattr(roundtable, "_invoke", lambda role, model, msgs: "已锁定")
-    monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
+    monkeypatch.setattr(
+        model_factory, "build_chat_model", lambda: object())
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
 
-    state, model, _agents = pipeline.run_stage1(brief, _config())
-    final_state, prompt = pipeline.run_stage2(state, brief, _config(), model=model,
-                                              checkpoint_dir=checkpoint_dir)
-    return final_state, prompt, requests, prompt_engineer_calls
+    state, _model, _agents = pipeline.run_stage1(brief, _config())
+    return state, requests
 
 
 # ---------------------------------------------------------------------------
@@ -168,17 +157,22 @@ def _run_pipeline(tmp_path, monkeypatch, *, first_video_prompt: str | None = Non
 
 def test_stage1_defs_request_carries_numbered_registry(tmp_path, monkeypatch):
     """reference_consistency 的请求带**编号登记**——编号按剧本出场顺序，不按枚举顺序。"""
-    _final, _prompt, requests, _calls = _run_pipeline(tmp_path, monkeypatch)
+    _state, requests = _run_stage1(tmp_path, monkeypatch)
     defs_req = next(r for r in requests if r.startswith(_DEFS_HEAD))
     positions = [defs_req.find(f"<Picture {n}>：{name}") for n, name in EXPECTED_NUMBERING]
     assert all(p >= 0 for p in positions), f"请求缺少编号登记：\n{defs_req}"
     assert positions == sorted(positions), "登记条目未按剧本出场顺序排列"
 
 
-def test_prompt_engineer_request_carries_image_prompts_as_descriptions(tmp_path, monkeypatch):
-    """画面描述以**生图提示词**为描述主体：登记条目带生图提示词正文与素材画面事实纪律。"""
-    _final, _prompt, requests, _calls = _run_pipeline(tmp_path, monkeypatch)
-    req = next(r for r in requests if r.startswith(_REF_HEAD))
+def test_defs_request_carries_image_prompts_as_descriptions(tmp_path, monkeypatch):
+    """画面描述以**生图提示词**为描述主体：登记条目带生图提示词正文与素材画面事实纪律。
+
+    原断言扫的是整片组装请求（``prompt_engineer``，#410 已删）——登记渲染的唯一
+    现行消费者是 ``reference_consistency`` 节点（``_ref_assets_block``），断言面
+    改扫它的请求，纪律词与登记条目两层都钉住。
+    """
+    _state, requests = _run_stage1(tmp_path, monkeypatch)
+    req = next(r for r in requests if r.startswith(_DEFS_HEAD))
     assert "人物·红裙女孩专属生图提示词" in req
     assert "场景·秋日庭院专属生图提示词" in req
     assert "生图提示词" in req
@@ -197,31 +191,38 @@ def test_prompt_engineer_request_carries_image_prompts_as_descriptions(tmp_path,
 # 2. 结构化产物出口：≤15 秒直出一份 ref 六段式，校验全绿
 # ---------------------------------------------------------------------------
 
-def test_direct_ref_six_section_prompt_is_green(tmp_path, monkeypatch):
-    """阶段 2 直出一份六段式（六段落齐全），按 N 张登记校验全绿。"""
-    final_state, prompt, _requests, calls = _run_pipeline(tmp_path, monkeypatch)
+def test_six_section_prompt_is_green_against_stage1_registry(tmp_path, monkeypatch):
+    """六段式底本对阶段 1 现算登记全绿：登记真源与校验器同口径（#410 翻面）。
+
+    原断言走「阶段 2 直出一份六段式、零修复轮」——整片出口与质检精修环随
+    #410 一并删除（ADR 0045 决定 4）后该行为不存在；底本改喂校验器直测，
+    登记仍取阶段 1 真链现算的 ``ref_asset_registry``，两边任一边漂移本条即红。
+    """
+    state, _requests = _run_stage1(tmp_path, monkeypatch)
+    registry = ref_asset_registry(state, _brief())
+    assert [(r.picture, r.name) for r in registry] == EXPECTED_NUMBERING
+    prompt = _six_section_prompt()
     for header in REF_SECTIONS:
         assert f"{header}:" in prompt
-    registry = ref_asset_registry(final_state, _brief())
-    assert [(r.picture, r.name) for r in registry] == EXPECTED_NUMBERING
     issues = validate_ref(prompt, duration=5.0, ref_meta=to_tuple(registry))
     assert errors_of(issues) == [], [i.code for i in issues]
-    assert len(calls) == 1  # 全绿时不该进修复轮
 
 
-def test_missing_registry_picture_triggers_repair_round(tmp_path, monkeypatch):
-    """缺一张登记图 → 阶段 2 质检用 N 张登记发现 PICTURE_UNUSED 并触发修复。
+def test_missing_registry_picture_is_flagged_unused(tmp_path, monkeypatch):
+    """缺一张登记图 → ``validate_ref`` 按 N 张登记报 PICTURE_UNUSED（#410 翻面）。
 
-    这条是「校验器扩 N 张**真接线**」的物证：ref_meta 不接 N 素材登记的话，
-    缺图照样放行、修复轮根本不会发生。
+    原断言是「触发质检修复轮」——修复轮随整片出口删除，不复存在。这条现行面：
+    登记 4 张而底本只定义 3 张时，校验器点名 ``<Picture 4>`` 未被引用；
+    ref_meta 接空或判据被删时本条当场红，与原「接线断了就抓不住」同一守卫目的。
     """
-    final_state, prompt, _requests, calls = _run_pipeline(
-        tmp_path, monkeypatch, first_video_prompt=_six_section_prompt(include=(1, 2, 3)))
-    assert len(calls) >= 2, "缺 <Picture 4> 未触发质检修复轮（N 张登记没接进校验）"
-    assert "PICTURE_UNUSED" in calls[1]
-    registry = ref_asset_registry(final_state, _brief())
-    issues = validate_ref(prompt, duration=5.0, ref_meta=to_tuple(registry))
-    assert errors_of(issues) == [], [i.code for i in issues]
+    state, _requests = _run_stage1(tmp_path, monkeypatch)
+    registry = ref_asset_registry(state, _brief())
+    issues = validate_ref(
+        _six_section_prompt(include=(1, 2, 3)), duration=5.0,
+        ref_meta=to_tuple(registry))
+    assert "PICTURE_UNUSED" in errors_of(issues)
+    message = next(i.message for i in issues if i.code == "PICTURE_UNUSED")
+    assert "<Picture 4>" in message
 
 
 # ---------------------------------------------------------------------------
@@ -256,26 +257,42 @@ def test_legacy_workflow_63_name_is_gone_from_user_facing_files():
 # 4. 复审修复的钉子（issue #41 复审 F2/F3、补扫与完整性批判的缺口）
 # ---------------------------------------------------------------------------
 
-def test_stage2_in_graph_agents_receive_registry_ref_meta(tmp_path, monkeypatch):
-    """图内 agent 装配吃 N 登记（复审 F2）：``validate_h3_prompt`` 工具闭包的 ref_meta
-    不是空的——装配期盲则 prompt_engineer 铁律「必须调工具终检」查不出缺图。"""
-    captured: list[list] = []
-    real_build = pipeline.build_role_agents
+def test_in_graph_tool_closure_carries_registry_ref_meta():
+    """图内 agent 工具闭包吃 N 登记（复审 F2 的现行形态，#410 翻面）。
 
-    def spy_build(model, refs, mode, duration, variant):
-        captured.append((list(refs), mode))
-        return real_build(model, refs, mode, duration, variant)
+    原断言走「阶段 2 图内装配 + QA 轮装配各拿一份登记」——整片两段装配随
+    #410 出口删除不复存在。现行真源只剩 ``agents._make_tools`` 一处：refs 进
+    闭包后 ``list_reference_assets`` 渲染的清单与 ``validate_h3_prompt`` 的
+    N 张覆盖判定都认它。断言面改直调该工厂的两支工具：清单逐条在、缺图
+    报 ``PICTURE_UNUSED``——闭包接空时两条立红。
+    """
+    from minimax_h3_prompt.agents import _make_tools
 
-    monkeypatch.setattr(pipeline, "build_role_agents", spy_build)
-    _final, _prompt, _requests, _calls = _run_pipeline(tmp_path, monkeypatch)
-    carried = [refs for refs, mode in captured if refs]
-    assert len(carried) >= 2, "阶段 2 的图内装配与 QA 轮装配都要拿到登记"
-    for refs in carried:
-        assert [(r.picture, r.name) for r in refs] == EXPECTED_NUMBERING
+    refs = [
+        RefItem(picture=1, name="红裙女孩", description="人物·红裙女孩专属生图提示词"),
+        RefItem(picture=2, name="秋日庭院", description="场景·秋日庭院专属生图提示词"),
+        RefItem(picture=3, name="青铜钥匙", description="道具·青铜钥匙专属生图提示词"),
+        RefItem(picture=4, name="蓝衫少年", description="人物·蓝衫少年专属生图提示词"),
+    ]
+    tools = {tool.name: tool for tool in _make_tools(refs, "ref", 5.0, "T2VA", "qa")}
+    assert "list_reference_assets" in tools and "validate_h3_prompt" in tools
+
+    listing = tools["list_reference_assets"].func()
+    for n, name in EXPECTED_NUMBERING:
+        assert f"<Picture {n}>：{name}" in listing
+
+    reported = tools["validate_h3_prompt"].func(
+        _six_section_prompt(include=(1, 2, 3)))
+    assert "PICTURE_UNUSED" in reported
 
 
-def test_brief_file_user_registry_flows_into_validation(tmp_path, monkeypatch):
-    """brief 文件流程：用户登记的编号/描述进 ref_meta，不被出场顺序派生改写（缺口 4）。"""
+def test_user_registry_is_not_rewritten_by_occurrence_order(tmp_path, monkeypatch):
+    """用户显式登记的编号/描述不被剧本出场顺序派生改写（缺口 4 的现行形态）。
+
+    原断言读阶段 2 终态的 ``ref_meta``——整片终态随 #410 删除。现行面：
+    ``ref_asset_registry`` 对带 ``brief.refs`` 的 brief 直接回用户登记（编号与
+    描述原样，不按剧本出场序重排），且在阶段 1 真链上同样成立。
+    """
     user_refs = [
         RefItem(picture=4, name="用户四号", description="用户写的四"),
         RefItem(picture=1, name="用户一号", description="用户写的一"),
@@ -284,46 +301,35 @@ def test_brief_file_user_registry_flows_into_validation(tmp_path, monkeypatch):
     ]
     brief = Brief(mode="ref", variant="T2VA", duration=5.0, style="写实", plot=TOPIC,
                   refs=user_refs)
-    final_state, prompt, _requests, calls = _run_pipeline(tmp_path, monkeypatch, brief=brief)
-    assert final_state["ref_meta"] == [
+    state, _requests = _run_stage1(tmp_path, monkeypatch, brief=brief)
+    expected = [
         (1, "用户一号", "用户写的一"), (2, "用户二号", "用户写的二"),
         (3, "用户三号", "用户写的三"), (4, "用户四号", "用户写的四"),
     ]
-    assert len(calls) == 1  # 打桩提示词与用户登记的 1..4 对齐，全绿不进修复轮
-
-
-def test_stage2_checkpoint_resume_keeps_registry_ref_meta(tmp_path, monkeypatch):
-    """断点续跑分支也把 N 登记灌进 ref_meta 并能触发修复（缺口 8）。
-
-    删掉 pipeline.run_stage2 里 merged["ref_meta"] 那行，本用例必须红——
-    断点路径此前会带着阶段 1 的旧 ref_meta 进质检。
-    """
-    from minimax_h3_prompt.stage2_checkpoint import save_checkpoint
-
-    ckpt = tmp_path / "ckpt"
-    ckpt.mkdir()
-    # 断点里存一份缺 <Picture 4> 的初稿：续跑的质检要用 N 登记发现并修复它
-    save_checkpoint(ckpt, prompt_draft=_six_section_prompt(include=(1, 2, 3)))
-    final_state, prompt, _requests, calls = _run_pipeline(
-        tmp_path, monkeypatch, checkpoint_dir=ckpt)
-    assert final_state["ref_meta"] == [
-        (1, "红裙女孩", "人物·红裙女孩专属生图提示词"),
-        (2, "秋日庭院", "场景·秋日庭院专属生图提示词"),
-        (3, "青铜钥匙", "道具·青铜钥匙专属生图提示词"),
-        (4, "蓝衫少年", "人物·蓝衫少年专属生图提示词"),
+    assert [(r.picture, r.name, r.description)
+            for r in ref_asset_registry(state, brief)] == expected
+    # 阶段 1 入口把 brief.refs 原样（用户交出序）封进 state 的 ref_meta——
+    # 派生登记排序是 registry 的事，入口封存不偷排序。
+    assert [tuple(row) for row in state["ref_meta"]] == [
+        (4, "用户四号", "用户写的四"), (1, "用户一号", "用户写的一"),
+        (2, "用户二号", "用户写的二"), (3, "用户三号", "用户写的三"),
     ]
-    assert len(calls) >= 1, "断点续跑的质检没用 N 登记发现缺图"
-    # 判据是「初稿缺的 <Picture 4> 被修复轮补回」：ref_meta 若没灌进断点分支，
-    # 校验放行、不修复，提示词会停在缺图初稿上。
-    assert "<Picture 4>" in prompt
 
 
-def test_prompt_engineer_role_keeps_ref_discipline():
-    """角色提示词里的两条 ref 写法硬约束（语义名指称体系、素材画面事实）不可被静默删掉。"""
-    root = Path(__file__).resolve().parents[1]
-    text = (root / "src/minimax_h3_prompt/prompts/prompt_engineer.md").read_text(encoding="utf-8")
-    assert "素材指称体系" in text
-    assert "素材画面事实" in text
+def test_stage2_checkpoint_surface_is_gone_since_410():
+    """阶段 2 断点续跑面已随整片出口删除：原缺口 8 用例整条退役为墓碑。
+
+    原断言「删掉 merged["ref_meta"] 那一行本条必须红」守的是已删的整片断点
+    分支——``run_stage2`` 只剩墓碑存根（调用即 RuntimeError 点名 #410），
+    ``stage2_checkpoint`` 无产线调用方。墓碑断言的意义：将来若有人把整片
+    续跑接回来，这条会先红，逼着先改 ADR 再动本条，而不是悄悄多回一条
+    影子管线。
+    """
+    import pytest as _pytest
+
+    cfg = SimpleNamespace(common_sense_qa=False, max_qa_iterations=0)
+    with _pytest.raises(RuntimeError, match="run_stage2 已删除"):
+        pipeline.run_stage2({}, _brief(), cfg)
 
 
 def _main_module():

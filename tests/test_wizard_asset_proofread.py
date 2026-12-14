@@ -95,6 +95,7 @@ def _fake_confirms(monkeypatch, rules: list[tuple[str, bool]]) -> list[str]:
 
 def _ref_stage1_state() -> dict:
     return {
+        "shot_table": "[Shot 1] A medium shot frames the girl in the garden.",
         "script": TOPIC,
         "character_image_prompts": [
             {"name": "蓝衫少年", "positive_prompt": "人物·蓝衫少年专属生图提示词"},
@@ -118,21 +119,24 @@ def _cfg(tmp_path, **overrides):
     return SimpleNamespace(**base)
 
 
-def _stub_stage2(monkeypatch, captured: dict | None = None) -> None:
-    def fake_run_stage2(state, brief, config, **kwargs):
+def _stub_material(monkeypatch, captured: dict | None = None) -> None:
+    """向导收尾取材桩（#410 翻面）：原挂 run_stage2 返回六段式底本；
+    现收尾经 _ref_material_text_for 同名接缝取材，captured 语义不变
+    （state 快照 + brief 同收）。"""
+    def fake_material(state, brief):
         if captured is not None:
             captured["state"] = dict(state)
             captured["brief"] = brief
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
-    monkeypatch.setattr(wizard, "run_stage2", fake_run_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
 
 
 def _stub_stage1(monkeypatch, state: dict | None = None) -> None:
     monkeypatch.setattr(
         wizard, "run_stage1",
         lambda brief, config, **kw: (state if state is not None else _ref_stage1_state(),
-                                     object(), {"prompt_engineer": object()}),
+                                     object(), {"per_shot_writer": object()}),
     )
 
 
@@ -179,7 +183,7 @@ def _run_one_picture_flow(tmp_path, monkeypatch, reading: str,
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch, state)
-    _stub_stage2(monkeypatch, run2_captured)
+    _stub_material(monkeypatch, run2_captured)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     calls = _stub_describe(monkeypatch, {"红裙女孩":reading})
     girl = _write_source(tmp_path, "girl.png", b"girl")
@@ -326,8 +330,9 @@ def test_mid_adjudication_crash_keeps_earlier_records(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
     ran = {"ok": False}
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda *a, **k: ran.__setitem__("ok", True) or (dict(a[0]), ""))
+    # 收尾已不再经 run_stage2（#410 删除）：守卫改钉取材接缝未被调。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda *a, **k: ran.__setitem__("ok", True) or "")
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # <Picture 1> 干净读数（直接出记录）；<Picture 3> 有偏差（进三选时炸）。
     # 键带编号前缀：库内子目录名就是主题摘要，里面含所有语义名（「红裙女孩走进秋日
@@ -378,7 +383,7 @@ def test_clean_reading_asks_no_adjudication_and_proceeds(tmp_path, monkeypatch):
         tmp_path, monkeypatch, _claims(), extra_inputs=[])
     assert code == 0
     assert not any("按图改文案" in text for text in asked)
-    assert list((tmp_path / "sessions").rglob("video-prompt.md"))
+    assert list((tmp_path / "sessions").rglob("segments/segment-*.md"))
 
 
 # ---------------------------------------------------------------------------
@@ -386,18 +391,23 @@ def test_clean_reading_asks_no_adjudication_and_proceeds(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_regenerate_choice_blocks_stage2_and_stays_resumable(tmp_path, monkeypatch, capsys):
-    """选「重生成」后先到这里（q）→ run_stage2 不跑、video-prompt.md 不写、会话可续接。"""
+    """选「重生成」后先到这里（q）→ 收尾不跑取材、六段式底本不写、会话可续接（#410 翻面）。
+
+    原断言「run_stage2 不跑」——整片组装已删（#410），守卫改钉收尾取材接缝
+    ``_ref_material_text_for`` 不被调用（它现在是整片底本的唯一入口面）：
+    废图若绕过暂停点直达收尾，最先响的就是这条探针。
+    """
     reading = _claims(deviations=[("裙色", "红裙", "宝蓝色长裙")])
     captured: dict = {"ran": False}
 
-    def fake_run_stage2(state, brief, config, **kwargs):
+    def fake_material(state, brief):
         captured["ran"] = True
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    monkeypatch.setattr(wizard, "run_stage2", fake_run_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     _stub_describe(monkeypatch, {"红裙女孩":reading})
     girl = _write_source(tmp_path, "girl.png", b"girl")
@@ -408,7 +418,7 @@ def test_regenerate_choice_blocks_stage2_and_stays_resumable(tmp_path, monkeypat
     code = wizard.run_wizard(_cfg(tmp_path))
 
     assert code == 0
-    assert not captured["ran"], "「重生成」被绕过——废图钉进成片了"
+    assert not captured["ran"], "「重生成」被绕过——废图直达了收尾取材"
     assert not list((tmp_path / "sessions").rglob("video-prompt.md"))
     assert any("重生成" in text for text in asked), "重生成裁决没有可见交代"
     capsys.readouterr()
@@ -438,13 +448,16 @@ def test_regenerate_skips_omission_merge_for_that_image(tmp_path, monkeypatch):
 # AC3：裁决并入素材画面事实，下游提示词写作消费它
 # ---------------------------------------------------------------------------
 
-def test_merged_description_reaches_prompt_engineer_request(tmp_path, monkeypatch):
-    """真过一遍图：合并后的素材画面事实必须出现在【参考资产】请求里。
+def test_merged_description_reaches_ref_registry(tmp_path, monkeypatch):
+    """真过一遍图：合并后的素材画面事实必须出现在 ref 素材登记的 description 里（#410 翻面）。
 
-    删掉 ``PipelineState`` 的 ``asset_proofreads`` 声明，本用例必须红——
-    LangGraph 只搬运声明过的键（issue #28 同款陷阱）。
+    原用例钉「画面事实进整片提示词工程师请求」——整片组装已删（#410），
+    下游段规划取材的素材登记（``generation.ref_asset_registry``）才是现行的
+    消费面：它给段规划/段写词供 (picture, name, description) 三元组。
+    删掉 ``PipelineState`` 的 ``asset_proofreads`` 声明或登记表合并口，
+    本用例必须红——LangGraph 只搬运声明过的键（issue #28 同款陷阱）。
     """
-    from minimax_h3_prompt.graph import nodes, pipeline, roundtable
+    from minimax_h3_prompt.generation import ref_asset_registry
 
     merged = "宝蓝色长裙、黑发的素材画面事实；左腕银色腕表"
     brief = Brief(mode="ref", variant="T2VA", duration=5.0, plot=TOPIC)
@@ -453,27 +466,11 @@ def test_merged_description_reaches_prompt_engineer_request(tmp_path, monkeypatc
         "红裙女孩": {"sha256": "ab" * 32, "status": "done", "description": merged,
                     "deviations": [], "omissions": []},
     }
-    requests: list[str] = []
 
-    def fake_run_agent(agent, message):
-        requests.append(message)
-        if message.startswith("请按官方规范组装最终 H3 提示词"):
-            return _SIX_SECTION_PROMPT
-        return "上游产物正文"
-
-    monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
-    monkeypatch.setattr(pipeline, "run_agent", fake_run_agent)
-    monkeypatch.setattr(roundtable, "_invoke", lambda role, model, msgs: "已锁定")
-    monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
-    monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
-    config = SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False,
-                             max_qa_iterations=2)
-
-    _final_state, prompt = pipeline.run_stage2(state, brief, config, model=object())
-
-    assert prompt
-    ref_request = next(r for r in requests if r.startswith("请按官方规范组装最终 H3 提示词"))
-    assert merged in ref_request, "素材画面事实没进下游请求——PipelineState 没声明这个键？"
+    registry = ref_asset_registry(state, brief)
+    girl = next(item for item in registry if item.name == "红裙女孩")
+    assert girl.description == merged, \
+        "素材画面事实没进素材登记——asset_proofreads 声明或合并口丢了"
 
 
 def test_registry_description_prefers_merged_over_prompt():
@@ -501,7 +498,7 @@ def test_done_record_at_same_sha_skips_reread(tmp_path, monkeypatch):
     girl = _write_source(tmp_path, "girl.png", b"girl")
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     calls = _stub_describe(monkeypatch, {"红裙女孩":'{"claims": []}'})
     # 首跑：女孩交回落账，其余三张放弃
@@ -536,7 +533,7 @@ def test_new_sha_rereads_and_readjudicates(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
     captured: dict = {}
-    _stub_stage2(monkeypatch, captured)
+    _stub_material(monkeypatch, captured)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 两轮都读出同一条偏差：第一轮裁重生成，第二轮裁明知故犯收尾
     calls = _stub_describe(monkeypatch, {"红裙女孩":_claims(
@@ -569,8 +566,9 @@ def test_reading_failure_pauses_instead_of_skipping(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
     ran = {"ok": False}
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda *a, **k: ran.__setitem__("ok", True) or (dict(a[0]), ""))
+    # 收尾已不再经 run_stage2（#410 删除）：守卫改钉取材接缝未被调。
+    monkeypatch.setattr(wizard, "_ref_material_text_for",
+                        lambda *a, **k: ran.__setitem__("ok", True) or "")
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     monkeypatch.setattr(reference_auditor, "describe_image", boom)
     girl = _write_source(tmp_path, "girl.png", b"girl")

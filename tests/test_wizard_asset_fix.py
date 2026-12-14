@@ -100,13 +100,15 @@ def _cfg(tmp_path, **overrides):
     return SimpleNamespace(**base)
 
 
-def _stub_stage2(monkeypatch, captured: dict | None = None) -> None:
-    def fake_run_stage2(state, brief, config, **kwargs):
+def _stub_material(monkeypatch, captured: dict | None = None) -> None:
+    """向导收尾取材桩（#410 翻面）：原挂 run_stage2 返回六段式底本；
+    现收尾经 _ref_material_text_for 同名接缝取材，captured 语义不变。"""
+    def fake_material(state, brief):
         if captured is not None:
             captured["state"] = dict(state)
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
-    monkeypatch.setattr(wizard, "run_stage2", fake_run_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
 
 
 def _stub_describe(monkeypatch, mapping: dict[str, str]) -> list[str]:
@@ -145,8 +147,8 @@ def _settle_girl_with_chinese_omission(tmp_path, monkeypatch) -> tuple[str, Path
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     monkeypatch.setattr(wizard, "run_stage1",
                           lambda brief, config, **kw: (_english_girl_state(), object(),
-                                                       {"prompt_engineer": object()}))
-    _stub_stage2(monkeypatch)
+                                                       {"per_shot_writer": object()}))
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     _stub_describe(monkeypatch, {"红裙女孩": _claims(omissions=[("挡泥板", CHINESE_OMISSION)])})
     girl = _write_source(tmp_path, "girl.png", b"girl")
@@ -175,7 +177,7 @@ def _settle_girl_with_chinese_omission(tmp_path, monkeypatch) -> tuple[str, Path
 def _resume(tmp_path, monkeypatch, directory: Path, fake_prompt, confirms=()):
     _silence(monkeypatch)
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
-    _stub_stage2(monkeypatch)
+    _stub_material(monkeypatch)
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     save_session(directory, load_session(directory).brief,
                  load_session(directory).stage_state, status=STATUS_AWAITING_FRAMES)

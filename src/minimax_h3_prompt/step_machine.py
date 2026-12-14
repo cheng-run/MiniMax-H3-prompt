@@ -224,6 +224,15 @@ EXPLICIT_ASSET_DECISIONS: tuple[str, ...] = (
 # 具体交了哪些视频/音频看台账——那一次上传已经带语义名登记进去了，决议不重抄一份；
 # ``no_extras`` 就是卡片上那个「没有，就这样」，它必须是能点下去的答案，否则补交口
 # 会把「这片确实不需要素材视频」的用户困在同一张卡上。
+# 新主干两处检查点（#407）的决议集：只有「放行」与「点名返工」两条路——不交图、
+# 不进素材循环。放行时还要复核已落盘 QC 报告的阻断项（jobs 裁定入口），这里只声明
+# 词汇表，判据不在这一份里。声明成具名常量是因为 jobs.py 在表达式里内联了
+# ``(APPROVE, REVISE)`` 元组，撞 #286 那条「决议白名单只能是具名常量」守卫——
+# 同一份白名单只许一处声明（test_decision_whitelists）。
+MAINSTREAM_CHECKPOINT_DECISIONS: tuple[str, ...] = (
+    DECISION_APPROVE,
+    DECISION_REVISE,
+)
 DECISION_SUBMIT_EXTRAS = "submit_extras"
 DECISION_NO_EXTRAS = "no_extras"
 # 导演台开场首帧（D8 §5.6）：与 ``submit_start_image`` 同名，是本票**唯一**在接口上

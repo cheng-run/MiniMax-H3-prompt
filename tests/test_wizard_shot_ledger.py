@@ -466,7 +466,10 @@ def test_new_delivery_rotates_the_previous_ledger(tmp_path, monkeypatch):
     shot_ledger.legacy_progress_path(gen).write_text(
         json.dumps({"done": 1, "total": 2}), encoding="utf-8")
     session = session_store.SessionState(
-        directory=gen, brief=_brief(18.0), stage_state={},
+        directory=gen, brief=_brief(18.0),
+        # 取材文本现从 state 现拼（#410 后无 run_stage2 桩）：给一份分镜表，
+        # base 段规划才拼得出回退拆分的底本——本条只测账轮转是否在陪跑前发生。
+        stage_state={"shot_table": "[Shot 1] 深夜空店内，橘猫跳上柜台。\n[Shot 2] 橘猫蹭店员的手。"},
         status=session_store.STATUS_AWAITING_FRAMES)
     monkeypatch.setattr(wizard, "_prompt", lambda *a, **k: "")
     monkeypatch.setattr(wizard, "_confirm", lambda *a, **k: True)
@@ -474,7 +477,8 @@ def test_new_delivery_rotates_the_previous_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(wizard, "_collect_frame_paths", lambda variant: ("", ""))
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: SimpleNamespace())
-    monkeypatch.setattr(wizard, "run_stage2", lambda *a, **k: ({}, "整条提示词"))
+    # 整片组装已于 #410 删除：run_stage2 桩挂不上（向导不再调用它），
+    # 长片交付路径从 state 现拼取材文本——本条只测账轮转，桩摘掉。
     monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *a, **k: None)
     seen: list[bool] = []
 

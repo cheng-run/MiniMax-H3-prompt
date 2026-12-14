@@ -49,10 +49,9 @@ def test_phase2_hands_frame_descriptions_to_segmented_flow(tmp_path, monkeypatch
         ],
     )
     monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        wizard, "run_stage2",
-        lambda state, brief, config, **kwargs: (dict(state), "PROMPT"),
-    )
+    # 整片组装已于 #410 删除：长片收尾不再经 run_stage2，取材文本直接从
+    # state 现拼——帧描述的传递面改为「_run_long_form 拿到含描述的 state」，
+    # 下面 fake_segmented_flow 的断言面不变。
 
     seen: dict = {}
 

@@ -42,6 +42,51 @@ def _wav(seed: int = 0) -> bytes:
     return WAV_MAGIC + bytes([seed % 256]) * 4096
 
 
+class _Stage2Calls:
+    """stage2_calls 的现行形态：按 jobs 台账现算「收尾发生过」。
+
+    原是记录型桩的调用列表（run_stage2 已删）——布尔语义不变（空 = 还没跑
+    stage2），但数据源从桩调用换成会话文件 jobs 台账的同一份事实
+    （判据与生产侧 ``_stage2_job_succeeded`` 同源，不另抄一份形状）。
+    计数在每次求值时现读盘面，不缓存。"""
+
+    def __init__(self) -> None:
+        self._harness_ref = None
+
+    def bind(self, harness) -> None:
+        self._harness_ref = harness
+
+    def _count(self) -> int:
+        # 判据与生产侧 _stage2_job_succeeded 同源（jobs.py:3028）：收尾的
+        # advance succeeded 且其后存在 segment job——事件 payload 只带 next，
+        # kind 不在事件里，故读会话文件的 jobs 台账（同一份事实的另一面）。
+        harness = self._harness_ref
+        if harness is None or not harness.session_id:
+            return 0
+        jobs = list(harness.on_disk().get("jobs") or [])
+        for index, job in enumerate(jobs):
+            if not (str(job.get("kind")) == "advance"
+                    and str(job.get("status")) == "succeeded"):
+                continue
+            if any(str(later.get("kind")) == "segment" for later in jobs[index + 1:]):
+                return 1
+        return 0
+
+    def __bool__(self) -> bool:
+        return self._count() > 0
+
+    def __len__(self) -> int:
+        return self._count()
+
+    def __eq__(self, other) -> bool:
+        if other == []:
+            return self._count() == 0
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"<stage2 succeeded x{self._count()}>"
+
+
 @pytest.fixture
 def harness(tmp_path, monkeypatch):
     """ref 会话 + 固定两件资产 + 记录型阶段 2；读图/改写不真发网络请求。"""
@@ -55,16 +100,10 @@ def harness(tmp_path, monkeypatch):
                 LAMP: "一盏黄铜台灯立在书桌右角，灯罩是墨绿色。",
             }), None, None))
 
-    stage2_calls: list[object] = []
-
-    def fake_stage2(stage_state, brief, config, **kwargs):
-        stage2_calls.append(brief)
-        # 与真实 run_stage2 同一份契约：回填 final_prompt，否则续跑会认成没跑过。
-        updated = dict(stage_state)
-        updated["final_prompt"] = "固定视频提示词"
-        return updated, "固定视频提示词"
-
-    monkeypatch.setattr(pipeline, "run_stage2", fake_stage2)
+    # run_stage2 已于 #410 全删：阶段 2 收尾是零模型调用的确定性编排
+    # （注入卡 + 降级判定 + 原样交回 stage_state），没有可记录的调用面。
+    # stage2_calls 改挂事件流计数（见 _stage2_job_count）——判据从「桩被调」
+    # 翻面为「stage2 job 的 succeeded 事件次数」，同一条可观察面。
     rewrite = _RewriteStub()
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: rewrite)
 
@@ -77,7 +116,10 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(reference_auditor, "describe_image", fake_describe)
     with workbench_client(create_app(sessions_root=root)) as client:
         state = Harness(client, root, rewrite, [])
-        state.stage2_calls = stage2_calls
+        # stage2_calls 属性改挂台账计数对象（见 _Stage2Calls）：
+        # 保留属性名只为让既有断言文本（== [] / 非空）继续咬同一件事。
+        state.stage2_calls = _Stage2Calls()
+        state.stage2_calls.bind(state)
         yield state
 
 
@@ -200,10 +242,13 @@ def test_no_extras_passes_and_is_never_asked_again(harness, monkeypatch):
 
     resp = _resolve_extra(harness, item, {"decision": "no_extras"})
     assert resp.status_code == 202, resp.text
+    # 整片底本已删（#410）：放行信号是 stage2 succeeded 事件 + 快照里
+    # 不再挂 asset_extra 待办——不再等任何整片文件名。
     body = harness.wait_until(
         lambda snapshot: bool(harness.stage2_calls)
-        and any(entry["name"] == "video-prompt.md"
-                for entry in snapshot["artifacts"]))
+        and not any(item["kind"] == "asset_extra"
+                    and item["status"] == "pending"
+                    for item in snapshot["action_items"]))
     assert body["status"] != "awaiting_human"
 
     on_disk = harness.on_disk()

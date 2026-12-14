@@ -8,7 +8,7 @@
 - AC5 中断-续跑全程走真实调用链（``run_wizard``），只打桩 LLM 与交互输入。
 
 模拟中断的手法：输入队列走完就抛 ``KeyboardInterrupt``——那正是用户在终端按 Ctrl-C
-的现场；``main`` 顶层也按它收尾。打桩 ``run_stage2`` 抛中断时同理。
+的现场；``main`` 顶层也按它收尾。打桩收尾取材接缝抛中断时同理（#410 后底本入口）。
 """
 from __future__ import annotations
 
@@ -126,17 +126,19 @@ def _stub_stage1(monkeypatch) -> None:
     monkeypatch.setattr(
         wizard, "run_stage1",
         lambda brief, config, **kw: (_ref_stage1_state(), object(),
-                                     {"prompt_engineer": object()}),
+                                     {"per_shot_writer": object()}),
     )
 
 
-def _stub_stage2(monkeypatch, captured: dict | None = None) -> None:
-    def fake_run_stage2(state, brief, config, **kwargs):
+def _stub_material(monkeypatch, captured: dict | None = None) -> None:
+    """向导收尾取材桩（#410 翻面）：原挂 run_stage2 返回六段式底本；
+    现收尾经 _ref_material_text_for 同名接缝取材，captured 语义不变。"""
+    def fake_material(state, brief):
         if captured is not None:
             captured["state"] = dict(state)
-        return dict(state), _SIX_SECTION_PROMPT
+        return _SIX_SECTION_PROMPT
 
-    monkeypatch.setattr(wizard, "run_stage2", fake_run_stage2)
+    monkeypatch.setattr(wizard, "_ref_material_text_for", fake_material)
 
 
 def _stub_describe(monkeypatch, mapping: dict[str, str], calls: list[str] | None = None) -> list[str]:
@@ -194,9 +196,11 @@ def _start_ref_run(tmp_path, monkeypatch, *, vision: dict[str, str] | None = Non
     monkeypatch.setattr(wizard, "_choose_canvases", lambda: {})
     _stub_stage1(monkeypatch)
     if stage2 is None:
-        _stub_stage2(monkeypatch)
+        _stub_material(monkeypatch)
     else:
-        monkeypatch.setattr(wizard, "run_stage2", stage2)
+        # 调用点传的 stage2 是取材底本生产函数（state, brief）-> str 形态：
+        # _ref_material_text_for 同名接缝（#410 后收尾唯一的底本入口面）。
+        monkeypatch.setattr(wizard, "_ref_material_text_for", stage2)
     _stub_describe(monkeypatch, vision or {})
     _fake_confirms(monkeypatch, [("视频/音频", False)])
     return asked
@@ -375,7 +379,8 @@ def test_decided_deviations_are_not_asked_again_on_resume(tmp_path, monkeypatch)
 
 def test_video_output_is_on_disk_before_assembly(tmp_path, monkeypatch):
     """组装（最贵一步）中途中断：视频输出三元组已在会话里，续跑不再重算/重问。"""
-    def boom(state, brief, config, **kwargs):
+    # boom 签名随 #410 取材面翻面：(state, brief) -> str，现行接缝 _ref_material_text_for。
+    def boom(state, brief):
         raise KeyboardInterrupt
 
     asked = _start_ref_run(tmp_path, monkeypatch, stage2=boom)
@@ -389,7 +394,7 @@ def test_video_output_is_on_disk_before_assembly(tmp_path, monkeypatch):
 
 
 def test_frame_inputs_are_on_disk_before_assembly(tmp_path, monkeypatch):
-    """首尾帧路线的同一道口：帧图路径与读图结果必须在 run_stage2 之前落盘。"""
+    """首尾帧路线的同一道口：帧图路径与读图结果必须在收尾取材（原组装）之前落盘。"""
     brief = Brief(mode="base", variant="I2VA", duration=18.0, style="写实", plot="便利店橘猫")
     generation_dir = tmp_path / "GEN001"
     save_session(generation_dir, brief, {"shot_table": "[Shot 1] 深夜空店内……"},
@@ -402,7 +407,8 @@ def test_frame_inputs_are_on_disk_before_assembly(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "_collect_frame_paths", lambda variant: (str(image), ""))
     monkeypatch.setattr(frame_auditor, "audit_frame_images", lambda refs, variant, **kw: [
         frame_auditor.FrameAudit(picture=1, role="first", path=str(image), description="一帧画面")])
-    monkeypatch.setattr(wizard, "run_stage2", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr(wizard, "_base_material_text_for",
+                        lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
 
     with pytest.raises(KeyboardInterrupt):
         wizard._phase2_collect_and_finish(_cfg(tmp_path), session)
@@ -430,14 +436,17 @@ def test_frame_paths_and_descriptions_are_reused_after_assembly_interrupt(tmp_pa
                         lambda refs, variant, **kw: audits.append(1) or [
                             frame_auditor.FrameAudit(picture=1, role="first",
                                                      path=str(image), description="一帧画面")])
-    monkeypatch.setattr(wizard, "run_stage2", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr(wizard, "_base_material_text_for",
+                        lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
 
     with pytest.raises(KeyboardInterrupt):
         wizard._phase2_collect_and_finish(_cfg(tmp_path), load_session(generation_dir))
 
     # 续跑：第一次的落盘已经够用
-    monkeypatch.setattr(wizard, "run_stage2",
-                        lambda state, brief, config, **kw: (dict(state), "PROMPT"))
+    # run_stage2 已于 #410 删除：短片取材文本从 state 现拼——底本直接给一份
+    # 合法六段式文本走现行收尾（帧图续跑的复用断言在下面）。
+    monkeypatch.setattr(wizard, "_base_material_text_for",
+                        lambda state, brief: "integrated_multimodal_description:\n[Shot 1] 深夜空店内……")
     monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *a, **k: None)
     assert wizard._phase2_collect_and_finish(_cfg(tmp_path), load_session(generation_dir)) == 0
 

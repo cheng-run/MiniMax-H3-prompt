@@ -639,10 +639,11 @@ def test_legacy_session_says_the_film_is_unavailable_and_still_completes(
 # ---------------------------------------------------------------------------
 
 def test_short_video_never_produces_a_final_film(tmp_path, monkeypatch):
-    """短视频（≤10s）不走长片收尾，**不**产出 final.mp4。
+    """短视频（≤10s）不走长片收尾：不产出 final.mp4、段表、账，收尾 completed。
 
-    ``_phase2_collect_and_finish`` 是唯一的路由点（``brief.duration > 10``），
-    成片、段表、账在这里都不该出现——短视频本来就是一次生成的结果。
+    替代判据随 #410：整片组装已删，取材文本经确定性修复落 ``video-prompt-short.md``
+    供人复制——短片无段可陪，这份文件是它唯一的交付物。「绝不冒充整片出口」的
+    墓碑面由 ``test_frame_sanity`` 与 ``test_mainstream_whole_film_retired_410`` 钉。
     """
     brief = _brief(6.0)
     gen = tmp_path / "GEN001"
@@ -650,8 +651,6 @@ def test_short_video_never_produces_a_final_film(tmp_path, monkeypatch):
                  status=session_store.STATUS_AWAITING_FRAMES)
     monkeypatch.setattr(wizard, "_drain_stdin", lambda: None)
     monkeypatch.setattr(wizard, "_collect_frame_paths", lambda variant: ("", ""))
-    monkeypatch.setattr(wizard, "run_stage2", lambda *a, **k: ({}, "整条提示词"))
-    monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *a, **k: None)
 
     assert wizard._phase2_collect_and_finish(
         SimpleNamespace(vision_model=SimpleNamespace(model="stub-vision")),
@@ -659,4 +658,5 @@ def test_short_video_never_produces_a_final_film(tmp_path, monkeypatch):
 
     assert not (gen / "final.mp4").exists()
     assert not (gen / "segments" / "shot-ledger.jsonl").exists()
+    assert (gen / "video-prompt-short.md").exists()
     assert load_session(gen).status == session_store.STATUS_COMPLETED

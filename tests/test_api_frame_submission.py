@@ -1,15 +1,23 @@
 """D4-2（#229）：帧提交服务端纵切（D4-AC10 / AC11 / AC12）。
 
 三件事在这里被钉住：**T2VA 直通阶段 2 不变**、**FL2VA 通过审查后停在新的人
-工待办上**、**提交的帧真的进了阶段 2 的读图描述**（spec §14 风险一：形状不齐会
-静默降级，只断言 201/状态是抓不住的）。
+工待办上**、**提交的帧真的被收尾记下并按帧位降级变体**（spec §14 风险一：
+形状不齐会静默降级，只断言 201/状态是抓不住的）。
+
+#410 翻面（2026-12-13 存量清理）：原第三件事钉的是「读图描述进了阶段 2 组装」
+——整片出口删除后工作台收尾不再触发读图回写（ADR 0045 决定 4），
+``fl2va_frame_descriptions`` 不再被写入；断言面换到 ``frame_images`` 帧记录
+与变体降级矩阵，读图描述键改钉墓碑。向导侧读图路径未变（``ui/wizard.py``
+仍写该键），基底首帧路线迁移时再在那条链上重钉读图面。
 
 模型桩仍走 ``workbench_deterministic``；视觉读图打桩在
-``tools.reference_auditor.describe_image``（``frame_auditor`` 每次调用时现取）。
+``tools.reference_auditor.describe_image``（``frame_auditor`` 每次调用时现取）——
+工作台收尾已不经它，桩保留只为防回归时误触真实读图。
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -242,7 +250,13 @@ def _fl2va_to_frame_gate(client: TestClient) -> tuple[str, dict]:
 
 
 def test_submitted_frames_are_audited_and_reach_stage2(workbench):
-    """判据不是 201，而是阶段 2 组装时**真的拿到了**这两帧的读图描述。"""
+    """判据不是 201，而是交帧事实真的进了收尾的帧记录（#410 后读图回写关闭）。
+
+    原断言钉「阶段 2 组装拿到了读图描述并写进整片」——整片出口与工作台收尾
+    读图回写已于 #410 全删（ADR 0045 决定 4），现行收尾只把交帧事实记进
+    ``frame_images`` 并按帧位降级变体。断言面随口径换到帧记录：两槽都在、
+    target 指素材正本、sha256 与上传文件内容一致，缺任一都会让本条红。
+    """
     app, _model, root = workbench
     with workbench_client(app) as client:
         session_id, item = _fl2va_to_frame_gate(client)
@@ -257,30 +271,28 @@ def test_submitted_frames_are_audited_and_reach_stage2(workbench):
         assert done["status"] == "succeeded", done
 
         final = client.get(f"/api/v1/sessions/{session_id}").json()
-        prompt = client.get(
-            f"/api/v1/artifacts/{session_id}/video-prompt.md/content")
 
     assert final["status"] == "completed"
-    assert prompt.status_code == 200 and prompt.text.strip()
+    assert not (root / Path(session_id) / "video-prompt.md").exists()
     # 有首尾两帧 → 不降级。
     assert final["brief"]["variant"] == "FL2VA"
     state = _state(root, session_id)
     assert state.get("variant_downgraded", "") == ""
-
-    descriptions = state["stage_state"]["fl2va_frame_descriptions"]
-    assert [row["role"] for row in descriptions] == ["first", "last"]
-    # 描述来自我们提交的那两个文件（桩读图把文件名写进结果里）。
-    assert "桩读图" in descriptions[0]["description"]
-    assert "桩读图" in descriptions[1]["description"]
-    assert descriptions[0]["path"] != descriptions[1]["path"]
+    # 读图回写已关：键不许再被收尾写入（墓碑——将来若有人把读图接回收尾，
+    # fl2va_frame_descriptions 重新出现即红，须先改 ADR 再动本条）。
+    assert "fl2va_frame_descriptions" not in state["stage_state"]
 
     # 帧直接引用素材文件：记录里的 target 是 assets/ 下的正本，没有 frames/ 副本。
     records = state["stage_state"]["frame_images"]
     assert {row["role"] for row in records} == {"first", "last"}
     assets_dir = root / Path(session_id) / "assets"
+    by_role = {row["role"]: row for row in records}
     for row in records:
         assert Path(row["target"]).parent == assets_dir
         assert Path(row["target"]).is_file()
+    assert by_role["first"]["sha256"] == hashlib.sha256(PNG_FIRST).hexdigest()
+    assert by_role["last"]["sha256"] == hashlib.sha256(PNG_LAST).hexdigest()
+    assert by_role["first"]["target"] != by_role["last"]["target"]
     assert not (root / Path(session_id) / "frames").exists()
 
     # 决议事件带上用户选的帧，回放/排障看得出是哪两个素材。
@@ -427,8 +439,11 @@ def test_frame_combination_degrades_per_the_matrix(
     assert state["variant_downgraded"] == (
         "" if expected_variant == "FL2VA"
         else f"FL2VA→{expected_variant}")
-    descriptions = state["stage_state"]["fl2va_frame_descriptions"]
-    assert [row["role"] for row in descriptions] == expected_roles
+    # 断言面随 #410 换到帧记录（读图回写已关）：有几槽交了就记几条，
+    # 全空跳过时一键都没有——两种形态都钉住，防「静默不记」与「假记」。
+    assert "fl2va_frame_descriptions" not in state["stage_state"]
+    records = state["stage_state"].get("frame_images") or []
+    assert sorted(row["role"] for row in records) == sorted(expected_roles)
     # 显式跳过仍要有一条可查的决议记录，不是「什么都没发生」。
     assert final["action_items"][-1]["decision"] == "submit_frames"
 
@@ -477,9 +492,10 @@ def test_fake_pipeline_reads_the_frames_the_user_submitted(
     state = _state(root, session_id)
     assert final["status"] == "completed"
     assert final["brief"]["variant"] == expected_variant
-    descriptions = state["stage_state"]["fl2va_frame_descriptions"]
-    assert [row["role"] for row in descriptions] == expected_roles
-    assert all("桩读图" in row["description"] for row in descriptions)
+    # 桩与真实同口径（#412）：不读图回写，交帧事实只进 ``frame_images``。
+    assert "fl2va_frame_descriptions" not in state["stage_state"]
+    records = state["stage_state"].get("frame_images") or []
+    assert sorted(row["role"] for row in records) == sorted(expected_roles)
 
 
 def test_contract_declares_the_frames_body_and_nullable_result(workbench):

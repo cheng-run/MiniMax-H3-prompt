@@ -690,13 +690,14 @@ def test_frame_node_reports_the_stripped_foreign_frame(monkeypatch, capsys):
     assert "[警告]" in warning and "last" in warning, f"剥离没有告警：{warning!r}"
 
 
-def test_stripped_foreign_frame_never_anchors_the_video_prompt(monkeypatch):
-    """被剥的帧不许当整片提示词的帧锚定（issue #38 的第二个后果）。
+def test_stripped_foreign_frame_never_anchors_frame_context(monkeypatch):
+    """被剥的帧不许当帧锚定上下文的计划画面（issue #38 的第二个后果，#410 翻面）。
 
-    真实运行里这条链是连着的：帧节点产出 bundle → 提示词工程师节点读它渲染
-    「关键帧锚定」块。而 `_fl2va_frame_context` 对 I2VA **照样读 last**——帧节点剥不干净
-    的话，正文会去收束到一张用户根本不会生成的图（这一危害不进任何票面清单，只有把两个
-    节点串起来跑才看得见）。
+    原链是「帧节点产出 bundle → 整片提示词工程师节点读它渲染锚定块」；
+    整片出口删除后（#410）锚定上下文改由段写词路径经
+    ``_fl2va_frame_context`` 同源渲染，危害面不变：I2VA 里压根不存在的
+    ``last`` 帧若进了计划画面来源，正文会去收束到一张用户根本不会
+    生成的图。判据打在这个唯一渲染器上（段写词的帧锚注与它同源）。
     """
     payload = json.dumps(_single_frame_payload(
         "first", "Three adventurers inside a medieval tavern interior."))
@@ -707,16 +708,9 @@ def test_stripped_foreign_frame_never_anchors_the_video_prompt(monkeypatch):
     state = {"brief": brief, "script": "script"}
     state.update(nodes._make_fl2va_frame_prompt_node({"frame_prompt_engineer": object()})(state))
 
-    captured: dict[str, str] = {}
+    context = nodes._fl2va_frame_context(state)
 
-    def capture(agent, message):
-        captured["message"] = message
-        return "video prompt"
-
-    monkeypatch.setattr(nodes, "run_agent", capture)
-    nodes._make_prompt_engineer_node({"prompt_engineer": object()})(state)
-
-    assert _PHANTOM not in captured["message"], "多返回的帧当上了整片正文的帧锚定"
+    assert _PHANTOM not in context, "多返回的帧当上了帧锚定的计划画面"
 
 
 def test_frame_node_i2va_emits_first_only(monkeypatch):

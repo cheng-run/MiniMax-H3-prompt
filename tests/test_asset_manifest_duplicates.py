@@ -63,8 +63,9 @@ def _designers_node(brief: Brief, designers: dict[str, list[str] | None]):
     nodes = {
         name: make(designers[name], field) for name, field in fields.items()
     }
-    return pipeline._combined_node(
-        "parallel_designers", nodes, None, None, None, None, brief)
+    # _combined_node 签名现行三参（name, nodes, brief）：并行组按链位名
+    # 现推（_PARALLEL_GROUPS），无组合参数旧形态。
+    return pipeline._combined_node("parallel_designers", nodes, brief)
 
 
 # ---------------------------------------------------------------------------

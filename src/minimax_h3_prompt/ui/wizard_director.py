@@ -46,13 +46,20 @@ def load_ref_resume_job(directory, *, brief, llm, registry, state):
     为什么搬进本模块：``ui/wizard.py`` 的体量受 ``tests/test_wizard_size.py`` 的闸管着；
     把「素材登记 → ref_meta + 锁定卡」的取值集中在这一处，向导调用点只留一行。锁定卡
     必须随续跑带回——否则还没轮到的段现场写时会退回逐段重写漂移，且不报错。
+
+    取材走 ``state`` 现拼传 ``whole_prompt``（#410）：新交付不再落整片存档，
+    旧续跑靠的是 ``video-prompt.md`` 文件——不传的话 ``load_ref_segments_
+    for_resume`` 走到「整片提示词不见了」的 FileNotFoundError 分支，续跑
+    会在任何段文件核对之前就被误判成落盘物缺失（与 jobs.py:5591 同口径）。
     """
     from ..ref_segments import load_ref_segments_for_resume
+    from .wizard_display import ref_material_text
 
     return load_ref_segments_for_resume(
         directory, total_s=brief.duration, llm=llm,
         ref_meta=[(r.picture, r.name, r.description) for r in registry],
-        film_lock=dict(state or {}).get("film_lock"))
+        film_lock=dict(state or {}).get("film_lock"),
+        whole_prompt=ref_material_text(state or {}, brief))
 
 
 def persist_director_plan(session_dir: str | Path, plan: DirectorPlan,

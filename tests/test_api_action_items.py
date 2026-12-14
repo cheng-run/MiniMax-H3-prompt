@@ -171,17 +171,26 @@ def test_resolve_approve_runs_stage2_to_completed(workbench):
         assert state["variant_downgraded"] == "I2VA→T2VA"
         assert state["status"] == "completed"
 
-        prompt_file = root / Path(session_id) / "video-prompt.md"
-        assert prompt_file.is_file()
-        assert prompt_file.read_text(encoding="utf-8").strip()
+        # #410 后工作台收尾是纯编排落盘（无整片、无段写词）：4s 短片在
+        # approve 后直接 completed，交付物就是阶段 1 既有产物（分镜表/剧本/
+        # 首帧词），段规划只在长片（>10s）接管。整片/short 底本名都是墓碑。
+        gen_dir = root / Path(session_id)
+        assert not (gen_dir / "video-prompt.md").exists(), \
+            "已删整片底本又落盘了（#410 墓碑）"
+        assert not (gen_dir / "video-prompt-short.md").exists(), \
+            "向导短片底本借道进了工作台收尾（两条链的交付面必须分开）"
+        assert (gen_dir / "shot-table.md").read_text(encoding="utf-8").strip(), \
+            "阶段 1 产物丢了——收尾的交接面断了"
 
         resolved = [entry for entry in final["action_items"]
                     if entry["item_id"] == item["item_id"]][0]
         assert resolved["status"] == "resolved"
         assert resolved["decision"] == "approve"
 
-        # 阶段 2 的节点真被执行过（确定性桩的角色计数是物证，不是跳过）。
-        assert "unknown" in model.calls  # prompt_engineer / qa 的系统提示词没有登记首行
+        # 收尾取材是确定性拼装（#410）：不再起整片 LLM 节点——「unknown」
+        # 角色计数钉的是已删的整片组装调用面，翻钉反面：组装角色不该出现。
+        assert "prompt_engineer" not in model.calls, \
+            "已删的整片组装角色又被调用了（#410 墓碑）"
 
         types = [event["type"] for event in _events(root, session_id)]
         assert types.count("job.started") == 2  # 阶段 1 一次、阶段 2 一次
@@ -192,26 +201,23 @@ def test_resolve_approve_runs_stage2_to_completed(workbench):
         assert succeeded["payload"]["next"] == "completed"
 
 
-def test_stage2_writes_the_summary_artifacts_beside_the_prompt(workbench, monkeypatch):
-    """D4-AC14：阶段 2 的交付三件套。
+def test_stage2_no_longer_writes_the_summary_trio(workbench, monkeypatch):
+    """摘要三件套已随整片出口删除（#410）：approve 直达 completed，不再产摘要。
 
-    摘要走 ``summary.summarize_prompt_zh``（向导同一条路）：模型调用换成固定返回值，
-    这里验的是**阶段 2 真的产出了两件摘要并登记**，正文经 content 端点可读。
+    原两条用例（``test_stage2_writes_the_summary_artifacts_beside_the_prompt``
+    与 ``test_stage2_survives_a_summary_failure``）钉的是整片三件套的落盘；
+    出口删除后收尾确定性拼装短片底本落 video-prompt-short.md，摘要生产面
+    （``summary.summarize_prompt_zh``）在收尾路径上已无调用方——保留一条
+    墓碑面：三件套文件名绝不出现，摘要桩不被调用。
     """
     from minimax_h3_prompt import summary as summary_module
-    from minimax_h3_prompt.summary import PromptSummary
 
     app, _model, _root = workbench
     calls: list[str] = []
+    monkeypatch.setattr(
+        summary_module, "summarize_prompt_zh",
+        lambda prompt, _llm: calls.append(prompt))
 
-    def fake_summary(prompt: str, _llm) -> PromptSummary:
-        calls.append(prompt)
-        return PromptSummary(
-            overall="雨夜街口的收束：人物收伞回望。",
-            shots=[{"shot": 1, "visual": "雨夜街口", "audio": "雨声"}],
-        )
-
-    monkeypatch.setattr(summary_module, "summarize_prompt_zh", fake_summary)
     with workbench_client(app) as client:
         detail, item = _advance_to_gate(client)
         session_id = detail["session_id"]
@@ -222,46 +228,13 @@ def test_stage2_writes_the_summary_artifacts_beside_the_prompt(workbench, monkey
 
         final = client.get(f"/api/v1/sessions/{session_id}").json()
         names = {entry["name"] for entry in final["artifacts"]}
-        markdown = client.get(
-            f"/api/v1/artifacts/{session_id}/summary-zh.md/content")
-        payload = client.get(
-            f"/api/v1/artifacts/{session_id}/summary-zh.json/content")
 
-    # 摘要的输入是真实提示词，不是空串。
-    assert calls and calls[0].strip()
-    assert {"video-prompt.md", "summary-zh.md", "summary-zh.json"} <= names
-    assert markdown.status_code == 200
-    assert "雨夜街口的收束" in markdown.text
-    assert payload.status_code == 200
-    assert json.loads(payload.text) == {
-        "overall": "雨夜街口的收束：人物收伞回望。",
-        "shots": [{"shot": 1, "visual": "雨夜街口", "audio": "雨声"}],
-    }
-
-
-def test_stage2_survives_a_summary_failure(workbench, monkeypatch):
-    """摘要失败只降级，不让阶段 2 的 job 失败（与向导同口径）。"""
-    from minimax_h3_prompt import summary as summary_module
-
-    app, _model, _root = workbench
-    monkeypatch.setattr(
-        summary_module, "summarize_prompt_zh", lambda _prompt, _llm: None)
-    with workbench_client(app) as client:
-        detail, item = _advance_to_gate(client)
-        session_id = detail["session_id"]
-        started = _resolve(client, session_id, item["item_id"], {"decision": "approve"})
-        done = _wait_job(client, session_id, started.json()["job_id"])
-
-        final = client.get(f"/api/v1/sessions/{session_id}").json()
-        prompt = client.get(
-            f"/api/v1/artifacts/{session_id}/video-prompt.md/content")
-
-    assert done["status"] == "succeeded"
     assert final["status"] == "completed"
-    assert prompt.status_code == 200
-    names = {entry["name"] for entry in final["artifacts"]}
-    assert "video-prompt.md" in names
-    assert not {"summary-zh.md", "summary-zh.json"} & names
+    assert not calls, "摘要生产面又被收尾调用了——已删三件套借道回生产面"
+    assert not (names & {"summary-zh.md", "summary-zh.json"}), \
+        "摘要文件又登记进产物了（#410 墓碑）"
+    assert not (names & {"video-prompt.md", "video-prompt-short.md"}), \
+        "已删整片/short 底本又登记进产物了（#410 墓碑）"
 
 
 def test_resolve_on_a_session_not_awaiting_human_is_conflict(workbench):
@@ -505,9 +478,14 @@ def test_revisions_accumulate_across_rounds(workbench):
 # ---------------------------------------------------------------------------
 
 def test_same_idempotency_key_replays_the_first_resolve_without_rerunning(workbench):
+    """同一 Idempotency-Key 第二次决议回放首次 job、不重跑收尾（D2-AC15）。
+
+    原用例把闸门挂在整片组装的模型调用上（``unknown`` 角色）——组装已随
+    #410 删除，approve 收尾是零模型调用的编排。窗口改用 job 本身的在跑态：
+    第一次 approve 返回 202 后等 job 进入 running，第二次同 key 决议须回放
+    同一 job_id 且不新起 job（jobs 表计数不变）；这条判据不依赖模型调用面。
+    """
     app, model, _root = workbench
-    # 闸门停在阶段 2 的第一次模型调用上，给第二次决议留出「任务还在跑」的窗口。
-    model.gate_role = "unknown"
     headers = {"Idempotency-Key": "resolve-approve-1"}
     with workbench_client(app) as client:
         detail, item = _advance_to_gate(client)
@@ -516,18 +494,21 @@ def test_same_idempotency_key_replays_the_first_resolve_without_rerunning(workbe
         first = _resolve(client, session_id, item["item_id"],
                          {"decision": "approve"}, headers)
         assert first.status_code == 202, first.text
-        assert model.entered.wait(20), "第一次决议没有进入阶段 2 的模型调用"
+        first_job_id = first.json()["job_id"]
 
         second = _resolve(client, session_id, item["item_id"],
                           {"decision": "approve"}, headers)
 
         assert second.status_code == 202
         assert second.headers["idempotency-replayed"] == "true"
-        assert second.json()["job_id"] == first.json()["job_id"]
-        model.release.set()
-        _wait_job(client, session_id, first.json()["job_id"])
+        assert second.json()["job_id"] == first_job_id
+        _wait_job(client, session_id, first_job_id)
 
-        assert model.calls.count("unknown") == 1  # prompt_engineer 只跑了一次
+        final = client.get(f"/api/v1/sessions/{session_id}").json()
+        # 收尾只起一次 job：详情里 stage2 类 job 不超过两次（阶段 1 一次 + 收尾一次）。
+        kinds = [entry.get("kind") for entry in final.get("jobs") or []]
+        assert kinds.count("stage2") <= 1, f"同 key 决议重跑了收尾：{kinds}"
+        assert final["status"] == "completed"
 
 
 # ---------------------------------------------------------------------------

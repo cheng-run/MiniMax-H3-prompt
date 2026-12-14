@@ -101,16 +101,21 @@ def test_advance_runs_real_stage1_to_the_human_gate(workbench):
         assert detail["current_job"] is None
 
         # 调用的角色是「节点真被执行过」的物证：不是跳过，也不是假管线。
+        # sound_designer/composer 已随 #409 独立声音步下线（声音事实改读分场
+        # 剧本进逐镜词，#408）：角色名单与 _STAGE1_CHAIN 同批收缩只剩九个执行面。
         for role in ("producer", "director", "screenwriter", "art_director",
-                     "storyboard", "cinematographer", "sound_designer"):
+                     "storyboard", "cinematographer"):
             assert role in model.calls, f"{role} 节点没有调用模型：{model.calls}"
-        assert len(model.calls) >= 10
+        assert "sound_designer" not in model.calls
+        assert len(model.calls) >= 9
 
         state = _read_session(root, session["session_id"])
         stage_state = state["stage_state"]
+        # sound_design 也随 #409 下线：声音步不再写 state 键（墓碑：键不存在）。
         for key in ("production_plan", "script", "character_design", "art_design",
-                    "shot_table", "visual_design", "sound_design"):
+                    "shot_table", "visual_design"):
             assert stage_state.get(key), f"阶段 1 的 {key} 没有落进会话文件"
+        assert "sound_design" not in stage_state
         assert state["status"] == "awaiting_human"
         # 作业摘要写进会话文件，最近 20 条的口径由 store 保证。
         assert [item["job_id"] for item in state["jobs"]] == [job["job_id"]]
@@ -363,4 +368,8 @@ def test_advance_after_stage2_interruption_runs_stage2_not_stage1(workbench):
         assert done["status"] == "succeeded"
         detail = client.get(f"/api/v1/sessions/{sid}").json()
         assert detail["status"] == "completed", "中断在阶段 2 的 advance 不该回到人工闸门"
-        assert (root / Path(sid) / "video-prompt.md").is_file()
+        # 整片 video-prompt.md 已于 #410 全删（工作台收尾零新文件）：本条要钉的
+        # 是「续跑走收尾而非重开闸门」这条行为，产物面改钉阶段 1 的 shot-table.md
+        # 在盘且整片名影子都不存在——删错方向（又生成整片）时这条照样会红。
+        assert (root / Path(sid) / "shot-table.md").is_file()
+        assert not (root / Path(sid) / "video-prompt.md").exists()

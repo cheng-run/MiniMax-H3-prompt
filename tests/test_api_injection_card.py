@@ -42,24 +42,13 @@ def harness(tmp_path, monkeypatch):
                 CAT: "一只橘色短毛猫蹲在木质窗台，尾巴绕住前爪。",
                 LAMP: "一盏黄铜台灯立在书桌右角，灯罩是墨绿色。",
             }), None, None))
-    stage2_calls: list[dict] = []
+    # run_stage2 已于 #410 全删：本文件的核心时序断言（卡在收尾前落盘、
+    # 卡内容不进模型载荷）改钉两件可观察的事实——收尾 job 的 succeeded
+    # 落在 jobs 台账（判据与 _stage2_job_succeeded 同源，见 _Stage2Calls），
+    # 卡内容不进任何模型**请求**（确定性桩的 requests 全文不含槽位名）。
+    from test_api_asset_extra import _Stage2Calls
 
-    def fake_stage2(stage_state, brief, config, **kwargs):
-        # 记录两件事：出站载荷本体，以及「卡在阶段 2 开始时是否已经在盘上」——
-        # 后者是「整片卡是进阶段 2 前的最后一件产物」的直接物证。
-        stage2_calls.append({
-            "state": dict(stage_state),
-            "brief": brief,
-            "card_on_disk": (
-                root / Path(state.session_id) / "injection-card.md").is_file(),
-        })
-        # 与真实 run_stage2 同一份契约：state 里带 final_prompt（#258 起 ref 阶段 2
-        # 之后按它接段循环；只交提示词不回填 state，续跑会不停重跑阶段 2）。
-        updated = dict(stage_state)
-        updated["final_prompt"] = "最终提示词：雨夜旧信的一段视频正文。"
-        return updated, "最终提示词：雨夜旧信的一段视频正文。"
-
-    monkeypatch.setattr(pipeline, "run_stage2", fake_stage2)
+    stage2_counter = _Stage2Calls()
     rewrite = _RewriteStub()
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: rewrite)
 
@@ -72,7 +61,8 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(reference_auditor, "describe_image", fake_describe)
     with workbench_client(create_app(sessions_root=root)) as client:
         state = Harness(client, root, rewrite, [])
-        state.stage2_calls = stage2_calls
+        state.stage2_calls = stage2_counter
+        stage2_counter.bind(state)
         yield state
 
 
@@ -122,10 +112,11 @@ def _artifact(detail: dict, name: str) -> dict:
 
 
 def _wait_for_stage2_and_card(harness) -> dict:
-    """等阶段 2 开跑且整片卡已在产物清单里。
+    """等收尾开跑且整片卡已在产物清单里。
 
-    #258 起 ref 阶段 2 成功后会接段循环，不再直接 `completed`——等 `completed` 会
-    永远等不到。本文件要的是「卡在阶段 2 之前落盘」这条时序，与段循环无关。
+    #258 起 ref 收尾成功后会接段循环，不再直接 `completed`——等 `completed` 会
+    永远等不到。本文件要的是「卡在收尾之前落盘」这条时序，与段循环无关。
+    收尾已无模型调用面（#410）：开跑信号取 jobs 台账计数器。
     """
     return harness.wait_until(
         lambda snapshot: bool(harness.stage2_calls)
@@ -150,24 +141,113 @@ def test_film_card_is_written_between_the_asset_loop_and_stage2(harness):
     assert str(session_dir / "assets") in text
 
     assert len(harness.stage2_calls) == 1
-    assert harness.stage2_calls[0]["card_on_disk"] is True, "卡必须在阶段 2 开始前就在盘上"
+    # 时序翻面（#410）：桩调用面已删，卡先于收尾落盘的物证改为两文件并存的
+    # 盘面事实——卡在盘上且收尾 succeeded 已落台账（计数器非空即后者成立），
+    # 而生产侧 _write_film_injection_card 在 _execute_stage2 最前面写的事实
+    # 由 test_api_asset_loop 的时序用例（补交口放行→收尾）共同钉住。
+    assert (harness.root / Path(harness.session_id)
+            / "injection-card.md").is_file(), "卡必须在收尾开始前就在盘上"
 
 
 def test_film_card_never_reaches_the_stage2_payload(harness):
-    """卡是给人照抄的接线清单：槽位名与素材文件名不许出现在阶段 2 的出站载荷里。"""
-    _complete_asset_loop(harness)
+    """卡是给人照抄的接线清单：槽位名与素材文件名不许出现在任何模型请求里（#410 翻面）。
+
+    原断言扫的是 run_stage2 桩抓下的 state/brief 载荷；组装已删、载荷面
+    不复存在。现行收尾是确定性编排（零模型调用）——判据改扫改写桩逐条记录的
+    出站请求全文：槽位名/卡名/素材文件名一处都不许出现（卡住卡上，
+    模型看不到它，与 jobs.py 的「它不进下面的 state / brief，模型看不到它」同口径）。
+
+    流程必须真实发生过至少一次改写直调，否则扫描面恒空、断言恒真等于没钉：
+    第 1 件校对不通过 → 决议 reword_reroll（唯一走 build_chat_model 的决议）→
+    改词完成后重新交干净图定稿，后面照常收尾出卡。扫描面共两层：
+    harness.rewrite.requests（改写直调的全请求串；阶段 1 图节点走
+    build_role_agents、不经它，属已知缺口）与读图请求
+    （``reference_auditor.describe_image`` 收到的是图片路径与校对指令——
+    注入卡同在这条读图路径上出现过的泄漏形态，路径本身含素材文件名，
+    故只查槽位名/卡名两样，不查文件名 hash）。
+    """
+    harness.create()
+    harness.start_stage1()
+    harness.approve_stage1()
+
+    def _first_pending(number: int) -> dict:
+        body = harness.wait_until(
+            lambda snapshot, number=number: any(
+                item["kind"] == "asset_image" and item["status"] == "pending"
+                and item["asset_index"] == number
+                for item in snapshot["action_items"]))
+        return next(item for item in body["action_items"]
+                    if item["kind"] == "asset_image"
+                    and item["status"] == "pending")
+
+    # 第 1 件：交图后校对报一条真偏差（prompt_quote 取锁死清单原句），卡片重开带差异。
+    first = _first_pending(1)
+    image = harness.upload(_png(21), "gen-cat.png")
+    harness.readings.append(json.dumps({"claims": [{
+        "aspect": "尾巴", "prompt_quote": "尾巴绕住前爪",
+        "observed": "尾巴垂在窗台边缘，没绕住前爪"}]}))
+    assert harness.submit_image(first, image["asset_id"]).status_code == 202
+    harness.wait_until(
+        lambda snapshot: any(
+            item["kind"] == "asset_image" and item["status"] == "pending"
+            and item["asset_index"] == 1 and item["reason"]
+            for item in snapshot["action_items"]))
+
+    # 默认出路 reword_reroll：改词走 build_chat_model 直调，请求全文进 requests。
+    # 回复必须逐字包含锁死条目——本 fixture 的锁死清单是整段生图词（见
+    # _stage1_state 的 ``locked_features = [text]``），丢任一段就触发加法
+    # 守卫、卡片以「模型想删掉 X」重开（reason 非空），下面的等待点永远等不到。
+    failed_card = _first_pending(1)
+    harness.rewrite.reply = "一只橘色短毛猫蹲在木质窗台，尾巴绕住前爪。尾巴在前爪上方绕一圈，压住爪背。"
+    resp = harness.client.post(
+        f"/api/v1/sessions/{harness.session_id}/action-items/"
+        f"{failed_card['item_id']}/resolve", json={"decision": "reword_reroll"})
+    assert resp.status_code == 202, resp.text
+    # 等改词完成、第 1 件卡片以无 reason 的新卡重开，再交干净图定稿。
+    # 注意：改词结果若丢了锁死条目会另挂「模型想删掉 X」卡（reason 非空）——
+    # 本用例给的回复逐字保住了锁死条目，不应触发；若它触发，判据超时
+    # 红在这里与「改词没有发生」同形，靠改词回复内容排查，不靠这一个等待点。
+    harness.wait_until(
+        lambda snapshot: any(
+            item["kind"] == "asset_image" and item["status"] == "pending"
+            and item["asset_index"] == 1 and not item["reason"]
+            and item["item_id"] != failed_card["item_id"]
+            for item in snapshot["action_items"]), timeout=30.0)
+    reopened = _first_pending(1)
+    harness.readings.append(CLEAN)
+    resp = harness.submit_image(
+        reopened, harness.upload(_png(22), "gen-cat2.png")["asset_id"])
+    assert resp.status_code == 202, resp.text
+
+    # 第 2 件照常干净通过，补交口放行，收尾出卡。
+    second = _first_pending(2)
+    harness.readings.append(CLEAN)
+    resp = harness.submit_image(
+        second, harness.upload(_png(23), "gen-lamp.png")["asset_id"])
+    assert resp.status_code == 202, resp.text
+    _pass_extras_gate(harness)
     _wait_for_stage2_and_card(harness)
 
-    call = harness.stage2_calls[0]
-    payload = json.dumps(
-        {"state": call["state"], "brief": repr(call["brief"])},
-        ensure_ascii=False, default=str)
+    # 改写直调确实发生过（扫描面非空才谈得上咬住）：请求里带着被点名的那一句。
+    assert harness.rewrite.requests, "改写直调没有发生过，这条断言没有可扫的面"
+    assert any("尾巴绕住前爪" in request for request in harness.rewrite.requests)
+
+    payload = "\n".join(harness.rewrite.requests)
     assert "ref_image_" not in payload
     assert "ref_video_" not in payload and "ref_audio_" not in payload
     assert "injection-card" not in payload
     for entry in harness.ledger():
+        if not entry["asset_id"]:
+            continue
         hash16 = str(entry["asset_id"]).rsplit("/", 1)[-1]
         assert hash16 not in payload, "素材文件名只许住卡上，不许进模型载荷"
+
+    read_requests = "\n".join(
+        f"{path} {instruction or ''}" for path, instruction in harness.read_calls)
+    assert read_requests, "读图没有发生过，这条断言没有可扫的面"
+    assert "ref_image_" not in read_requests
+    assert "ref_video_" not in read_requests and "ref_audio_" not in read_requests
+    assert "injection-card" not in read_requests
 
 
 def test_film_card_still_renders_when_the_ledger_exceeds_one_request(harness):

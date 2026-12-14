@@ -2022,8 +2022,7 @@ class JobRunner:
                     # holder 交续段 job 按镜重写；没有点名则整表重写时须逐镜点名
                     # （空意见不许静默变成「全改」，那等于没返工）。
                     kind_name = target.kind
-                    if decision not in (step_machine.DECISION_APPROVE,
-                                        step_machine.DECISION_REVISE):
+                    if decision not in step_machine.MAINSTREAM_CHECKPOINT_DECISIONS:
                         raise FrameInvalid(
                             f"{kind_name} 待办需要 decision=approve 或 revise。")
                     if frames is not None or video_asset_id is not None:

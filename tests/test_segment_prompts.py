@@ -278,6 +278,10 @@ def test_cinematic_wordlist_reaches_both_segment_requests():
 
 # 两份产物的内容标记。真源是 state 的 ``shot_review_lock``（分镜圆桌）与 ``visual_design``
 # （摄影指导）——断标记串不断全文，内容会随角色提示词演进（与词表那条用例同一纪律）。
+# 退役点名（#409）：``shot_review_lock`` 随分镜圆桌下线，写段请求不再注入它——
+# 下面三条用例里原先钉「锁定到达」的断言已删，守卫改钉「锁定**不**到达」：
+# state 里残留旧值也绝不进请求（圆桌已删，没人再生产它，注入了就是把
+# 历史盘面的死数据当现行依据）。保留 ``SHOT_REVIEW_MARKER`` 只为钉这条墓碑面。
 SHOT_REVIEW_MARKER = "全片硬约束：取消 Shot 2 的快速跟拍"
 VISUAL_DESIGN_MARKER = "构图：主体压在画面右侧三分之一"
 
@@ -286,7 +290,8 @@ def _visual_decisions_state(**extra) -> dict:
     """带画面决策的 state（形状对齐真实会话产物：锁定是结论表，画面细化是逐镜 markdown）。"""
     state = {
         "shot_table": "x",
-        "shot_review_lock": f"**镜头评审结论**\n{SHOT_REVIEW_MARKER}",
+        # 锁定键不放：#409 删了分镜圆桌后没人生产 shot_review_lock，
+        # 放进来只会测一份不存在的 state 形状。
         "visual_design": f"## Shot 2：固定机位\n- **构图**：{VISUAL_DESIGN_MARKER}",
     }
     state.update(extra)
@@ -305,8 +310,13 @@ def test_segment_v2_request_carries_visual_decisions():
 
     plans = _v2_plans()
     request = build_segment_v2_request(plans[1], plans, _visual_decisions_state())
-    assert SHOT_REVIEW_MARKER in request, "v2 写段请求（调用点）没带上镜头评审锁定"
     assert VISUAL_DESIGN_MARKER in request, "v2 写段请求（调用点）没带上画面细化"
+    # #409 后镜头评审锁定已下线：即使 state 里残留旧值也不许进请求。
+    with_lock = build_segment_v2_request(
+        plans[1], plans,
+        _visual_decisions_state(shot_review_lock=SHOT_REVIEW_MARKER))
+    assert SHOT_REVIEW_MARKER not in with_lock, \
+        "已下线的镜头评审锁定又进了写段请求（#409 墓碑）"
 
 
 def test_segment_v2_request_scopes_visual_decisions_to_this_segment():
@@ -357,8 +367,15 @@ def test_fallback_segment_request_carries_visual_decisions():
     llm = FakeLLM()
     rewrite_segment_prompt(segments[1], SAMPLE_PROMPT, llm,
                            state=_visual_decisions_state(), position_index=1)
-    assert SHOT_REVIEW_MARKER in llm.last_request, "回退写段请求（调用点）没带上镜头评审锁定"
     assert VISUAL_DESIGN_MARKER in llm.last_request, "回退写段请求（调用点）没带上画面细化"
+    # 回退路径同墓碑：下线的锁定不许借回退路径借尸还魂（#409）。
+    llm2 = FakeLLM()
+    rewrite_segment_prompt(segments[1], SAMPLE_PROMPT, llm2,
+                           state=_visual_decisions_state(
+                               shot_review_lock=SHOT_REVIEW_MARKER),
+                           position_index=1)
+    assert SHOT_REVIEW_MARKER not in llm2.last_request, \
+        "已下线的镜头评审锁定又进了回退写段请求（#409 墓碑）"
     # 作用范围按**本段的镜头号**声明（回退路径的段＝单镜头机械拆分段）
     assert f"只取 Shot {segments[1].shot_number}" in llm.last_request
 
@@ -400,7 +417,7 @@ def test_visual_decisions_degrade_when_missing():
     assert VISUAL_DECISION_HEADER not in request, "state 里没有画面决策却注入了空块"
     # ② 键存在但为空串／纯空白：同样不许注入
     blank = build_segment_v2_request(
-        plans[1], plans, {"shot_table": "x", "visual_design": "   ", "shot_review_lock": ""})
+        plans[1], plans, {"shot_table": "x", "visual_design": "   "})
     assert VISUAL_DECISION_HEADER not in blank, "空白值被当成有内容注入了空块"
     # ③ 回退路径同样降级——那条路只在规划失败时才走，缺陷要等规划真失败才现形；
     #    它的 state 是「可能为 None」的入参（``state or {}``），故单独钉一次。
@@ -414,8 +431,17 @@ def test_visual_decisions_degrade_when_missing():
 
 
 def test_visual_decisions_inject_only_the_half_that_exists():
-    """只有一份时只注入那一份：另一份连**标签**都不许出现（不给读者一个空标题）。"""
-    from minimax_h3_prompt.segment_prompts import build_segment_v2_request
+    """缺画面细化只注入空块的同义词——整块不出现；锁定键再有值也不顶上（#409）。
+
+    原用例钉「两份产物只到一份时只注入那一份」；分镜圆桌下线后锁定这份
+    产物不存在了，只剩画面细化一份在注入面。判据翻面：只有锁定键有值时
+    请求里连块标题都不许出现——拿下线产物的残值把块顶起来，就是让
+    已删出口借道回生产面。
+    """
+    from minimax_h3_prompt.segment_prompts import (
+        VISUAL_DECISION_HEADER,
+        build_segment_v2_request,
+    )
 
     plans = _v2_plans()
     only_design = build_segment_v2_request(
@@ -423,10 +449,13 @@ def test_visual_decisions_inject_only_the_half_that_exists():
     assert VISUAL_DESIGN_MARKER in only_design
     assert "镜头评审锁定（分镜圆桌" not in only_design, "只有画面细化却把锁定的空标题也写了"
 
+    # 只有锁定键有值（历史盘面残值）：块整体不出现，锁定原文绝不进请求。
     only_lock = build_segment_v2_request(
         plans[1], plans, {"shot_table": "x", "shot_review_lock": SHOT_REVIEW_MARKER})
-    assert SHOT_REVIEW_MARKER in only_lock
-    assert "画面细化（摄影指导" not in only_lock, "只有镜头锁定却把画面细化的空标题也写了"
+    assert SHOT_REVIEW_MARKER not in only_lock, \
+        "已下线的镜头评审锁定顶起了画面决策块（#409 墓碑）"
+    assert VISUAL_DECISION_HEADER not in only_lock, \
+        "画面细化缺席却注入了空块（块标题在、内容空）"
 
 
 def test_segment_v2_request_english_summary_soundscape():

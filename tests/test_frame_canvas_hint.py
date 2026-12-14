@@ -84,9 +84,11 @@ def _drive_phase2(tmp_path, monkeypatch, image, frame_canvas_fn=None):
         aspect_flow, "frame_canvas",
         frame_canvas_fn or (lambda canvases=None: (640, 1280)))
     monkeypatch.setattr(wizard, "_load_or_make_summary", lambda *args, **kwargs: None)
+    # run_stage2 已于 #410 全删：短片取材从 state 现拼——直接经取材接缝给底本，
+    # 本文件只钉尺寸提示这一面，取材面不测。
     monkeypatch.setattr(
-        wizard, "run_stage2",
-        lambda state, brief, config, **kwargs: (dict(state), "PROMPT"),
+        wizard, "_base_material_text_for",
+        lambda state, brief: "integrated_multimodal_description:\n[Shot 1] 深夜空店内……",
     )
     config = SimpleNamespace(vision_model=SimpleNamespace(model="stub-vision"))
     return wizard._phase2_collect_and_finish(config, session), generation_dir
@@ -100,7 +102,7 @@ def test_cli_prints_the_hint_and_keeps_going(tmp_path, monkeypatch, capsys):
     assert "320×240" in out and "640×1280" in out, "终端里没有交回图的尺寸提示"
     # 只提示不阻断：帧照常收下、阶段 2 照常跑完。
     assert result == 0
-    assert (generation_dir / "video-prompt.md").is_file(), "阶段 2 没有照常收尾"
+    assert (generation_dir / "video-prompt-short.md").is_file(), "阶段 2 没有照常收尾"
 
 
 def test_cli_is_quiet_when_the_size_matches(tmp_path, monkeypatch, capsys):
@@ -129,7 +131,7 @@ def test_cli_survives_an_unreadable_canvas_config(tmp_path, monkeypatch, capsys)
 
     out = capsys.readouterr().out
     assert result == 0, "尺寸提示算不出来时阶段 2 被带停了"
-    assert (generation_dir / "video-prompt.md").is_file()
+    assert (generation_dir / "video-prompt-short.md").is_file()
     assert "关键帧尺寸提示" not in out
     assert "尺寸核对跳过" in out, "跳过也要说一声，否则用户以为核过了"
 
