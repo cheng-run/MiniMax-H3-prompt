@@ -4114,6 +4114,19 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「与 ref 同一格定义」这条守卫必须咬住（#432）",
     ),
     Mutation(
+        "r2v_asset_replace_inverts_reference_set",
+        # 子集反查等式取反（raw == original → !=）：替换废掉的恰好是**不**引用
+        # 该素材的段——「引用集 == 作废集」双向等式这条守卫必须咬住（#434）。
+        # old 串在 cascade.py 恰出现一次（referencing_segments 的判据行）。
+        "src/minimax_h3_prompt/director/cascade.py",
+        "            if raw == original:",
+        "            if raw != original:  # 变异：反查取反（#434 点名）",
+        ("tests/test_api_director_r2v_replace_asset.py"
+         "::test_r2v_asset_replace_invalidates_exactly_the_referencing_segments",),
+        "反查取反＝废掉不引用该素材的段、引用段原样不动——"
+        "「只废引用段」这条守卫必须咬住（#434）",
+    ),
+    Mutation(
         "director_i2v_firstframe_approval_gate_bypassed",
         # 帧词批准门判定摘掉（恒通过）：未批准时硬切段运动词落盘——「帧词经人
         # 批准才允许写该段运动词」这条硬门必须咬住（#428）。

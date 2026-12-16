@@ -563,3 +563,33 @@ export async function reopenSessionAsset(
   }
   return data
 }
+
+/**
+ * 把一件已定稿的 r2v 参考素材换成新正本，只废引用它的段（#434）。
+ *
+ * 新正本先走普通素材上传（``uploadSessionAsset`` 不带语义名），这里只收它的
+ * ``asset_id``；完整哈希由服务端按盘上正本算，客户端不带——两条路各算一份
+ * 就分家了。替换是循环**之外**的粗动作，与循环内的「换一张图」
+ * （``reopenSessionAsset``）分码：路线不对（非导演台 r2v）、循环没走完、这一件
+ * 还没定稿一律 409（``asset_replace_unsupported``），新正本不是图片或与现行
+ * 同内容 422（``asset_image_invalid``），文案全部来自 `problem.detail`、点名
+ * 这件语义名。响应是替换作业摘要；补写与重打的进度看 job/SSE。
+ */
+export async function replaceDirectorAsset(
+  sessionId: string,
+  assetId: string,
+  newAssetId: string,
+  idempotencyKey?: string,
+): Promise<JobSummary> {
+  const { data } = await apiClient.POST('/api/v1/sessions/{session_id}/assets/{asset_id}/replace', {
+    params: {
+      path: { session_id: sessionId, asset_id: assetId },
+      ...(idempotencyKey ? { header: { 'Idempotency-Key': idempotencyKey } } : {}),
+    },
+    body: { new_asset_id: newAssetId },
+  })
+  if (data === undefined) {
+    throw new ApiError(0, null)
+  }
+  return data
+}

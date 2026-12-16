@@ -553,6 +553,120 @@ def test_cascade_notice_without_downstream_names_only_the_rerun_segment(tmp_path
 
 
 # ---------------------------------------------------------------------------
+# 子集引用反查级联（#434）：素材替换只废引用段
+# ---------------------------------------------------------------------------
+
+def _subset_entry(original: int, name: str = "橘猫") -> dict:
+    """子集表里的一条记录形状（``new`` 段内槽号 / ``original`` 全局登记号 / ``name``）。"""
+    return {"new": 1, "original": original, "name": name}
+
+
+def test_referencing_segments_reverses_the_subset_table_by_original_number():
+    """反查认 ``original`` 登记号：命中集升序、无引用段不入集、坏条目不入集（#434）。
+
+    引用集就是子集表反查的结果——维护第二份引用表会在两处口径分家时静默错位，
+    这里钉的是「反查==作废」这条双向等式的左半边。
+    """
+    from minimax_h3_prompt.director import cascade
+
+    subsets = {
+        1: [_subset_entry(2, "台灯")],
+        2: [_subset_entry(1), _subset_entry(2, "台灯")],
+        3: [_subset_entry(3, "旧信")],
+        4: [{"new": 1, "original": "坏号", "name": "橘猫"}],
+    }
+
+    assert cascade.referencing_segments(subsets, original=1) == (2,)
+    assert cascade.referencing_segments(subsets, original=2) == (1, 2)
+    assert cascade.referencing_segments(subsets, original=3) == (3,)
+    assert cascade.referencing_segments(subsets, original=99) == ()
+
+
+def test_subset_cascade_invalidates_exactly_the_referencing_segments(tmp_path):
+    """只废引用段：通过行、缓存与派生件的删除集恰等于反查集（双向等式，#434）。
+
+    现场：五段全通过，引用集 ={2, 4}（跳号）。断言下界（引用段全被作废）与上界
+    （没被引用的段一个字不动）同时成立——任何一处把半径扩成区间（第 2..5 段）
+    或漏掉一段，本用例都会红。
+    """
+    from minimax_h3_prompt.director import cascade, ledger
+
+    directory, cache_directory = _passed_five(tmp_path)
+    director_dir = directory / "director"
+    director_dir.mkdir(parents=True, exist_ok=True)
+    derived = {}
+    for name in ("tailframe-02.md", "tailframe-04.md", "frame-02-last.png",
+                 "frame-04-last.png", "frame-01-last.png", "tailframe-01.md"):
+        path = director_dir / name
+        path.write_text("旧派生件\n", encoding="utf-8")
+        derived[name] = path
+    segment_types = {1: "opening", 2: "camera_same", 3: "continue",
+                     4: "ending", 5: "ending"}
+
+    result = cascade.subset_cascade_rerun(
+        directory, segments=(2, 4), segment_types=segment_types, mode="fl2v",
+        cache_directory=cache_directory,
+        reason="素材替换：子集引用反查作废（#434）")
+
+    # 下界：引用集全被作废，缓存整套删。
+    assert result.invalidated == (2, 4)
+    assert sorted(ledger.passed_director_rows(directory)) == [1, 3, 5]
+    for segment in (2, 4):
+        assert not any(path.exists() for path in director_cache.segment_cache_files(
+            cache_directory, segment)), f"第 {segment} 段的缓存没删干净"
+    # 上界：没引用的段通过行与缓存一字不动。
+    for segment in (1, 3, 5):
+        assert all(path.is_file() for path in director_cache.segment_cache_files(
+            cache_directory, segment)), f"第 {segment} 段被误伤"
+    # 派生件：被作废段自己的尾帧文档＋锚在它末帧上的导出图（下一段引导型时）；
+    # 没被作废段的派生件（frame-01/tailframe-01）原样留着。
+    deleted_names = {path.name for path in result.derived_deleted}
+    # frame-02-last.png 不在内：第 3 段是 continue（引导但不要终点画面），它的尾帧词
+    # 并不取第 2 段的末帧导出图——导出图只为「下一段要写尾帧词」的段存在。
+    assert deleted_names == {
+        "tailframe-02.md", "tailframe-04.md", "frame-04-last.png"}
+    assert derived["frame-01-last.png"].is_file()
+    assert derived["tailframe-01.md"].is_file()
+    assert all(not derived[name].exists() for name in deleted_names)
+
+
+def test_subset_cascade_derived_skips_non_fl2v_slots(tmp_path):
+    """r2v 没有 fl2v 帧槽：子集级联的派生件集为空，不按类型名猜槽位（#434）。
+
+    ``give_images_for`` 对 r2v 每段只给参考素材——照 ``camera_same`` 类型名判尾帧词
+    会给 r2v 会话排一份根本不存在的派生件；判据必须问给图契约这一份。
+    """
+    from minimax_h3_prompt.director import cascade
+
+    segment_types = {1: "opening", 2: "camera_same", 3: "ending"}
+
+    assert cascade.subset_cascade_derived(
+        tmp_path, (2,), segment_types=segment_types, mode="r2v") == ()
+    # 同一张表换 fl2v 模式就排得到：尾帧文档在、末帧图在（第 3 段是引导型 ending）。
+    fl2v = cascade.subset_cascade_derived(
+        tmp_path, (2,), segment_types=segment_types, mode="fl2v")
+    assert {path.name for path in fl2v} == {"tailframe-02.md", "frame-02-last.png"}
+
+
+def test_subset_cascade_rejects_out_of_range_segments_without_deleting(tmp_path):
+    """越界段号一个文件都不删、一种通过行都不作废（与区间级联同一条纪律，#434）。"""
+    from minimax_h3_prompt.director import cascade, ledger
+
+    directory, cache_directory = _passed_five(tmp_path)
+    segment_types = {segment: "opening" for segment in range(1, 6)}
+
+    with pytest.raises(ValueError, match="段号"):
+        cascade.subset_cascade_rerun(
+            directory, segments=(99,), segment_types=segment_types, mode="r2v",
+            cache_directory=cache_directory)
+
+    assert sorted(ledger.passed_director_rows(directory)) == [1, 2, 3, 4, 5]
+    assert all(path.is_file() for segment in range(1, 6)
+               for path in director_cache.segment_cache_files(
+                   cache_directory, segment))
+
+
+# ---------------------------------------------------------------------------
 # 向导接线（ui/wizard.py）：陪跑首尾各问一次「要重跑哪一段」（用户裁定 2026-10-29）
 # ---------------------------------------------------------------------------
 #

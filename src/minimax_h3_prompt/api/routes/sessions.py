@@ -1204,6 +1204,72 @@ async def reopen_asset(
     return item
 
 
+class AssetReplaceIn(BaseModel):
+    """素材替换载荷（#434）：``new_asset_id`` 是刚按普通素材上传的新正本标识。
+
+    先在上传端点拿新正本（不带语义名、普通素材），再带着它的 ``asset_id``
+    走替换端点；``sha256`` 不由客户端带——服务端按盘上正本算 sha16 定位文件，
+    台账里记的完整哈希取新正本边车／台账另一行，两种都只认盘上事实，不认请求体。
+    """
+
+    new_asset_id: str
+
+
+_ASSET_REPLACE_RESPONSES = {
+    **_SESSION_ERROR_RESPONSES,
+    200: {
+        "description": "已受理替换：返回替换作业的摘要（后台补写废段＋强制重打）",
+        "headers": {
+            "Idempotency-Replayed": {
+                "description": "重放标记；首次替换不返回该头",
+                "schema": {"type": "string"},
+            },
+        },
+    },
+    400: {"model": ProblemDetail,
+          "description": "段缓存目录越界，未删除任何文件（problem+json）"},
+    404: {"model": ProblemDetail,
+          "description": "会话不存在，或这一件不在本会话的素材台账里（problem+json）"},
+    409: {"model": ProblemDetail,
+          "description": "路线不是导演台 r2v、素材循环未走完、这一件还没定稿，"
+                         "或会话有任务在跑（problem+json）"},
+    422: {"model": ProblemDetail,
+          "description": "新正本不是图片、不属于本会话，或与现行正本同内容（problem+json）"},
+}
+
+
+@router.post(
+    "/sessions/{session_id:path}/assets/{asset_id:path}/replace",
+    response_model=JobSummary,
+    responses=_ASSET_REPLACE_RESPONSES,
+)
+async def replace_director_asset(
+    session_id: str,
+    asset_id: str,
+    request: Request,
+    response: Response,
+    payload: AssetReplaceIn,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> JobSummary:
+    """把一件已定稿的 r2v 参考素材换成新正本，只废引用它的段（#434）。
+
+    与上面的 ``reopen``（循环内换图，#282）分码、分入口：替换是循环**之外**
+    的粗动作——改台账正本、按子集反查废引用段、强制重打导演包；混进一个
+    端点会让前端分不清「重交一张图」与「换了正本、废了几段」。响应体是替换
+    作业的摘要；替换失败的原因在 job 详情里（已落台账的新正本不回滚，废段
+    可由下一次推进补写）。
+
+    准入判据与落盘顺序在 ``JobRunner.replace_director_asset`` 的锁内判定，
+    这里不先查一遍状态——两处判据会在并发下各说各话。
+    """
+    job, replayed = await _runner(request).replace_director_asset(
+        session_id, asset_id, new_asset_id=payload.new_asset_id.strip(),
+        idempotency_key=idempotency_key or None)
+    if replayed:
+        response.headers["Idempotency-Replayed"] = "true"
+    return job
+
+
 @router.get(
     "/sessions/{session_id:path}",
     response_model=SessionDetail,

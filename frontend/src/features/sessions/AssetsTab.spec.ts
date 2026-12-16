@@ -780,6 +780,111 @@ describe('AssetsTab 换一张图（#279 US11 / #282）', () => {
   })
 })
 
+describe('AssetsTab 素材替换（#434）', () => {
+  // 生成客户端把素材标识里的斜杠编码成 %2F，MSW 的 `:assetId` 把这一整段吃下。
+  const replaceUrl = 'http://localhost/api/v1/sessions/sess-1/assets/:assetId/replace'
+
+  function r2vProps() {
+    return {
+      sessionId: 'sess-1',
+      assets: [] as Asset[],
+      mode: 'director',
+      directorMode: 'r2v',
+      status: 'awaiting_human',
+      refs: [
+        makeRef({ name: '橘猫', number: 1, asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' }),
+        makeRef({ name: '台灯', number: 2, asset_id: 'sess-1/bbbbbbbbbbbbbbbb', status: 'passed' }),
+      ],
+    }
+  }
+
+  it('r2v 已定稿行提供「替换素材」，选文件后先上传新正本再调替换端点', async () => {
+    const order: string[] = []
+    let replaceBody = ''
+    server.use(
+      http.post(uploadUrl, () => {
+        order.push('upload')
+        return HttpResponse.json(makeAsset({ asset_id: 'sess-1/cccccccccccccccc' }), {
+          status: 201,
+        })
+      }),
+      http.post(replaceUrl, async ({ request }) => {
+        order.push('replace')
+        replaceBody = await request.text()
+        return HttpResponse.json({
+          job_id: 'job-replace',
+          kind: 'asset_replace',
+          status: 'running',
+          started_at: '2026-12-14T00:00:00Z',
+        })
+      }),
+    )
+    const wrapper = mount(AssetsTab, { props: r2vProps() })
+
+    const buttons = wrapper.findAll('button').filter((button) => button.text() === '替换素材')
+    expect(buttons).toHaveLength(2)
+    // 触发第一行的隐藏 input：jsdom 里点钮只是 click()，改走 change 事件直达处理函数。
+    const input = wrapper.find('li.asset[data-number="1"] input[type="file"][hidden]')
+    expect(input.exists()).toBe(true)
+    const file = new File(['fake-png'], 'cat-new.png', { type: 'image/png' })
+    Object.defineProperty(input.element as HTMLInputElement, 'files', { value: [file] })
+    await input.trigger('change')
+    await settle()
+
+    // 两步顺序：先落普通素材拿到新正本标识，再同号替换（编号不动由后端保证）。
+    expect(order).toEqual(['upload', 'replace'])
+    expect(JSON.parse(replaceBody)).toEqual({ new_asset_id: 'sess-1/cccccccccccccccc' })
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+  })
+
+  it('替换被拒时把后端点名文案原样显示出来', async () => {
+    const detail = '「橘猫」（第 1 件，编号 <Picture 1>）当前是 registered，还没定稿。'
+    server.use(
+      http.post(uploadUrl, () =>
+        HttpResponse.json(makeAsset({ asset_id: 'sess-1/cccccccccccccccc' }), { status: 201 }),
+      ),
+      http.post(replaceUrl, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: '不能替换',
+            status: 409,
+            code: 'asset_replace_unsupported',
+            detail,
+            instance: '',
+          },
+          { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const wrapper = mount(AssetsTab, { props: r2vProps() })
+
+    const input = wrapper.find('li.asset[data-number="1"] input[type="file"][hidden]')
+    const file = new File(['fake-png'], 'cat-new.png', { type: 'image/png' })
+    Object.defineProperty(input.element as HTMLInputElement, 'files', { value: [file] })
+    await input.trigger('change')
+    await settle()
+
+    expect(wrapper.find('[data-testid="replace-error"]').text()).toContain(detail)
+    expect(wrapper.text()).not.toContain('请求失败，请稍后重试。')
+    expect(wrapper.emitted('refresh')).toBeUndefined()
+  })
+
+  it('非 r2v 路线不摆替换入口', async () => {
+    const wrapper = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        assets: [],
+        mode: 'director',
+        directorMode: 't2v',
+        status: 'awaiting_human',
+        refs: [makeRef({ asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' })],
+      },
+    })
+    expect(wrapper.findAll('button').some((button) => button.text() === '替换素材')).toBe(false)
+  })
+})
+
 // ---------------------------------------------------------------------------
 // 已决议素材卡的回执（#286 复审 F）
 // ---------------------------------------------------------------------------

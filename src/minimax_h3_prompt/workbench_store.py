@@ -635,6 +635,20 @@ class AssetNotReopenable(WorkbenchError):
     code = "asset_not_reopenable"
 
 
+class AssetReplaceUnsupported(WorkbenchError):
+    """素材替换这个动作在这一条路线／这个时刻不成立（#434）。
+
+    与「换一张图」（``asset_reopen_unsupported``，循环内的打回）分码：替换是循环
+    之外的粗动作——它要改台账正本、作废引用段并强制重打导演包，前端要分得开
+    「这条路线没有素材替换」与「循环没走完去素材卡上换图」。**成功路径的失败
+    文案由替换服务自己点名**：这件素材叫什么、废了哪几段、引用集与作废集的
+    差在哪一段——错误体只承载码，用户看的句子全部来自服务层。
+    """
+
+    status_code = 409
+    code = "asset_replace_unsupported"
+
+
 class AssetRequired(WorkbenchError):
     """ref 会话零 Picture 起跑（D7 spec §4.3 / §13）：停在 created 等人交素材。"""
 
@@ -3677,6 +3691,55 @@ class WorkbenchSessionStore:
                     logger.warning("删除素材文件失败（台账已摘除）：%s（%s）",
                                    candidate, exc)
 
+    def replace_asset(self, session_id: str, asset_id: str, *,
+                      new_asset_id: str, new_sha256: str) -> list[dict[str, Any]]:
+        """同号替换一件参考素材的正本（#434）：只改台账一行，不动编号、语义名与状态。
+
+        这是「替换素材」这个动作的存储层一半：触发面（上传替换件、作废引用段、
+        重打导演包）住 ``api.jobs.JobRunner.replace_director_asset``，它在调用前
+        已按子集表反查出引用集并判完失败文案。这里只做四件落盘事，且每一件的
+        顺序都是契约：
+
+        1. 校验新件属于本会话、是一张已落盘的普通素材（``resolve_image_asset``
+           同一入口；归属错／不存在／非图片各自点名）；
+        2. 锁内重读台账，认 ``asset_id`` 那一行（不在台账 → 404，与 ``delete_asset``
+           同口径，不给探测他会话的 oracle）；
+        3. 同号替换 ``asset_id`` 与 ``sha256``——编号、语义名、状态、轮次原样保留：
+           替换是「这件素材换了正本」，不是「重新登记一件」；序号是子集表与预算
+           对齐的键，动它就把引用集也一起改写了（同一语义一处口径）；
+        4. 先落台账再返回（台账是唯一真源）；旧正本文件留着不删——已打的导演包
+           里还嵌着它，删了只会让「替换前包」变成读不出的残片（与删除登记时
+           「先落台账再删文件」是同一条方向的反面：这里替换不删，等强制重打包
+           成功后以包内新图为准）。
+
+        返回全份新台账（调用方照它落 ``asset-ledger.json`` 给打包器，两处各拼
+        一份正本解析就是第二份口径——与 ``_materialize_director_asset_ledger``
+        同纪律，这里只把「正本解析」留给调用方）。
+
+        为什么单独立一个方法而不是把替换塞进 ``store_asset`` 的登记路：登记路
+        一行新增、容量现算、语义名唯一——替换是同号改一行，复用它会把新件
+        编成新号（语义名已用过直接 422），正是 #434 的「触发面与作废面要分得开」。
+        """
+        self.ensure_upload_target(session_id)
+        new_path = self.resolve_image_asset(session_id, new_asset_id)
+        _ = new_path  # 归属与类型判定已由 ``resolve_image_asset`` 完成，这里只借它的结论。
+        with self._lock_for(session_id):
+            # 锁内重读：另一次替换或删行可能刚好发生；起跑状态也可能刚变。
+            directory, fresh, derived, _legacy = self._load(session_id)
+            ledger = [dict(entry) for entry in fresh.asset_ledger]
+            for entry in ledger:
+                if str(entry.get("asset_id")) == asset_id:
+                    break
+            else:
+                raise AssetNotFound(f"素材不存在：{asset_id}")
+            entry["asset_id"] = new_asset_id
+            entry["sha256"] = new_sha256
+            # 台账先落盘：调用方拿着这份新台账去重打导演包，包失败时盘上是
+            # 「新正本已登记、旧包还在」——重打可重试，不会留半旧半新的子集表。
+            self._state_with(directory, fresh, derived,
+                             asset_ledger=ledger).save()
+            return [dict(row) for row in ledger]
+
     def cleanup_assets(self) -> None:
         """启动清理（#222 §5.3）：删崩溃残留的 ``.tmp-*``，给孤儿正本补最小边车。
 
@@ -3846,7 +3909,7 @@ __all__ = [
     "PER_SHOT_PROMPT_KIND", "SHOTS_DIRNAME", "per_shot_prompt_name",
     "Asset", "AssetTooLarge",
     "AssetDuplicate", "AssetImageInvalid", "AssetLocked", "AssetNameInvalid",
-    "AssetReopenUnsupported", "AssetNotReopenable",
+    "AssetReopenUnsupported", "AssetNotReopenable", "AssetReplaceUnsupported",
     "AssetRequired",
     "ASSET_PROMPT_KIND", "ASSET_LEDGER_STATUS_PASSED", "ASSET_PROOFREAD_KEY",
     "asset_prompt_name", "parse_asset_prompt", "asset_restore_candidate",

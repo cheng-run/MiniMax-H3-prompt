@@ -72,6 +72,7 @@ from ..workbench_store import (
     AssetImageInvalid,
     AssetExtraInvalid,
     AssetNotFound,
+    AssetReplaceUnsupported,
     AssetNotReopenable,
     AssetReopenUnsupported,
     ArchiveInvalid,
@@ -197,6 +198,13 @@ JOB_KIND_DIRECTOR_FIRSTFRAME = "director_firstframe"
 JOB_KIND_DIRECTOR_REWRITE = "director_rewrite"
 # 改词作业的进度节点名前缀（#397）：带段号，前端据 job.progress 显示改写中。
 DIRECTOR_REWRITE_NODE = "director_rewrite"
+# r2v 素材替换作业（#434）：一次台账同号换正本 + 只废引用段 + 强制重打。单独一个
+# kind 才回答得了「这几分钟在干什么」——它不是改词（没有意见、没有 LLM 改写），
+# 也不是换段（半径不是段号区间），混进 ``director_rewrite`` 会让人以为要等一段
+# 改词的模型调用回来。分码理由与 ``asset_reopen_unsupported`` 同源：替换是循环外
+# 的粗动作，前端要分得开「循环内换图」与「循环外替换」。
+JOB_KIND_ASSET_REPLACE = "asset_replace"
+ASSET_REPLACE_NODE = "asset_replace"
 # ref 带意见改词（#425）：一次模型调用，只换 detailed_description 画面正文，
 # 成功后只废本段（清视频引用挂新待办），与空意见「换一段」（只换视频、不动词）是
 # 两档动作——kind 单列才分得清任务列表里那条「正在按意见改写」是在动词还是只等视频。
@@ -246,6 +254,17 @@ def _reopen_fingerprint(index: int, feedback: str = "") -> str:
 def _reopen_asset_fingerprint(asset_id: str) -> str:
     """换图请求的摘要：素材标识进摘要，同 key 换一件重发不能重放上一件的响应。"""
     return hashlib.sha256(f"reopen-asset:{asset_id}".encode("utf-8")).hexdigest()
+
+
+def _replace_asset_fingerprint(asset_id: str, new_sha256: str) -> str:
+    """替换请求的摘要：目标素材与新件哈希都进摘要（#434）。
+
+    两个量各防一种重放：同一幂等键配另一件素材不能冒充第一次的替换；同一件
+    配另一份新字节也不能——后者是「替换件换了、响应还说旧的那次受理了」，与
+    ``_reopen_fingerprint`` 把意见进摘要同一条纪律（#397）。
+    """
+    return hashlib.sha256(
+        f"replace-asset:{asset_id}:{new_sha256}".encode("utf-8")).hexdigest()
 
 
 def _require_cache_inside_root(root: Path, directory: Path) -> None:
@@ -1463,6 +1482,374 @@ class JobRunner:
                     registry.record, idempotency_key, fingerprint=payload,
                     response=reopened_item.model_dump(mode="json"))
             return reopened_item, False
+
+    async def replace_director_asset(
+        self, session_id: str, asset_id: str, *,
+        new_asset_id: str, idempotency_key: str | None = None,
+    ) -> tuple[JobSummary, bool]:
+        """把一件已定稿的 r2v 参考素材换成新正本，只废引用它的段（#434）。
+
+        新正本先走普通素材上传（不带语义名），这里只收它的 ``asset_id``
+        （``<会话标识>/<16 位内容哈希>``）：完整 ``sha256`` 不由客户端带，由
+        服务端按盘上正本算——台账行记的哈希与文件哈希同一口径（``store_asset``
+        落盘时算的完整摘要），两处各算一份迟早分家。
+
+        这是循环**之外**的粗动作，与循环内的「换一张图」（``reopen_asset``，
+        #282）分码、分入口：替换要改台账正本、作废引用段并强制重打导演包，
+        混进一个端点会让前端分不清「改词／重交」与「换了正本」。触发面与作废面
+        在这里分开写：触发面＝换台账正本（存储层 ``replace_asset`` 同号改一行）；
+        作废面＝按子集表反查出的引用集（``cascade.referencing_segments``），
+        没有引用段时台账照样换、只废零段（新正本对还没规划／还没写段的会话
+        依然生效），但**此刻还没写完段词**的会话替换会让已写段的包与词分家，
+        所以引用集里只要有还没写段词的段仍然换——它们补写时自然吃新正本；
+        真的写词缺失（段词还没生成）不挡替换，只点名在失败文案与 job 详情里。
+
+        准入判据（按序，失败文案全部点名这件素材与判定依据）：
+
+        1. 只对导演台 r2v（``route_uses_asset_ledger`` 且导演台且 ``r2v``），
+           其余路线回 ``asset_replace_unsupported``——与 ``asset_locked`` 分开，
+           因为「这条路线压根没有素材替换」与「现在锁着」是两种出路；
+        2. 会话已起跑且素材循环已走完（``_asset_step_of`` 不是 ``done`` 时
+           指路去素材卡换图：循环内换图走 ``reopen_asset``，包与段词还没落盘，
+           替换只会把后来的写段喂错正本）；
+        3. 目标行存在、是 Picture 且已定稿（``passed``）。r2v 上传行初始是
+           ``registered``，素材循环走完后被 ``_settle_asset`` 置 ``passed``；
+           未定稿回 ``asset_replace_unsupported`` 并点名当前状态；
+        4. 同内容不是替换：新件哈希与现行 ``sha256`` 相同回 422 并点名语义名，
+           因为「换了个一模一样的图」只会触发无谓的废段与重打。
+
+        会话忙（有任务在跑）回 ``session_busy``：替换改台账正本并删段文件，
+        与正在写的段词同写一个目录，并发下去会互相覆盖。
+
+        落盘顺序是契约（照改词 #397 的「越界预判先行」）：① 缓存根只读预判
+        （越界即 400 ``cache_out_of_root``，此刻一个字节都没动）→ ② 锁内反查
+        引用集并判完准入 → ③ 同步落台账新正本＋删引用段段文件（段文件删了
+        阶段 2 的 ``_write_director_project`` 只补缺，重算子集自然走写段路径，
+        不在这里预做 #433 的改词重裁面）→ ④ 起专用 job 执行补写＋强制重打。
+        同步段删段文件而不是等 job：段文件还在时用户看到的段词与包都对不上
+        新正本，先删了至少「缺段」是明明白白的缺，不会拿旧词包冒充新图。
+        幂等摘要含目标素材与新件哈希：同键重发回放第一次的 job 摘要，
+        不重复废段（段文件删第二次是无事，但台账换第二次会把新正本又换成
+        同一份，仍然只废同一批段——真正的重复代价是重打一遍包）。
+        """
+        lock = self._locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            # 台账与路线判据走盘面真值（``load_session`` 的 ``Brief``），与执行体
+            # 同一取数口；``get_session`` 的展示面 brief 是 ``BriefOut``，喂给
+            # ``route_uses_asset_ledger`` 会类型不合且判据读的是展示快照。
+            directory = self.store.session_directory(session_id)
+            loaded = load_session(directory)
+            if loaded is None:
+                raise RuntimeError(f"会话文件读不到：{session_id}")
+            brief = loaded.brief
+            if not (is_director_mode(brief.mode)
+                    and str(brief.director_mode) == "r2v"
+                    and route_uses_asset_ledger(brief)):
+                raise AssetReplaceUnsupported(
+                    "素材替换只对导演台 r2v 开放：只有多参路线的参考素材"
+                    "是通过段内子集挂进段词与导演包的。ref 的换图在素材"
+                    "循环里用「换一张图」完成（循环结束之后请重新建会话）。")
+            if loaded.status == step_machine.STATUS_RUNNING:
+                raise SessionBusy("会话有任务在跑，等它停下再换素材。")
+            ledger = [
+                dict(row) for row in loaded.asset_ledger
+                if str(row.get("kind")) == KIND_PICTURE]
+            target = next(
+                (entry for entry in ledger
+                 if str(entry.get("asset_id")) == asset_id), None)
+            if target is None:
+                raise AssetNotFound(f"素材不存在：{asset_id}")
+            number = int(target["number"])
+            name = str(target.get("name") or "")
+            if str(target.get("status")) != ASSET_LEDGER_STATUS_PASSED:
+                raise AssetReplaceUnsupported(
+                    f"「{name}」（第 {number} 件，编号 <Picture {number}>）"
+                    f"当前是 {target.get('status')}，还没定稿：它本来就在"
+                    "素材循环里，直接交新图即可，不用替换。")
+            if _asset_step_of(
+                    [dict(row) for row in loaded.asset_ledger]
+            )[0] != ASSET_STEP_DONE:
+                raise AssetReplaceUnsupported(
+                    f"「{name}」（第 {number} 件）所在的素材循环还没走完："
+                    "替换会让还没写出的段词吃错正本——循环内的换图请用"
+                    "「换一张图」，等画完包再回来替换。")
+            # 新正本归属与类型走存储层 ``resolve_image_asset`` 同一口（恰好在
+            # 本会话、是图片）：归属错／不存在／非图片各自点名，不在这里另写
+            # 一份判定。完整 sha256 由盘上文件算（与台账行同一口径）。
+            new_path = await asyncio.to_thread(
+                self.store.resolve_image_asset, session_id, new_asset_id)
+            new_sha256 = hashlib.sha256(new_path.read_bytes()).hexdigest()
+            if new_sha256 == str(target.get("sha256") or ""):
+                from ..workbench_store import AssetImageInvalid
+
+                raise AssetImageInvalid(
+                    f"新正本与「{name}」现行正本是同一份内容"
+                    f"（sha256 前 16 位 {new_sha256[:16]}）：没有可替换的"
+                    "变化，引用段不会被废。")
+            payload = _replace_asset_fingerprint(asset_id, new_sha256)
+            registry = None
+            if idempotency_key:
+                registry = self.store.session_registry(session_id)
+                cached = await asyncio.to_thread(
+                    registry.replay, idempotency_key,
+                    fingerprint=payload)
+                if cached is not None:
+                    return JobSummary.model_validate(cached), True
+
+            directory = self.store.session_directory(session_id)
+            # ① 越界先行：缓存根目录级判据（#394 复审 B2 同一口径）。放在
+            # 台账落盘与删段文件之前——越界此刻抛错，一个字节都没动。
+            self._director_cache_directory(brief)
+            from ..director import cascade
+            from ..director.prompts import load_segment_assets, segment_path
+
+            subsets = load_segment_assets(directory)
+            referencing = set(cascade.referencing_segments(
+                subsets, original=number))
+            # 反查集只收段表内的段：子集表里若有段表外的段号（坏了的盘面），
+            # 级联会抛 ValueError 点名；这里先交集，保「引用集 == 作废集」
+            # 的等式只在合法段域里成立，坏盘面由执行体失败通道点名。
+            plan_segments = {
+                int(row["index"]) for row in loaded.segments
+                if isinstance(row, Mapping)}
+            affected = referencing & plan_segments
+            # ② 同步落台账（同号改一行）：编号与语义名不动，子集与预算的
+            # 对齐键不跟着改写——否则引用集会在替换之后对不上子集表。
+            await asyncio.to_thread(
+                self.store.replace_asset, session_id, asset_id,
+                new_asset_id=new_asset_id, new_sha256=new_sha256)
+            # ③ 删引用段段文件：阶段 2 只补缺路径据此只重写这几段，
+            # 子集按新正文经 _scope_segment_text 现算落表（#434）。
+            for index in sorted(affected):
+                path = segment_path(directory, index)
+                if path.is_file():
+                    path.unlink()
+
+            job = JobSummary(
+                job_id=uuid.uuid4().hex, kind=JOB_KIND_ASSET_REPLACE,
+                status="running", started_at=_now())
+
+            def _apply(detail: Any) -> dict[str, Any]:
+                return {
+                    "status": step_machine.STATUS_RUNNING,
+                    "jobs": _upsert_job(detail.jobs, _job_dict(job)),
+                }
+
+            await asyncio.to_thread(
+                self.store.mutate, session_id, _apply, events=[
+                    EventDraft("job.started", {"kind": job.kind},
+                               job_id=job.job_id)])
+            self._started_at[job.job_id] = job.started_at
+            await asyncio.to_thread(
+                self._write_active_job, session_id, job.job_id, "")
+            event = threading.Event()
+            self._cancel_events[job.job_id] = event
+            self._tasks[job.job_id] = asyncio.create_task(
+                self._run_asset_replace(
+                    session_id, job.job_id, event,
+                    int(number), tuple(sorted(affected))))
+            if idempotency_key and registry is not None:
+                await asyncio.to_thread(
+                    registry.record, idempotency_key,
+                    fingerprint=payload,
+                    response=_job_dict(job))
+            return job, False
+
+
+    async def _run_asset_replace(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+        referencing: tuple[int, ...],
+    ) -> None:
+        """素材替换的后台执行（#434）：自己的执行入口，不走 ``_run`` 的按盘判据。
+
+        与改词（``_run_director_rewrite``）同形：段号口径由受理时的锁内判定
+        传入，不挤进 ``_resume_step``——那条判据回答「续跑到哪一档」，不回答
+        「这次替换废了哪几段」。失败照常落 ``job.failed``，但已落盘的台账新
+        正本与已删的段文件留着：下一个 ``advance`` 的阶段 2 只补缺会把缺段
+        写回来，用户重提或点推进即可恢复，不需要回滚正本（回滚会把「新正本
+        已登记」这件事实悄悄改回旧图，与替换意图相反）。
+        """
+        try:
+            result = await asyncio.to_thread(
+                self._execute_asset_replace,
+                session_id, job_id, cancel_event, number, referencing)
+        except JobCancelled as exc:
+            await asyncio.to_thread(
+                self._finish_cancelled, session_id, job_id, exc.node)
+        except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
+            logger.exception("素材替换失败：%s / %s", session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id, error_code(exc),
+                str(exc))
+        else:
+            next_job = await asyncio.to_thread(
+                self._finish_asset_replace, session_id, job_id, result)
+            if next_job is not None:
+                await self._launch(session_id, next_job)
+        finally:
+            await asyncio.to_thread(self._cleanup, session_id, job_id)
+
+    def _execute_asset_replace(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+        referencing: tuple[int, ...],
+    ) -> dict[str, Any]:
+        """一次替换的线程体（#434）：顺序照受理时落下的事实，不重新反查。
+
+        ① ``_execute_director_stage2`` 只补缺写废段的段词（子集经写段路径按
+        新正文重算落表——那是 #434「子集按种子重算」的真实含义，本票不另写
+        一份重裁）；② 物化新台账后强制重打导演包（删旧 zip 再走
+        ``_execute_pack``，绕开「zip 已在不重建」的续跑纪律——与改词强制重打
+        同一条例外，见 ``_execute_pack`` docstring）；③ 只重写废段的简报
+        （``force_segments``，与改词 B4 同口径：续跑只补缺不会刷新已看过的
+        简报，段词换了就必须换新简报）。
+
+        台账新正本受理时已落盘；这里再落一次 ``asset-ledger.json`` 是为了让
+        打包器吃到新正本（``_materialize_director_asset_ledger`` 读快照现造，
+        与打包路径同一个物化口）。
+        """
+        from ..director.pack import zip_path_for
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        self._emit_progress(
+            session_id, job_id, ASSET_REPLACE_NODE, "started",
+            stage=step_machine.STEP_SEGMENTING)
+        self._write_active_job(session_id, job_id, ASSET_REPLACE_NODE)
+        if cancel_event.is_set():
+            raise JobCancelled(ASSET_REPLACE_NODE)
+
+        # ① 只补缺写段：段表已在盘上就不重规划、已写段文件不重写（与阶段 2
+        # 续跑同一判据），废段的段文件受理时已删，所以只重写这几段。
+        stage2 = self._execute_director_stage2(
+            session_id, job_id, cancel_event, session)
+        if cancel_event.is_set():
+            raise JobCancelled(ASSET_REPLACE_NODE)
+        # 段行运行态在收尾重建时按盘保留（``_director_segment_rows``）；废段
+        # 此刻段文件已回盘，行里的 prompt_artifact_id 会被重建口按「文件在」
+        # 给出路径——收尾再把状态推回 pending（见 ``_finish_asset_replace``）。
+
+        # ② 强制重打：删旧 zip 后走打包执行体（它内部自己判「zip 已在」，
+        # 删了就重建）。旧包删掉是这一步唯一的破坏面：打包失败时旧包已没、
+        # 新包没成，推进一次即可重打，不留半新半旧的包冒充。
+        zip_file = zip_path_for(directory)
+        if zip_file.is_file():
+            zip_file.unlink()
+        pack_result = self._execute_pack(session_id, job_id, cancel_event)
+        if cancel_event.is_set():
+            raise JobCancelled(ASSET_REPLACE_NODE)
+        # ③ 简报只重写废段（正文换了，旧简报会把旧词再端给用户）。
+        from ..director.planning import plan_path, read_plan_json
+
+        plan = read_plan_json(plan_path(directory))
+        try:
+            self._write_director_briefings(
+                session_id, job_id, plan, session, directory,
+                verdict=pack_result.get("_cache_verdict"),
+                only_segments=frozenset(referencing),
+                force_segments=frozenset(referencing))
+        except (OSError, ValueError) as exc:
+            logger.warning("素材替换后重写简报失败：%s", exc)
+
+        self._emit_progress(
+            session_id, job_id, ASSET_REPLACE_NODE, "done",
+            stage=step_machine.STEP_SEGMENTING)
+        return {
+            "number": number,
+            "referencing": list(referencing),
+            "stage2": stage2,
+            "pack": pack_result,
+        }
+
+    def _finish_asset_replace(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> JobSummary | None:
+        """替换成功收尾（#434）：废段回 ``pending``、滤掉波及待办、起段 job。
+
+        阶段 2 收尾（``_finish_stage2``）已把新段表重建进快照并接上打包 job，
+        但那条收尾不认识「哪几段被废过」——废段此刻段文件已回盘、运行态从旧
+        快照保留（仍可能是 ``passed``），不清就会拿旧视频冒充重写后的段。
+        这里按受理时的引用集把废段行推回 ``pending`` 并清视频与语义提示，
+        与改词收尾（``_finish_director_rewrite``）同一形态，只是半径换成
+        反查集而不是段号区间。出站文案点名语义名、废了哪几段与没动的段数，
+        让用户一眼看出半径——与 #420「报告行结论回退、词文本保留」是两条
+        口径：这里是真删段文件重写，报告行只是详情里的一句说明。
+        """
+        number = int(result["number"])
+        referencing = {int(index) for index in result["referencing"]}
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        from ..director.prompts import load_segment_assets
+
+        teacher = next(
+            (entry for entry in session.asset_ledger
+             if str(entry.get("kind")) == KIND_PICTURE
+             and int(entry.get("number") or 0) == number), {}) if session else {}
+        name = str(teacher.get("name") or "")
+        # 废后反查一次子集表：新子集里仍挂着这件素材的段就是引用集的实证
+        # （重写后子集按新正文重算，仍引用这件就还在表里）。等式「引用集 ==
+        # 作废集」在用例里双向钉，这里只把重算结果带进详情供人核对。
+        subsets = load_segment_assets(directory)
+        remaining = {
+            index for index, entries in subsets.items()
+            if any(isinstance(entry.get("original"), int)
+                   and not isinstance(entry.get("original"), bool)
+                   and entry.get("original") == number
+                   for entry in entries)}
+        detail_text = "\n".join([
+            f"素材「{name}」已替换为新正本：作废引用它的第 "
+            f"{'、'.join(str(index) for index in sorted(referencing)) or '（无）'} 段并"
+            "重写子集，给替换后的新图解。",
+            f"重写后的段内子集仍引用该素材的段：第 "
+            f"{'、'.join(str(index) for index in sorted(remaining)) or '（无）'} 段。",
+            "不引用它的段一字未动。导演包已强制重打。",
+        ])
+
+        next_job = JobSummary(
+            job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT,
+            status="running", started_at=_now())
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            rows = [row.model_dump() for row in detail.segments]
+            for row in rows:
+                if int(row["index"]) in referencing:
+                    row["status"] = SEGMENT_STATUS_PENDING
+                    row["video_asset_id"] = ""
+                    row["semantic_warning"] = ""
+            affected = referencing
+
+            def _drop(existing: Any) -> bool:
+                if existing.status != "pending":
+                    return False
+                if existing.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
+                    return True
+                return (existing.segment_index is not None
+                        and int(existing.segment_index) in affected)
+
+            items = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not _drop(existing)]
+            jobs = self._succeed_job(detail, job_id, detail_text=detail_text)
+            jobs = _upsert_job(jobs, _job_dict(next_job))
+            return {
+                "status": step_machine.STATUS_RUNNING,
+                "segments": rows,
+                "action_items": items,
+                "jobs": jobs,
+            }
+
+        events = [
+            EventDraft("job.succeeded", {"next": step_machine.STATUS_RUNNING},
+                       job_id=job_id),
+            EventDraft("job.started", {"kind": next_job.kind},
+                       job_id=next_job.job_id),
+        ]
+        self.store.mutate(session_id, _apply, events=events)
+        return next_job
 
     def _director_cache_directory(self, brief: Any) -> Path | None:
         """段缓存目录；定位不到返回 ``None``（跳过删缓存，不阻断作废）。

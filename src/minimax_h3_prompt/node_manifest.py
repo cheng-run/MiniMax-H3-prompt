@@ -101,6 +101,7 @@ _LABELS: dict[str, str] = {
     "asset_proofread": "素材校对",
     "asset_reword": "素材改词",
     "asset_restore": "恢复原文",
+    "asset_replace": "素材替换",
     # 导演台阶段 2 与段循环、交付
     "director_plan": "段规划",
     "director_segment_write": "段写词",
@@ -149,6 +150,8 @@ _SKIP_WHEN: dict[str, str] = {
         "仅素材台账路线（ref 与导演台 r2v）且用户选择改词再掷时出现",
     "asset_restore":
         "仅素材台账路线（ref 与导演台 r2v）且用户选择恢复原文时出现",
+    "asset_replace":
+        "仅导演台 r2v 素材循环走完后、用户替换已定稿参考素材时出现（#434）",
     "director_firstframe_batch":
         "仅导演台 i2v 多段的硬切段（段 2..N）需要批量段首帧词",
     "director_firstframe":
@@ -230,6 +233,8 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     add(_spec(jobs.ASSET_PROOFREAD_NODE, MODES_ASSET, "asset"))
     add(_spec(jobs.ASSET_REWORD_NODE, MODES_ASSET, "asset"))
     add(_spec(jobs.ASSET_RESTORE_NODE, MODES_ASSET, "asset"))
+    # 素材替换（#434）：不在链上、只对导演台 r2v（循环外的粗动作与循环 step 分开）。
+    add(_spec(jobs.ASSET_REPLACE_NODE, MODES_DIRECTOR, "asset"))
 
     # 导演台阶段 2、段循环、打包与交付
     add(_spec(jobs.DIRECTOR_PLAN_NODE, MODES_DIRECTOR, "director"))

@@ -10,6 +10,11 @@
 - 作废行怎么写 → ``ledger.log_director_invalidate``（行格式在 ``ledger.py``）；
 - 「作废谁、删谁、前 N-1 段不动」→ 本模块。
 
+「子集引用反查」（#434）：素材替换时不能用段号区间算半径——引用关系是
+``director/assets-in-segment.json`` 里每段的子集记录（``original``＝全局登记号），
+哪个段挂了这件素材就作废哪个段。区间式级联（第 N..末段）与它并存、互不替代：
+前者的半径来自段序依赖，后者的半径来自子集引用——两处各问各的来源。
+
 **第 N 段自己也要作废＋删**（设计只写了「第 N+1..」，这里按票面口径扩到含 N）：
 
 - 不作废 N 的通过行：陪跑按账跳过它，用户输入的「重跑第 N 段」被静默吞掉；
@@ -23,6 +28,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,6 +79,118 @@ def affected_segments(from_segment: int, total_segments: int, *,
     if not follow_downstream:
         return (from_segment,)
     return tuple(range(from_segment, total_segments + 1))
+
+
+def referencing_segments(
+        subsets: Mapping[int, Sequence[Mapping[str, object]]],
+        *, original: int) -> tuple[int, ...]:
+    """按子集引用反查：哪些段的段内子集里挂着全局登记号 ``original`` 这件素材（#434，纯函数）。
+
+    反查的来源只有一份——写段期落的 ``director/assets-in-segment.json``
+    （``load_segment_assets`` 的输出），不维护第二份引用表：第二份表迟早会与子集表
+    分家，接口「引用集 == 作废集」就只剩各自绿（同一语义一处口径）。
+
+    认 ``original`` 不认 ``name``：语义名只是台账的显示字段，改名就对不上；登记号
+    是子集与预算对齐的键（CONTEXT「段内素材子集」）。登记号无法对数字段号——
+    坏了就按「没挂」读而不是抛错：子集表坏段已被打包期点名，替换入口不该再炸
+    第二次。
+    """
+    hits: list[int] = []
+    for segment, entries in subsets.items():
+        for entry in entries:
+            raw = entry.get("original")
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                continue
+            if raw == original:
+                hits.append(int(segment))
+                break
+    return tuple(sorted(hits))
+
+
+def subset_cascade_derived(
+        directory: str | Path, segments: Sequence[int], *,
+        segment_types: Mapping[int, str], mode: str) -> tuple[Path, ...]:
+    """子集反查级联要一起删的项目侧派生件（纯函数：只算路径，不碰磁盘，#434）。
+
+    只收**被作废段自己的**尾帧文档（该段类型在本模式下要终点画面时）与
+    **锚在它末帧上的**末帧导出图（下一段也要写尾帧词时——导出图只为下一段的
+    尾帧词生产而存在，见 ``jobs._director_start_image`` 的引导段分支）——与区间级联
+    的 ``cascade_derived_artifacts`` 同一派生件命名口，两处各写一份文件名就是两份
+    口径。判据问 ``tailframe.needs_tailframe``，不写类型字面量：r2v 没有 fl2v 的帧槽
+    （``give_images_for`` 对 r2v 恒只给参考素材），照类型名判会把不在本模式的派生件
+    也排进来。段类型不在表里按「没有」读——那是坏段表，打包期会先点名；这里默默
+    补一个不存在的类型只会把错误藏深。
+    """
+    from .tailframe import last_frame_png_path, needs_tailframe, tailframe_path
+
+    total = max(segment_types) if segment_types else 0
+    documents: list[Path] = []
+    images: list[Path] = []
+    for segment in segments:
+        segment_type = segment_types.get(segment)
+        if segment_type is not None and needs_tailframe(segment_type, mode):
+            documents.append(tailframe_path(directory, segment))
+        nxt = segment_types.get(segment + 1)
+        if segment < total and nxt is not None and needs_tailframe(nxt, mode):
+            images.append(last_frame_png_path(directory, segment))
+    return tuple(documents + images)
+
+
+def subset_cascade_rerun(
+        directory: str | Path, *, segments: Sequence[int],
+        segment_types: Mapping[int, str], mode: str,
+        cache_directory: str | Path | None = None,
+        reason: str | None = None) -> CascadeResult:
+    """只作废 ``segments`` 这几段（子集引用反查的结果，#434）：作废通过行＋删缓存与派生件。
+
+    与区间级联（``cascade_rerun``）同纪律、先校验再删、最后写作废行：校验跑完
+    之前一个文件都不删，删除失败时一行作废都不写（理由见 ``cascade_rerun`` 的
+    docstring，这里不复述）。差别只有半径来源——调用方先反查出引用段集合，这里
+    只执行它给的集合，不自己再按段号区间扩：扩区间就是把「只废引用段」写回
+    「废整条尾巴」，本票要防的正是这个。
+
+    ``CascadeResult.from_segment`` 记集合里最小的段号（空集记 0）：这个字段是
+    区间级联的旧口径，只在出站文案里决定念法；子集级联的真实半径看
+    ``invalidated`` 与已删派生件，不读 ``from_segment`` 推区间。
+    """
+    ordered = tuple(sorted({int(segment) for segment in segments}))
+    if not ordered:
+        return CascadeResult(
+            from_segment=0, total_segments=max(segment_types, default=0),
+            invalidated=(), deleted=(), derived_deleted=(),
+            follow_downstream=False)
+    total = max(segment_types)
+    for segment in ordered:
+        if not 1 <= segment <= total:
+            raise ValueError(
+                f"要作废的段号 {segment} 不在 1..{total} 之间"
+                "（越界会删到段表之外的段，或让整条时间线看起来像没跑过）")
+    cache_targets = (
+        [path for segment in ordered
+         for path in cache.segment_cache_files(cache_directory, segment)]
+        if cache_directory is not None else [])
+    derived_targets = subset_cascade_derived(
+        directory, ordered, segment_types=segment_types, mode=mode)
+    if cache_directory is not None:
+        cache.assert_files_inside(cache_directory, cache_targets, what="缓存目录")
+    cache.assert_files_inside(directory, derived_targets, what="会话目录")
+
+    deleted = (
+        cache.delete_files_under(cache_directory, cache_targets, what="缓存目录")
+        if cache_directory is not None else ())
+    derived_deleted = cache.delete_files_under(
+        directory, derived_targets, what="会话目录")
+
+    passed = ledger.passed_director_rows(directory)
+    invalidated = tuple(segment for segment in ordered if segment in passed)
+    note = reason or "素材替换：子集引用反查作废（#434）"
+    for segment in invalidated:
+        ledger.log_director_invalidate(directory, segment=segment, reason=note)
+
+    return CascadeResult(
+        from_segment=ordered[0], total_segments=total,
+        invalidated=invalidated, deleted=deleted,
+        derived_deleted=derived_deleted, follow_downstream=False)
 
 
 def cascade_derived_artifacts(directory: str | Path, *, from_segment: int,

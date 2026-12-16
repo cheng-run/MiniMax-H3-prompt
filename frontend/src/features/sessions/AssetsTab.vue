@@ -6,6 +6,7 @@ import {
   assetMediaUrl,
   deleteSessionAsset,
   reopenSessionAsset,
+  replaceDirectorAsset,
   uploadSessionAsset,
   type ActionItemOut,
   type Asset,
@@ -91,6 +92,12 @@ const deleting = ref<string | null>(null)
 const deleteError = ref<string | null>(null)
 const reopening = ref<string | null>(null)
 const reopenError = ref<string | null>(null)
+// 素材替换（#434）：替换中那件的 asset_id 与失败文案各自留一份。动作分两步
+// （先上传新正本、再调 replace），件号由隐藏 input 选文件时定下，不靠点击后
+// 再猜是哪一行——组件重渲染可能换掉行顺序，asset_id 才是稳定键。
+const replacing = ref<string | null>(null)
+const replaceError = ref<string | null>(null)
+const replaceInputs = reactive<Record<string, HTMLInputElement | undefined>>({})
 // 视频/音频时长由元素自己的 loadedmetadata 给出；jsdom 里不触发，显示为「—」。
 const durations = reactive<Record<string, number>>({})
 
@@ -331,6 +338,62 @@ async function onReopen(assetId: string): Promise<void> {
     reopening.value = null
   }
 }
+
+/** 素材替换只对导演台 r2v 已定稿的行出现（#434）：起跑锁对「换正本」不锁——
+ *  替换是循环外的粗动作，锁的是增删登记不是换正本；循环没走完的行后端同样会
+ *  拒，页面不摆一个必然失败的键。定稿状态取台账行（``passed``），与后端准一句。 */
+function canReplace(item: RowView): boolean {
+  return (
+    props.mode === 'director' &&
+    props.directorMode === 'r2v' &&
+    item.kind === 'picture' &&
+    item.status === 'passed' &&
+    Boolean(item.asset_id)
+  )
+}
+
+/** 替换失败按后端 `problem.detail` 说话（点名语义名与判定依据，#434）；
+ *  缺文案时才按错误码兜底，不统一成「操作失败」。 */
+function replaceErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const detail = error.problem?.detail
+    if (detail) {
+      return detail
+    }
+    if (error.problem?.code === 'asset_replace_unsupported') {
+      return '这个会话或这个时机不能换素材：替换只对导演台 r2v 素材循环走完后开放。'
+    }
+    return error.message
+  }
+  return '请求失败，请稍后重试。'
+}
+
+function pickReplacement(assetId: string): void {
+  replaceInputs[assetId]?.click()
+}
+
+async function onReplaceFile(assetId: string, event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // 清空选择：同一份文件再次选中时也会触发 change（重试不被吞掉）。
+  input.value = ''
+  if (!file || replacing.value !== null) {
+    return
+  }
+  replacing.value = assetId
+  replaceError.value = null
+  try {
+    // 第一步：新正本走普通素材上传（不带语义名，不进台账、不占编号）。
+    const uploaded = await uploadSessionAsset(props.sessionId, file)
+    // 第二步：同号替换——编号与语义名不动，后端按子集反查只废引用段。
+    await replaceDirectorAsset(props.sessionId, assetId, uploaded.asset_id, newIdempotencyKey())
+    emit('refresh')
+  } catch (error) {
+    replaceError.value = replaceErrorMessage(error)
+  } finally {
+    replacing.value = null
+  }
+}
 </script>
 
 <template>
@@ -423,6 +486,7 @@ async function onReopen(assetId: string): Promise<void> {
     <ErrorNotice v-if="uploadError" :message="uploadError" />
     <ErrorNotice v-if="deleteError" :message="deleteError" />
     <ErrorNotice v-if="reopenError" :message="reopenError" data-testid="reopen-error" />
+    <ErrorNotice v-if="replaceError" :message="replaceError" data-testid="replace-error" />
 
     <p v-if="!listed.length && !isRef" class="muted">本会话还没有素材。</p>
     <ul v-else-if="listed.length" class="asset-list">
@@ -510,6 +574,31 @@ async function onReopen(assetId: string): Promise<void> {
           >
             {{ reopening === item.asset_id ? '正在打回…' : '换一张图' }}
           </button>
+          <!-- 素材替换（#434）：按钮只对导演台 r2v 已定稿行出现；隐藏 input 选完
+               文件即走「上传新正本 → 同号替换」两步，按钮文案点名这是会废引用段的
+               粗动作，不是简单覆盖。 -->
+          <template v-if="canReplace(item)">
+            <button
+              type="button"
+              class="asset__replace"
+              :disabled="replacing !== null"
+              @click="pickReplacement(item.asset_id)"
+            >
+              {{ replacing === item.asset_id ? '正在替换…' : '替换素材' }}
+            </button>
+            <input
+              :ref="
+                (element) => {
+                  replaceInputs[item.asset_id] = element as HTMLInputElement | undefined
+                }
+              "
+              type="file"
+              accept="image/*"
+              hidden
+              :disabled="replacing !== null"
+              @change="onReplaceFile(item.asset_id, $event)"
+            />
+          </template>
           <button
             v-if="usesLedger && !locked"
             type="button"
@@ -651,7 +740,8 @@ async function onReopen(assetId: string): Promise<void> {
 /* 行内动作做成填得很轻的铭牌按钮：描边取自发光线，悬停才亮到墨色。 */
 .asset__delete,
 .asset__goto,
-.asset__reopen {
+.asset__reopen,
+.asset__replace {
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-rule-strong);
   border-radius: var(--radius-sm);
@@ -669,6 +759,7 @@ async function onReopen(assetId: string): Promise<void> {
 }
 .asset__delete:hover,
 .asset__reopen:hover,
+.asset__replace:hover,
 .asset__goto:hover {
   color: var(--color-ink);
   border-color: var(--color-ink-soft);

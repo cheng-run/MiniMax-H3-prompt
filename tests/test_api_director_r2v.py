@@ -335,3 +335,79 @@ def test_planner_request_sees_the_ledger_and_the_english_definitions(
     assert "<Picture 2> = 台灯" in planner_request
 
 
+# ---------------------------------------------------------------------------
+# 素材替换（#434）：存储层同号替换
+# ---------------------------------------------------------------------------
+
+def test_replace_asset_swaps_the_original_in_place(tmp_path):
+    """同号替换只改正本：编号、语义名、状态、轮次不变，旧正本不清（#434）。
+
+    它是 jobs 编排的前半段（触发面）落盘那一半：jobs 层已按子集反查出作废集并
+    判完失败文案，这里只钉「台账同一行换正本」不破坏对齐键——编号是子集表与
+    预算对齐的键，动它就会让引用集跟着改写。
+    """
+    import hashlib
+
+    from minimax_h3_prompt.session_store import load_session
+
+    client = _client(tmp_path)
+    session_id = _create(client)["session_id"]
+    first = _upload(client, session_id, _png(1), "cat.png", name=CAT).json()
+    _upload(client, session_id, _png(2), "lamp.png", name=LAMP)
+    app = client.app
+    _settle_pictures(app, session_id)
+    directory = tmp_path / Path(session_id)
+    before = {row["number"]: dict(row)
+              for row in load_session(directory).asset_ledger}
+    assert before[1]["status"] == "passed" and before[1]["round"] == 0
+
+    # 新正本先走普通素材上传（不带语义名，不进台账）。
+    replacement = _upload(client, session_id, _png(77), "cat-new.png").json()
+    new_sha256 = hashlib.sha256(_png(77)).hexdigest()
+    store = app.state.session_store
+    ledger = store.replace_asset(
+        session_id, first["asset_id"],
+        new_asset_id=replacement["asset_id"], new_sha256=new_sha256)
+
+    row = next(item for item in ledger if item["number"] == 1)
+    assert row["asset_id"] == replacement["asset_id"]
+    assert row["sha256"] == new_sha256
+    assert row["name"] == CAT and row["kind"] == "picture"
+    assert row["status"] == "passed" and row["round"] == 0
+    # 另一件逐字不动：替换的半径在存储层也只是一行。
+    assert next(item for item in ledger if item["number"] == 2) == before[2]
+    # 已落盘：盘上台账与返回一致（jobs 层拿台账去物化 asset-ledger.json）。
+    stored = {item["number"]: item
+              for item in load_session(directory).asset_ledger}
+    assert stored[1]["asset_id"] == replacement["asset_id"]
+    # 旧正本不清：已打的导演包里还嵌着它，清理是另一件事（见方法 docstring）。
+    assert store.resolve_asset_media(first["asset_id"]).path.is_file()
+
+
+def test_replace_asset_rejects_an_asset_outside_the_ledger(tmp_path):
+    """不在台账的素材回 404（与 delete_asset 同口径，不给探测 oracle，#434）。"""
+    import hashlib
+
+    from minimax_h3_prompt.workbench_store import AssetImageInvalid, AssetNotFound
+
+    client = _client(tmp_path)
+    session_id = _create(client)["session_id"]
+    cat = _upload(client, session_id, _png(1), "cat.png", name=CAT).json()
+    replacement = _upload(client, session_id, _png(77), "cat-new.png").json()
+    new_sha256 = hashlib.sha256(_png(77)).hexdigest()
+    store = client.app.state.session_store
+
+    # 新件在会话内、合法图片：目标不在台账（任意未登记的哈希标识）回 404。
+    with pytest.raises(AssetNotFound):
+        store.replace_asset(
+            session_id, f"{session_id}/{'0' * 16}",
+            new_asset_id=replacement["asset_id"],
+            new_sha256=new_sha256)
+    # 新件不属于本会话走 resolve_image_asset 那一套（422 素材图无效）。
+    with pytest.raises(AssetImageInvalid):
+        store.replace_asset(
+            session_id, cat["asset_id"],
+            new_asset_id="other-session/0123456789abcdef",
+            new_sha256=new_sha256)
+
+
