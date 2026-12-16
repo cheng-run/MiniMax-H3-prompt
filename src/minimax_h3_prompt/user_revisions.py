@@ -350,6 +350,44 @@ def revocation_note(revoked: Iterable[dict[str, Any]] | None) -> str:
 
 _FRAME_LABELS = (("first", "首帧"), ("last", "尾帧"))
 
+# 单帧重出目标 → 中文标签：**从 ``_FRAME_LABELS`` 那份元组派生**，不手写第二份中文标签——
+# 渲染基线与重出拦截共用「首帧/尾帧」这两个词，一旦另抄一份，改标签时总有一处漏改、
+# 拦截口认的词与屏幕上显示的词对不上（#422；单一真源同 _FRAME_NAMES_BY_VARIANT 的派生口径）。
+FRAME_REDO_TARGETS: dict[str, str] = dict(_FRAME_LABELS)
+
+# 「重出」类动词（只要文中含其一即算重出意图）：为什么列「重掷」——本仓台账/工单语境里
+# 「重掷」与「重出」是同一动作的两个说法（纯重掷见 FRAME_BASELINE_KEY 处注释），只认
+# 「重出」会让用户用「重掷首帧」表达时漏过拦截口。大小写不敏感只对 first/last 有意义，
+# 中文动词本身无大小写，一并走 lower() 归一即可（#422）。
+_FRAME_REDO_VERBS = ("重出", "重掷", "重做")
+
+
+def classify_frame_redo(text: str) -> str | None:
+    """识别用户意见文本是否点名了**单帧**重出，命中返回 ``"first"``/``"last"``，否则 ``None``。
+
+    为什么点名归属的判据只住这一处（#422）：检查点裁定的修订入口是文本分流——续段执行
+    与前端提示都要从这里取「用户这句是单帧还是整包」，两处各写一份正则迟早飘成两个口径，
+    一处认「重掷」一处不认。「同时点名两帧」返回 ``None`` 而不是挑一个：那是整包重出的
+    语义，归整包入口，不归单帧——在这里挑一帧等于替用户把两帧的意见吞掉一帧。
+    """
+    content = str(text or "")
+    if not content.strip():
+        return None
+    if not any(verb in content for verb in _FRAME_REDO_VERBS):
+        return None
+    lowered = content.lower()
+    # 点名判据：中文标签从 ``FRAME_REDO_TARGETS`` 取（单一真源，见常量处注释），英文名
+    # first/last 大小写不敏感——用户在工单里写「first」与写「首帧」是同一个指称。
+    hits = [
+        frame_name
+        for frame_name, label in FRAME_REDO_TARGETS.items()
+        if label in content or frame_name in lowered
+    ]
+    # 只点名一帧才返回该帧；两帧同现走整包（返回 None），不带帧名也不归单帧。
+    if len(hits) != 1:
+        return None
+    return hits[0]
+
 
 def _text_list(value: Any) -> list[str]:
     """把「一条或多条文本」规整成清单。
@@ -466,7 +504,8 @@ def log_frame_round(directory: str | Path, *, round_index: int, layer: str,
 
 
 __all__ = [
-    "FRAME_BASELINE_KEY", "FRAME_REVOKED_KEY", "FRAME_ROUNDS_FILENAME",
+    "FRAME_BASELINE_KEY", "FRAME_REDO_TARGETS", "FRAME_REVOKED_KEY", "FRAME_ROUNDS_FILENAME",
+    "classify_frame_redo",
     "LAYER_ART", "LAYER_CHARACTER", "LAYER_FRAME", "LAYER_LABELS", "LAYER_SPECS",
     "LAYER_STORY", "LayerSpec", "SETTING_LAYERS", "SETTING_REVISION_KEY",
     "active_revisions", "applied_revisions", "begin_round", "log_frame_round",

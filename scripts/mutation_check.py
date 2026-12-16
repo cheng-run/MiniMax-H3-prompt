@@ -4426,6 +4426,34 @@ MUTATIONS: tuple[Mutation, ...] = (
         "显式 I2VA 多一帧就升级＝用户选的变体被交帧事实改口——"
         "「交帧降级矩阵原样保留」这条守卫必须咬住（#421）",
     ),
+    Mutation(
+        "single_frame_merge_replaces_whole_bundle",
+        # 单帧合并改双侧（#422）：合并口若把整包新稿原样返回，未点名帧也被新稿换掉
+        # ——「另一帧逐字不动」的契约靠引用不换在结构上保证，改成 return fresh 后
+        # 两条 `is` 钉（换 first 时 last is 原对象、换 last 时 first is 原对象）当场红（#422）。
+        "src/minimax_h3_prompt/generation.py",
+        "    return replace(bundle, **{frame_name: getattr(fresh, frame_name)})",
+        "    return fresh  # 变异：单帧合并改双侧（#422）",
+        ("tests/test_fl2va_single_frame_422.py"
+         "::test_merge_replaces_only_first_and_keeps_last_object",
+         "tests/test_fl2va_single_frame_422.py"
+         "::test_merge_replaces_only_last_and_keeps_first_object"),
+        "合并口退回整包替换＝未点名帧被新稿静默换掉——"
+        "「另一帧引用不换」这条守卫必须咬住（#422）",
+    ),
+    Mutation(
+        "single_frame_redo_decide_bypassed",
+        # 决议侧单帧拦截摘除（#422）：holder 不再把单帧目标交出去，续段执行侧读到
+        # 空档位——「尾帧重出只重一帧」的真实路径端到端用例当场红（首帧文件被换
+        # 或逐镜请求增量），钉的正是中间这根线不断（#422）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        '                            holder["mainstream_frame_redo"] = next(iter(redo_targets))',
+        '                            holder["mainstream_frame_redo"] = ""  # 变异：决议侧单帧拦截摘除（#422）',
+        ("tests/test_fl2va_single_frame_redo_422.py"
+         "::test_prompt_review_single_frame_redo_replaces_only_last_frame",),
+        "决议侧单帧档位被吞＝续段无从分流单帧重出——"
+        "「单帧经 holder 交续段」这条守卫必须咬住（#422）",
+    ),
 )
 
 

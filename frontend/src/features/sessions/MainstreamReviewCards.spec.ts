@@ -209,4 +209,39 @@ describe('MainstreamPromptReviewCard', () => {
     })
     expect(wrapper.emitted('resolved')).toHaveLength(2)
   })
+
+  // 两档入口文案（#422）：同一文本框两条路，文案先在提交前分清——单帧行只对
+  // FL2VA 双帧会话出现（非双帧写了也会被后端拒，界面不教错的写法）；点名镜行
+  // 恒在场（新主干任何变体都有点名返工这条路）。断言按数据属性定位、按原文子串
+  // 核对，不靠整页 text 含糊带过（换一段文案就该红）。
+  it('两档说明行在场，单帧行只对 FL2VA 双帧会话出现', async () => {
+    const dualFrame = mount(MainstreamPromptReviewCard, {
+      props: {
+        sessionId: 'sess-1',
+        item: promptItem,
+        artifacts: [shotArtifact(1)],
+        variant: 'FL2VA',
+      },
+    })
+    await settle()
+
+    expect(dualFrame.find('[data-frame-redo-hint]').text()).toContain('首帧重出')
+    expect(dualFrame.find('[data-frame-redo-hint]').text()).toContain('另一帧原文不动')
+    expect(dualFrame.find('[data-frame-redo-hint]').text()).toContain('同轮只许一帧')
+    expect(dualFrame.find('[data-shot-rework-hint]').text()).toContain('第 N 镜')
+    expect(dualFrame.find('[data-shot-rework-hint]').text()).toContain('待写词')
+
+    const singleFrame = mount(MainstreamPromptReviewCard, {
+      props: {
+        sessionId: 'sess-1',
+        item: promptItem,
+        artifacts: [shotArtifact(1)],
+        variant: 'I2VA',
+      },
+    })
+    await settle()
+
+    expect(singleFrame.find('[data-frame-redo-hint]').exists()).toBe(false)
+    expect(singleFrame.find('[data-shot-rework-hint]').exists()).toBe(true)
+  })
 })

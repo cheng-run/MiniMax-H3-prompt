@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Mapping
@@ -822,6 +822,39 @@ def strip_foreign_frames(raw: dict[str, Any], variant: str) -> tuple[dict[str, A
     return {key: value for key, value in raw.items() if key not in dropped}, dropped
 
 
+def merge_single_frame_rerun(
+    bundle: FL2VAPromptBundle, frame_name: str, fresh: FL2VAPromptBundle,
+) -> FL2VAPromptBundle:
+    """单帧定向重出（#422）的整包/单帧合并口：返回用新整包的某一侧帧、另一侧逐字不动的新包。
+
+    为什么本函数的不变量是「只准动一帧、另一帧原文逐字不动」，而且靠**引用不换**保证、
+    不靠拷贝后比对：比对只能事后发现「另一帧被动过」，引用不换则从结构上让另一侧连被
+    改的机会都没有——``dataclasses.replace`` 只替换入参点名的那一侧字段，未替换的那一侧
+    元组原样引用 ``bundle`` 的对象（tuple 引用都不换），其余字段（``scene_anchor``、
+    ``continuity_constraints``、``variant`` 等）一律保留 ``bundle`` 的。故「未被点名」与
+    「逐字未动」是同一件事，不需要第二份事后检查（#422）。
+    """
+    # 「另一帧不动」只对双帧会话有定义：单帧变体没有「另一帧」可言，硬套进来会把那张
+    # 唯一帧当成被替换侧整组换掉、另一侧却不存在——语义为空，所以直接拒而不是降级。
+    if str(bundle.variant or "").upper() != "FL2VA":
+        raise ValueError(
+            f"单帧定向重出只对 FL2VA 双帧会话开放，收到变体 {bundle.variant!r}")
+    if frame_name not in ("first", "last"):
+        raise ValueError(
+            f"单帧定向重出只认 first/last 这两档，收到 {frame_name!r}")
+    # fresh 是「新整包」，其变体必须与 bundle 一致才谈得上取它的一侧；变体对不上说明
+    # 两侧根本不是同一会话的帧，取哪侧都是张冠李戴——在合并口拒，不等构造校验兜底。
+    if str(fresh.variant or "").upper() != str(bundle.variant or "").upper():
+        raise ValueError(
+            f"单帧定向重出的新包变体与当前包不一致："
+            f"当前 {bundle.variant!r}，新包 {fresh.variant!r}")
+    # 同侧多家族行整组换（``first`` 可以有多行）：replace 换的是整侧元组、不逐行挑，
+    # 换完由 ``__post_init__`` 走一次构造校验——新侧帧的 ``scene_anchor`` 若与
+    # ``bundle.scene_anchor`` 不一致，构造/``validate_fl2va_bundle`` 怎么报就怎么报，
+    # 本函数不吞、不改锚点去凑（凑锚点等于替用户改「不动的那部分」）。
+    return replace(bundle, **{frame_name: getattr(fresh, frame_name)})
+
+
 def fl2va_bundle_from_dict(raw: dict[str, Any], brief: Brief) -> FL2VAPromptBundle:
     """把模型 JSON 补齐为项目协议（只留该变体自己的帧），并执行主题地点约束校验。"""
     # 有效变体**在这里现取**，不读 ``brief.variant``（2026-10-30 真实运行现场）：导演台的
@@ -1551,6 +1584,7 @@ __all__ = [
     "composition_set", "composition_hint", "canvas_family", "canvas_display",
     "RatioPreset", "CANVAS_RATIO_PRESETS",
     "asset_prompts_for", "fl2va_bundle_from_dict", "generation_directory",
+    "merge_single_frame_rerun",
     "ref_asset_registry", "derived_asset_registry", "asset_image_models",
     "render_generation",
     "strip_foreign_frames",

@@ -2200,13 +2200,53 @@ class JobRunner:
                                 "（如「第 2 镜：…」），系统只重写被点名的镜。")
                         import re as _re_mainstream
 
+                        from ..user_revisions import classify_frame_redo
+
                         named: list[int] = []
+                        redo_targets: set[str] = set()
                         for revision in revisions:
                             text = str(revision.get("text") or "")
-                            for hit in _re_mainstream.finditer(
-                                    r"第\s*(\d+)\s*镜", text):
-                                named.append(int(hit.group(1)))
+                            shot_hits = [
+                                int(hit.group(1))
+                                for hit in _re_mainstream.finditer(
+                                    r"第\s*(\d+)\s*镜", text)]
+                            named.extend(shot_hits)
+                            redo = classify_frame_redo(text)
+                            # 同一条意见两档同点（#422）：镜级点名走逐镜返工、单帧重出走
+                            # 帧节点重出，是两个执行面——混在一条文本里时续段无从知道先走
+                            # 哪边，静默挑一边等于吞掉另一边，所以大声拒绝让用户拆成两轮。
+                            if redo and shot_hits:
+                                raise FrameInvalid(
+                                    "同一条意见不能同时点名第N镜与单帧重出"
+                                    "（如「第 1 镜尾帧重出」）：请拆成两轮分别提交——"
+                                    "点名镜走逐镜返工，单帧重出只写要重出的那一帧。")
+                            if redo:
+                                redo_targets.add(redo)
+                        # 一轮多条分别命中首/尾（#422）：合并口只准换一帧，两帧都点名那是
+                        # 整包重出的语义，在这里替用户挑一帧等于吞掉另一帧的意见。
+                        if len(redo_targets) > 1:
+                            raise FrameInvalid(
+                                "一轮只能单帧定向重出其中一帧：本轮同时命中首帧与尾帧，"
+                                "请拆成两轮各重出一帧（双帧整包重出请走画面层整包修订）。")
+                        if redo_targets and named:
+                            # 镜点名与帧重出分属不同文本（#422）：一轮续段只有一个执行面，
+                            # 混着提交同样无法同走——与同条文本同口径拒绝，不静默丢任一边。
+                            raise FrameInvalid(
+                                "同一轮不能同时点名第N镜与单帧重出：本轮已混入点名镜的意见，"
+                                "请只提交单帧重出意见，镜级返工下一轮再提。")
+                        if redo_targets and str(
+                                current.brief.variant or "").upper() != "FL2VA":
+                            # 「另一帧不动」只对双帧会话有定义（合并口同口径，#422）：在决议
+                            # 入口就拒，不等异步 job 里才炸成一轮失败。
+                            raise FrameInvalid(
+                                "单帧定向重出只对 FL2VA 双帧会话开放："
+                                f"当前会话变体是 {current.brief.variant!r}，"
+                                "没有「另一帧」可言。")
                         holder["mainstream_shots"] = sorted(set(named))
+                        if redo_targets:
+                            # 单帧档位经 holder 交续段执行（#422）：执行侧只读这一格，
+                            # 不在线程体里重判一遍文本——判据两处各写一份迟早飘成两个口径。
+                            holder["mainstream_frame_redo"] = next(iter(redo_targets))
                         holder["mainstream_gate"] = gate
                         holder["mainstream_revisions"] = list(revisions or [])
                         recorded_decision = step_machine.DECISION_REVISE
@@ -2440,7 +2480,9 @@ class JobRunner:
                     str(holder.get("mainstream_gate") or ""),
                     str(holder.get("decision") or decision or ""),
                     list(holder.get("mainstream_shots") or []),
-                    list(holder.get("mainstream_revisions") or []))
+                    list(holder.get("mainstream_revisions") or []),
+                    # 帧重出档位（#422）：与镜号同源从 holder 读，启动点是唯一的透传面。
+                    str(holder.get("mainstream_frame_redo") or ""))
             elif branch in (_BRANCH_SEGMENT_VIDEO, _BRANCH_ASSET_LOOP,
                           _BRANCH_ASSET_EXTRA,
                           _BRANCH_DIRECTOR_START_IMAGE,
@@ -6325,6 +6367,11 @@ class JobRunner:
         节点从 state 读累积清单（``render_revision_block(pending_revisions(...))``），
         所以这里只负责补上**修订基线**这个独立入参键——与 ``_user_revision_loop``
         同一条接线。撤销块留空：决议接口这一版不承载撤销（清单的撤走走向导）。
+
+        单帧点名复用（#422）：本轮 frame 条目若恰有一条命中单帧重出（first/last）且只有
+        一个目标帧，节点跑完后只取那一帧合并回当前包（走 ``_apply_single_frame_rerun``
+        同一纯函数与断言）；多条分别命中两帧时不猜——整包路原样跑，点名两帧本来就是
+        整包语义。台账沿用 entries 既有轮次逐条记，不另起轮次（旧链条目自带 round）。
         """
         from ..graph.nodes import make_nodes
         from ..ui.wizard import _build_role_agents_on_demand
@@ -6333,6 +6380,7 @@ class JobRunner:
             FRAME_REVOKED_KEY,
             LAYER_FRAME,
             active_revisions,
+            classify_frame_redo,
             log_frame_round,
             render_baseline_block,
         )
@@ -6362,6 +6410,40 @@ class JobRunner:
             session_id, job_id, step_machine.FRAME_PROMPT_NODE, "done")
         if cancel_event.is_set():
             raise JobCancelled(step_machine.FRAME_PROMPT_NODE)
+
+        # 单帧化（#422）：先收集本轮命中，再决定走不走合并——命中两帧各一则整包原样。
+        redo_targets = {
+            target for entry in entries
+            if (target := classify_frame_redo(str(entry.get("text") or "")))
+        }
+        if len(redo_targets) == 1:
+            frame_name = next(iter(redo_targets))
+            fresh_dict = updated.get("fl2va_prompt_bundle")
+            if not isinstance(fresh_dict, dict):
+                raise RuntimeError(
+                    f"单帧定向重出（{frame_name}）帧节点没有产出新帧包，拒绝落盘")
+            # 先分离新旧两包再合：节点 update 已把新整包覆盖进 updated，合并口要拿
+            # 的「当前包」是节点运行前的那份（state 原稿）。顺序钉死（#422）：current
+            # 必须在 pop 之前从 state 取；旧链从无端到端用例时这条顺序写反了——pop
+            # 掉覆盖后的 updated 再读 current 永远缺键、单帧化在旧链上必炸，而主流
+            # 续段走独立装配（current 直接取自未被节点覆盖的 state）故未露头。
+            current_dict = state.get("fl2va_prompt_bundle")
+            # 先摘掉节点刚写的整包再合：合并口只动点名一帧，state 里留哪份都必须经它断言。
+            updated.pop("fl2va_prompt_bundle", None)
+            if isinstance(current_dict, dict):
+                updated["fl2va_prompt_bundle"] = current_dict
+            merged_state = self._apply_single_frame_rerun(
+                directory, updated, frame_name=frame_name,
+                fresh_bundle=fresh_dict,
+                feedback_text="；".join(
+                    str(entry.get("text") or "").strip()
+                    for entry in entries
+                    if str(entry.get("text") or "").strip()),
+                base_used=base_used,
+                round_index_override=int(entries[0]["round"]) if entries else None)
+            # 台账已由合并口按首条轮次记了一行；其余条目（同轮多条时）不再逐条记——
+            # 同一次帧节点调用只有一次产物，记两行会把「一轮两行 round 相同」又引进来。
+            return merged_state
 
         for entry in entries:
             log_frame_round(
@@ -6776,6 +6858,7 @@ class JobRunner:
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, gate: str, decision: str,
         shots: list[int], revisions: list[dict[str, Any]],
+        frame_redo: str = "",
     ) -> None:
         """新主干检查点续段的后台执行（#407）：自己的入口，不走 ``_resume_step``。
 
@@ -6787,7 +6870,7 @@ class JobRunner:
             result = await asyncio.to_thread(
                 self._execute_mainstream_continue,
                 session_id, job_id, cancel_event, gate, decision, shots,
-                revisions)
+                revisions, frame_redo)
         except JobCancelled as exc:
             await asyncio.to_thread(
                 self._finish_cancelled, session_id, job_id, exc.node)
@@ -6807,10 +6890,64 @@ class JobRunner:
         finally:
             await asyncio.to_thread(self._cleanup, session_id, job_id)
 
+    def _apply_single_frame_rerun(
+        self, directory: Any, state: dict[str, Any], *,
+        frame_name: str, fresh_bundle: Any,
+        feedback_text: str, base_used: bool,
+        round_index_override: int | None = None,
+    ) -> dict[str, Any]:
+        """单帧定向重出合并口（#422）：合并、断言另一帧逐字节未动、落台账。
+
+        合并走纯函数 ``merge_single_frame_rerun``（引用不换保证另一侧连改的机会都没有）；
+        这里再加一道显式断言落盘前验：合并结果的另一侧 ``to_dict()`` 与合并前 current 的
+        该侧序列化逐字节相等，不等整轮抛错拒绝落盘（#422）——结构保证是第一道，显式断言
+        是第二道，两道都在才不靠「觉得结构对」。失败文案点名单帧档位，与镜级返工区分。
+        """
+        from ..generation import FL2VAPromptBundle, merge_single_frame_rerun
+        from ..user_revisions import LAYER_FRAME, log_frame_round
+
+        other = "last" if frame_name == "first" else "first"
+        label = "首帧" if frame_name == "first" else "尾帧"
+        raw_current = state.get("fl2va_prompt_bundle")
+        if not isinstance(raw_current, dict):
+            raise RuntimeError(
+                f"单帧定向重出（{label}）没有可合并的当前帧包："
+                "state 里缺 fl2va_prompt_bundle，拒绝落盘")
+        current = FL2VAPromptBundle.from_dict(raw_current)
+        fresh = (fresh_bundle if isinstance(fresh_bundle, FL2VAPromptBundle)
+                 else FL2VAPromptBundle.from_dict(fresh_bundle))
+        before_other = current.to_dict()[other]
+        merged = merge_single_frame_rerun(current, frame_name, fresh)
+        after_other = merged.to_dict()[other]
+        # json 序列化比对（#422）：dict 相等已够严，但序列化把「键序与类型漂移」也钉住，
+        # 免得 to_dict 哪天多塞一格另一侧悄悄变了而 dict 比较还放行。
+        if json.dumps(before_other, ensure_ascii=False, sort_keys=True) != \
+                json.dumps(after_other, ensure_ascii=False, sort_keys=True):
+            raise RuntimeError(
+                f"单帧定向重出（{label}）另一帧被改动，拒绝落盘："
+                f"点名帧 {frame_name} 之外的 {other} 侧与合并前不一致。")
+        merged_dict = merged.to_dict()
+        state["fl2va_prompt_bundle"] = merged_dict
+        # 台账轮次（#422）：旧链条目自带 round 时由调用方传入（与 entries 逐条记账同一
+        # 轮次号，合并口只记一行不双写）；主流续段意见不进累积清单，没有现成轮次时用
+        # next_round 现推一个只增的轮次号——从清单最大值自愈，与 record_user_revision
+        # 同源，不另造计数。
+        from ..user_revisions import active_revisions, next_round
+
+        round_index = (round_index_override if round_index_override is not None
+                       else next_round(state))
+        log_frame_round(
+            directory, round_index=round_index, layer=LAYER_FRAME,
+            feedback_this_round=feedback_text,
+            active_revisions=active_revisions(state),
+            bundle=merged_dict, base_used=base_used)
+        return state
+
     def _execute_mainstream_continue(
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, gate: str, decision: str,
         shots: list[int], revisions: list[dict[str, Any]],
+        frame_redo: str = "",
     ) -> dict[str, Any]:
         """续段线程体（#407）：四种去向只有两类动作——写镜、收尾。
 
@@ -6870,10 +7007,42 @@ class JobRunner:
                 feedback_by_shot.setdefault(int(hit.group(1)), text)
 
         if self.fake_pipeline:
-            from .fake_pipeline import mainstream_rewrite_shots
+            from .fake_pipeline import (
+                mainstream_rewrite_shots,
+                stage1_state as _fake_stage1_state,
+            )
 
             if gate == "pre" and decision == step_machine.DECISION_APPROVE:
                 state = self._execute_stage1_fake_continue(session, shots)
+            elif frame_redo:
+                # 桩单帧重出（#422）：桩只换「谁写」——按下一稿轮次重新生成一份整包再经
+                # 同一纯函数合并写回，与真实路径共用合并与断言，不另写桩版合并。轮次取
+                # 「用户修订条数 + 1」与 stage1_state 同源口（桩正文带第 N 稿标记），
+                # 直接用同一份 previous 调 stage1_state 时修订条数没变、会产出同稿整包
+                # ——那样合并后尾帧不变、断言「已换」必红，故在此往 previous 里补一条
+                # 本轮意见使轮次推进；不改 fake_pipeline 的轮次口径，只在使用处补齐。
+                _fake_prev = dict(session.stage_state)
+                _fake_prev["user_revisions"] = [
+                    *(_fake_prev.get("user_revisions") or []),
+                    {"text": "；".join(
+                        str(r.get("text") or "").strip()
+                        for r in (revisions or [])
+                        if str(r.get("text") or "").strip()),
+                     "layer": "frame", "round": 0},
+                ]
+                fresh_state = _fake_stage1_state(
+                    self._stage1_brief(session), _fake_prev)
+                fresh_bundle = fresh_state.get("fl2va_prompt_bundle")
+                if not isinstance(fresh_bundle, dict):
+                    raise RuntimeError(
+                        f"单帧定向重出（{frame_redo}）桩路径没有生成新帧包，拒绝落盘")
+                feedback_text = "；".join(
+                    str(r.get("text") or "").strip()
+                    for r in (revisions or []) if str(r.get("text") or "").strip())
+                state = self._apply_single_frame_rerun(
+                    directory, state, frame_name=frame_redo,
+                    fresh_bundle=fresh_bundle,
+                    feedback_text=feedback_text, base_used=False)
             else:
                 targets = shots or sorted({
                     int(r["number"]) for r in (state.get("per_shot_prompts") or [])
@@ -6955,6 +7124,67 @@ class JobRunner:
                     if node_name == "qc_sequence":
                         break
             state = dict(graph_state)
+        elif frame_redo:
+            # 单帧定向重出（#422）：只跑帧节点重出整包，再经合并口只取点名一帧——
+            # 帧节点本身产整包（双帧职责在它的提示词里），「只换尾帧」是合并口的
+            # 结构保证，不靠给节点塞半包指令。照抄 ``_rerun_frame_prompts`` 的装配
+            # 形态（基线注入、节点键取同一份常量），不新写一份装配。
+            # 不重写逐镜词、不复算 QC：单帧粒度是帧词不是镜词，下游失效半径不触发
+            # ——与 #420 的分界在注释：帧词换一帧不改变镜头表与逐镜词所锚的段计划，
+            # 改镜才走半径，换帧不级联。
+            from ..graph.nodes import make_nodes as _make_nodes_frames
+            from ..ui.wizard import (
+                _build_role_agents_on_demand as _build_frame_agents_ms,
+            )
+            from ..user_revisions import FRAME_BASELINE_KEY as _FRAME_BASELINE_MS
+            from ..user_revisions import (
+                FRAME_REVOKED_KEY as _FRAME_REVOKED_MS,
+            )
+            from ..user_revisions import (
+                render_baseline_block as _render_baseline_ms,
+            )
+
+            _label_ms = "首帧" if frame_redo == "first" else "尾帧"
+            _fmodel_ms, _fagents_ms = _build_frame_agents_ms(brief)
+            _fnodes_ms = _make_nodes_frames(
+                _fagents_ms, _fmodel_ms, brief, self.config)
+            updated_ms = dict(state)
+            updated_ms["brief"] = brief
+            baseline_ms = _render_baseline_ms(state.get("fl2va_prompt_bundle"))
+            if baseline_ms:
+                updated_ms[_FRAME_BASELINE_MS] = baseline_ms
+            else:
+                updated_ms.pop(_FRAME_BASELINE_MS, None)
+            updated_ms.pop(_FRAME_REVOKED_MS, None)
+            self._emit_progress(
+                session_id, job_id, step_machine.FRAME_PROMPT_NODE, "started")
+            try:
+                update_ms = _fnodes_ms[step_machine.FRAME_PROMPT_NODE](updated_ms)
+            except Exception as exc:  # noqa: BLE001 - 失败要落成 job 状态并点名档位
+                raise RuntimeError(
+                    f"单帧定向重出（{frame_redo}，{_label_ms}）"
+                    f"帧节点重出失败：{exc}") from exc
+            base_used_ms = _FRAME_BASELINE_MS in updated_ms
+            if isinstance(update_ms, dict):
+                updated_ms.update(update_ms)
+            updated_ms.pop(_FRAME_BASELINE_MS, None)
+            self._emit_progress(
+                session_id, job_id, step_machine.FRAME_PROMPT_NODE, "done")
+            if cancel_event.is_set():
+                raise JobCancelled(step_machine.FRAME_PROMPT_NODE)
+            fresh_bundle_ms = updated_ms.get("fl2va_prompt_bundle")
+            if not isinstance(fresh_bundle_ms, dict):
+                raise RuntimeError(
+                    f"单帧定向重出（{frame_redo}，{_label_ms}）"
+                    "帧节点没有产出新帧包，拒绝落盘")
+            feedback_text_ms = "；".join(
+                str(r.get("text") or "").strip()
+                for r in (revisions or [])
+                if str(r.get("text") or "").strip())
+            state = self._apply_single_frame_rerun(
+                directory, state, frame_name=frame_redo,
+                fresh_bundle=fresh_bundle_ms,
+                feedback_text=feedback_text_ms, base_used=base_used_ms)
         else:
             # 定向返工：只重写被点名镜（或未点名时整表），其余条目原样保留。
             existing = {

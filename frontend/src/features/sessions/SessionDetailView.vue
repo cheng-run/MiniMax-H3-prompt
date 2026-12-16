@@ -847,6 +847,7 @@ async function onSessionDeleted(): Promise<void> {
           :session-id="data.session_id"
           :item="pendingMainstreamPromptReview"
           :artifacts="perShotPromptArtifacts"
+          :variant="data.brief.variant"
           @resolved="invalidateSnapshot()"
         />
         <DirectorFirstframeReviewCard

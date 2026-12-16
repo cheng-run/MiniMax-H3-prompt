@@ -227,6 +227,13 @@ FAST_TESTS=(
   # 秒级守卫且配三条专属变异（dual_frame_*/final_segment_*/downgrade_matrix_*），
   # 放行面慢一档就退化成全量才跑到（#370 同族）。
   tests/test_fl2va_dual_frame_421.py
+  # FL2VA 单帧定向重出纯逻辑（#422）：合并只换一侧（引用不换的结构保证）与帧词意见
+  # 拦截（点名归属唯一判据）两面都是秒级纯函数守卫——放行面慢一档就退化成
+  # 全量才跑到（#370 同族）。
+  tests/test_fl2va_single_frame_422.py
+  # FL2VA 单帧定向重出接线（#422）：检查点两档触发面与续段合并面走真实/桩两条端到端
+  # 路径（秒级假模型/假管线）——放行面慢一档就退化成全量才跑到（#370 同族）。
+  tests/test_fl2va_single_frame_redo_422.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

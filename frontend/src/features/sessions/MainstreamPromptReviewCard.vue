@@ -26,7 +26,16 @@ const props = defineProps<{
   // 逐镜词产物（shots/shot-NN.md）：只认 kind=per_shot_prompt，顺序由父组件按
   // 产物名排好；一张没登记时只显示状态行，卡仍留在（approve/revise 入口不消失）。
   artifacts: ArtifactInfo[]
+  // 会话变体（#422）：由父组件从 ``data.brief.variant`` 传入——卡本身不另读会话
+  // 快照。「另一帧不动」只对 FL2VA 双帧会话有定义，非 FL2VA 时界面不该教用户写
+  // 单帧点名（后端也会同口径拒），所以父组件把变体递进来让说明行能按变体分流。
+  variant?: string
 }>()
+
+// 单帧定向重出只归 FL2VA 双帧会话（#422）：变体口径与后端决议侧同一把尺
+// （``str(variant).upper() === 'FL2VA'``），界面不另抄一遍大小写以外的判据。
+const isDualFrame = (variant: string | undefined): boolean =>
+  (variant ?? '').trim().toUpperCase() === 'FL2VA'
 
 const emit = defineEmits<{ resolved: [] }>()
 
@@ -186,6 +195,19 @@ async function submitRevision(): Promise<void> {
         />
         <p v-if="revisionError" id="mainstream-prompt-revision-error" class="field-error">
           {{ revisionError }}
+        </p>
+        <!-- 两档触发面（#422）：同一文本框、同一次 revise 提交，后端决议侧按
+             classify_frame_redo 分流——写「首帧重出/尾帧重出」走帧节点单帧重出
+             （只换那一帧、另一帧逐字不动），写「第 N 镜：…」走点名镜返工并失效
+             下游。入口文案必须在提交前把两档的触发事实与级联范围分清，用户
+             写错档时服务端文案才能点名是哪一档（同条同点两档会被拒）。 -->
+        <p v-if="isDualFrame(variant)" class="muted revision-hint" data-frame-redo-hint>
+          单帧定向重出：意见写「首帧重出：…」或「尾帧重出：…」时只重那一帧、另一帧原文不动；
+          同轮只许一帧，双帧都要改请走画面层整包修订。
+        </p>
+        <p class="muted revision-hint" data-shot-rework-hint>
+          点名镜返工：意见写「第 N 镜：…」只重被点名的镜，本段之后各段的结论会回「待写词」
+          状态（词文本不删），须重新审过才能放行。
         </p>
         <div class="actions">
           <Button type="submit" variant="secondary" :disabled="revising">
