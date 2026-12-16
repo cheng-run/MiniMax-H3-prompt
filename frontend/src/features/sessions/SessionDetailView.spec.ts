@@ -179,13 +179,16 @@ describe('SessionDetailView 运行控制（spec §6.3）', () => {
         type: 'job.progress',
         at: new Date().toISOString(),
         session_id: 'sess-1',
-        payload: { stage: 'stage1', node: 'storyboard', status: 'started' },
+        payload: { stage: 'stage1', node: 'mainstream_shots', status: 'started' },
       })}\n\n`,
     )
     await settle()
     // 「正在执行」行显示中文节点名（#272），不再直接给内部名。
-    expect(wrapper.text()).toContain('阶段 1 · 分镜')
-    expect(wrapper.text()).not.toContain('storyboard')
+    // 节点名翻面依据 #435：旧链 `storyboard` 节点已随阶段 1 统一链收口删除，
+    // 现行对应节点是 `mainstream_shots`，中文标签「镜头表定版」由后端
+    // `/api/v1/pipeline-nodes` 清单下发（前端没有第二份表，未知节点回退原名）。
+    expect(wrapper.text()).toContain('阶段 1 · 镜头表定版')
+    expect(wrapper.text()).not.toContain('mainstream_shots')
 
     const cancel = wrapper.findAll('button').find((b) => b.text() === '取消')!
     expect(cancel).toBeTruthy()
@@ -219,11 +222,13 @@ describe('SessionDetailView 运行控制（spec §6.3）', () => {
         type: 'job.progress',
         at: new Date().toISOString(),
         session_id: 'sess-1',
-        payload: { stage: 'stage1', node: 'storyboard', status: 'started' },
+        payload: { stage: 'stage1', node: 'mainstream_shots', status: 'started' },
       })}\n\n`,
     )
     await settle()
-    expect(wrapper.text()).toContain('阶段 1 · 分镜')
+    // 同上（#435）：节点名换成阶段 1 统一链的 `mainstream_shots`（「镜头表定版」），
+    // 旧链 `storyboard` 已删除。
+    expect(wrapper.text()).toContain('阶段 1 · 镜头表定版')
     expect(wrapper.text()).not.toContain('等待进度…')
   })
 
@@ -869,7 +874,7 @@ describe('SessionDetailView 步骤带（#272）', () => {
         type: 'job.progress',
         at: sixSecondsAgo,
         session_id: 'sess-1',
-        payload: { stage: 'stage1', node: 'storyboard', status: 'done' },
+        payload: { stage: 'stage1', node: 'mainstream_shots', status: 'done' },
       })}\n\n`,
     )
     stream.push(
@@ -885,7 +890,9 @@ describe('SessionDetailView 步骤带（#272）', () => {
 
     const band = wrapper.find('nav[aria-label="步骤带"]')
     expect(band.text()).toContain('制片')
-    expect(band.text()).toContain('上一步：分镜')
+    // 翻面依据 #435：done 的节点从旧链 `storyboard` 换成现行 `mainstream_shots`，
+    // 中文标签「镜头表定版」由后端清单下发，上一步随之显示新标签。
+    expect(band.text()).toContain('上一步：镜头表定版')
     expect(band.text()).toMatch(/已耗时 \d+ 秒/)
     expect(wrapper.find('[data-step="stage1"]').attributes('data-state')).toBe('current')
   })
@@ -1112,7 +1119,7 @@ describe('SessionDetailView 步骤带（#273：ref / 导演台）', () => {
     expect(byKey.pack).toBe('pending')
   })
 
-  it('导演台 t2v 不列开场帧', async () => {
+  it('导演台 t2v 开场帧恒列并标已跳过（#427）', async () => {
     server.use(
       http.get(detailUrl, () =>
         HttpResponse.json(
@@ -1137,7 +1144,11 @@ describe('SessionDetailView 步骤带（#273：ref / 导演台）', () => {
     const { wrapper } = await mountDetail(makeStreamFetch())
 
     const band = wrapper.find('ol[aria-label="步骤进度"]')
-    expect(band.text()).not.toContain('开场帧')
+    // 翻面依据 #427：开场帧格恒列，t2v 不再隐藏这一格，而是显式标 skipped——
+    // 消失会让用户分不清「本模式不需要」和「忘跑」（口径见 progress.ts 的
+    // DIRECTOR_START_FRAME_MODES / skippedKeys）。
+    expect(band.text()).toContain('开场帧')
+    expect(wrapper.find('[data-step="start_frame"]').attributes('data-state')).toBe('skipped')
     expect(wrapper.find('[data-step="review"]').attributes('data-state')).toBe('current')
   })
 
