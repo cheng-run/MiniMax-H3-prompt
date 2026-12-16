@@ -420,6 +420,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/director/image-swap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace Director Image
+         * @description 把 fl2v 的某个帧槽换成新图，按对应档半径作废词文件（#431）。
+         *
+         *     与上面的素材替换（``/assets/{id}/replace``）分码、分入口：素材替换改台账正本
+         *     并废引用段，这里改帧槽图片并按帧槽半径废段词——混进一个端点会让前端分不清
+         *     「换了正本」与「换了终点画面」。三档共用一个端点、一个 ``slot`` 参数：半径判据
+         *     （``cascade.fl2v_image_swap_*``）与执行体（``_execute_image_swap``）都只住一处，
+         *     开三个端点就是同一条纪律的三份副本。响应体是替换作业的摘要；替换失败的原
+         *     因在 job 详情里（已落盘的新图不回滚，废段可由下一次推进补写）。
+         *
+         *     准入判据与落盘顺序在 ``JobRunner.replace_director_image`` 的锁内判定，这里
+         *     不先查一遍状态——两处判据会在并发下各说各话。
+         */
+        post: operations["replace_director_image_api_v1_sessions__session_id__director_image_swap_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}/events": {
         parameters: {
             query?: never;
@@ -659,7 +689,12 @@ export interface components {
          *       视频/音频里最后认可的那一件；文件本身走上传端点、带用户起的语义名登记），
          *       或 ``decision="no_extras"`` 明确「没有，就这样」（#284）；
          *     - ``director_start_image`` 收 ``decision="submit_start_image"`` 与
-         *       ``start_asset_id``（必填）/``end_asset_id``（可选）/``confirm_aspect_mismatch``。
+         *       ``start_asset_id``（必填）/``end_asset_id``（可选）/``confirm_aspect_mismatch``；
+         *     - ``director_segment_tailframe``（#431）收 ``decision="submit_segment_tailframe"``
+         *       与 ``asset_id``（该段新尾帧图，须为本会话已上传图片素材）／
+         *       ``confirm_aspect_mismatch``（画幅超差时）——段尾帧图不在打包面里（包内由
+         *       用户在导演台 UI 挂），项目侧收下的只是「换了哪一段的尾帧图」这一事实，
+         *       服务端据此作废本段（并连带紧邻下一引导段）的段词与尾帧词。
          *
          *     kind 与载荷的错配由服务端判成 422（``frame_invalid`` / ``segment_video_invalid`` /
          *     ``asset_image_invalid``，不是 pydantic 的通用 422）。
@@ -670,7 +705,7 @@ export interface components {
             /** Confirm Aspect Mismatch */
             confirm_aspect_mismatch?: boolean | null;
             /** Decision */
-            decision?: ("approve" | "revise" | "submit_start_image" | "submit_segment_image" | "submit_delivery" | "abandon_asset" | "submit_extras" | "no_extras" | "reword_reroll" | "reroll" | "accept_image_facts" | "keep_description" | "restore_prompt") | null;
+            decision?: ("approve" | "revise" | "submit_start_image" | "submit_segment_image" | "submit_segment_tailframe" | "submit_delivery" | "abandon_asset" | "submit_extras" | "no_extras" | "reword_reroll" | "reroll" | "accept_image_facts" | "keep_description" | "restore_prompt") | null;
             /** End Asset Id */
             end_asset_id?: string | null;
             frames?: components["schemas"]["FrameSelection"] | null;
@@ -943,6 +978,29 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /**
+         * ImageSwapIn
+         * @description fl2v 换图三档载荷（#431）：``slot`` 选哪一档，``asset_id`` 是新图（本会话
+         *     已上传图片素材）。
+         *
+         *     ``segment`` 只在 ``slot="segment_tail"`` 时必填（换哪一段的尾帧图）；开场／
+         *     全片终帧两档的段号由段表现推（开场恒第 1 段、终帧恒末段），带了就只能与那个
+         *     段号一致——另写一份段号口径会让「换终帧却点名中间段」这种错配带着明确段号
+         *     蒙混过关。``sha256`` 不由客户端带，服务端按盘上文件算（与同内容判据同一口径）。
+         */
+        ImageSwapIn: {
+            /** Asset Id */
+            asset_id: string;
+            /**
+             * Confirm Aspect Mismatch
+             * @default false
+             */
+            confirm_aspect_mismatch: boolean;
+            /** Segment */
+            segment?: number | null;
+            /** Slot */
+            slot: string;
         };
         /**
          * JobStartIn
@@ -3477,6 +3535,99 @@ export interface operations {
                 };
             };
             /** @description 新正本不是图片、不属于本会话，或与现行正本同内容（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    replace_director_image_api_v1_sessions__session_id__director_image_swap_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImageSwapIn"];
+            };
+        };
+        responses: {
+            /** @description 已受理换图：返回替换作业的摘要（后台删词＋强制重打） */
+            200: {
+                headers: {
+                    /** @description 重放标记；首次换图不返回该头 */
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobSummary"];
+                };
+            };
+            /** @description 段缓存目录越界，未删除任何文件（problem+json） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 会话不存在，或新图不在本会话的素材里（problem+json） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 路线不是导演台 fl2v、或会话有任务在跑（image_swap_unsupported / session_busy，problem+json） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 槽位不存在（该段没有尾帧图槽）、新图非图片、或与现行图同内容（problem+json） */
             422: {
                 headers: {
                     [name: string]: unknown;

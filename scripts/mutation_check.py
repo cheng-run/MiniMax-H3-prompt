@@ -4290,6 +4290,81 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「以帧词文本为准」这条口径必须咬住（#430）",
     ),
     Mutation(
+        "director_fl2v_swap_guided_carry_dropped",
+        # fl2v 换某段尾帧图的引导连带被摘掉（只废本段）：seg3（引导段）的段词
+        # 与新鲜审批卡不会出现，本票「换图第二档连带紧邻下一引导段」用例当场红。
+        "src/minimax_h3_prompt/director/cascade.py",
+        "    if nxt_type is not None and is_guided(nxt_type):",
+        "    if False and nxt_type is not None and is_guided(nxt_type):  # 变异：连带引导段被摘（#431 点名）",
+        ("tests/test_director_fl2v_image_swap_redo_431.py"
+         "::test_fl2v_image_swap_segment_tail_invalidates_owner_and_guided_next",),
+        "连带引导段被摘＝seg3 拿旧锚点继续出片——"
+        "「换尾帧图连带紧邻下一引导段」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
+        "director_fl2v_swap_derived_keeps_segment_prompt",
+        # fl2v 换图派生件收录摘掉段词（只删帧词留段词）：段词文件还在盘上，
+        # 步进机下一判直接放行——本票「作废等于没发生」用例当场红。
+        "src/minimax_h3_prompt/director/cascade.py",
+        "        paths.append(segment_path(directory, segment))",
+        "        pass  # 变异：段词不收录（#431 点名）",
+        ("tests/test_director_fl2v_image_swap_redo_431.py"
+         "::test_fl2v_image_swap_segment_tail_invalidates_owner_and_guided_next",),
+        "段词留盘＝作废落空（步进机跳过重产）——"
+        "「换图必须删段词文件」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
+        "director_fl2v_swap_pack_before_delete",
+        # fl2v 换图执行体次序颠倒（先打包后删词）：打包时旧 zip 还在盘上，
+        # ``_execute_pack`` 当作「已存在跳过重建」吃掉旧包——本票「旧 zip
+        # 必删待重打」用例当场红（zip 还在即红）。变异把删 zip 两行挪到删词
+        # 之后不可达位置（替换为 no-op），等价于「次序颠倒后根本没删」。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        zip_file = zip_path_for(directory)\n        if zip_file.is_file():\n            zip_file.unlink()\n        pack_error: str | None = None",
+        "        pass  # 变异：旧 zip 不删（次序颠倒等价面，#431 点名）\n        pack_error: str | None = None",
+        ("tests/test_director_fl2v_image_swap_redo_431.py"
+         "::test_fl2v_image_swap_segment_tail_invalidates_owner_and_guided_next",),
+        "旧 zip 不删＝拿旧包冒充新图——"
+        "「换图先删旧 zip 再重打」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
+        "director_fl2v_swap_fresh_review_dropped",
+        # fl2v 换图收尾不挂新鲜 pending 审批卡（旧批残留）：新帧词会被旧
+        # resolved approve 放行——本票 supersede 用例当场红。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            items.extend(item.model_dump(mode=\"json\") for item in review_items)",
+        "            pass  # 变异：新鲜审批卡不挂（#431 点名）",
+        ("tests/test_director_fl2v_image_swap_redo_431.py"
+         "::test_fl2v_image_swap_supersedes_stale_approval",),
+        "新鲜卡不挂＝旧批放行新词、本票双批门被绕过去——"
+        "「换图必须 supersede 旧批」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
+        "director_fl2v_opening_firstframe_leak",
+        # fl2v 换开场图半径外泄到第 1 段首帧词面（开场本无独立首帧词文件）：
+        # 把开场纯函数改回多段命中——本票「开场档只废 seg1」用例的余段逐字
+        # 断言当场红（半径越界）。
+        "src/minimax_h3_prompt/director/cascade.py",
+        "    return (first,) if first == 1 else ()",
+        "    return tuple(sorted(segment_types))  # 变异：开场半径泄全表（#431 点名）",
+        ("tests/test_director_fl2v_image_swap_redo_431.py"
+         "::test_fl2v_image_swap_opening_invalidates_only_opening",),
+        "开场半径泄全表＝余段段词被误删——"
+        "「换开场图只废开场段」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
+        "director_fl2v_pack_multi_tail_included",
+        # fl2v 打包媒体规划把多段尾帧槽排进包（验收面扩打包范围）：多段末段
+        # 也挂媒体——本票打包验收面用例当场红（zip 多出终点图媒体）。
+        "src/minimax_h3_prompt/director/pack.py",
+        "        empty[opening.index] = SegmentMedia(",
+        "        empty[plan.segments[-1].index] = SegmentMedia(  # 变异：多段尾帧排进包（#431 点名）\n            start=PackedMedia(source=start_path, pack_rel=f\"asset_groups/{plan.segments[-1].index:02d}/{START_STEM}{start_path.suffix.lower()}\"),\n            end=(PackedMedia(source=end_path, pack_rel=f\"asset_groups/{plan.segments[-1].index:02d}/{END_STEM}{end_path.suffix.lower()}\") if end_path is not None else None),\n        )\n        empty[opening.index] = SegmentMedia(",
+        ("tests/test_director_fl2v_image_swap_redo_431.py"
+         "::test_fl2v_pack_carries_only_opening_media",),
+        "多段尾帧排进包＝验收面破口（用户在 UI 挂的图被预置覆盖）——"
+        "「只带开场段双图」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
         "director_out_steps_smuggled_into_main_chain",
         # 图外步被塞进主链图（把 director_plan/director_segment_write 追加到
         # 新主干链尾）：链断言与图外步不在链上的断言当场红——「规划写段不收进

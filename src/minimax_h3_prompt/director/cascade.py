@@ -15,6 +15,14 @@
 哪个段挂了这件素材就作废哪个段。区间式级联（第 N..末段）与它并存、互不替代：
 前者的半径来自段序依赖，后者的半径来自子集引用——两处各问各的来源。
 
+「fl2v 换图三档」（#431）：换图作废的半径既不是段号区间也不是子集引用，而是
+**帧槽语义**——开场图是开场段的起点、某段尾帧图是本段终点兼紧邻下一引导段的
+起点、全片终帧图是末段的终点。三档各问各的槽位事实（``needs_first_frame_image``
+/ ``needs_tailframe`` / ``is_guided`` 现推），判定只住 ``fl2v_image_swap_*`` 三个纯
+函数一处，执行复用 ``subset_cascade_rerun`` 的先校验后删纪律；换图点名的词文件
+（段词/首帧词/尾帧词）在 ``fl2v_image_swap_derived`` 里扩收，只删缓存不删词等于
+让旧词继续生效，「作废」三字才落得了地。
+
 **第 N 段自己也要作废＋删**（设计只写了「第 N+1..」，这里按票面口径扩到含 N）：
 
 - 不作废 N 的通过行：陪跑按账跳过它，用户输入的「重跑第 N 段」被静默吞掉；
@@ -184,6 +192,159 @@ def subset_cascade_rerun(
     passed = ledger.passed_director_rows(directory)
     invalidated = tuple(segment for segment in ordered if segment in passed)
     note = reason or "素材替换：子集引用反查作废（#434）"
+    for segment in invalidated:
+        ledger.log_director_invalidate(directory, segment=segment, reason=note)
+
+    return CascadeResult(
+        from_segment=ordered[0], total_segments=total,
+        invalidated=invalidated, deleted=deleted,
+        derived_deleted=derived_deleted, follow_downstream=False)
+
+
+# ---------------------------------------------------------------------------
+# fl2v 换图三档（#431）：半径只问帧槽契约，不抄段类型字面量
+# ---------------------------------------------------------------------------
+
+def fl2v_image_swap_opening(
+        segment_types: Mapping[int, str], *, mode: str,
+) -> tuple[int, ...]:
+    """换开场图作废的段（#431 第一档，纯函数）：只有开场段（第 1 段）。
+
+    开场图是开场段的起点画面，开场段词与开场帧词（首帧词档）都按它写的——换图
+    只废第 1 段，不级联（#429 的 i2v 开场档同口径、同一半径来源）。
+    """
+    first = min(segment_types) if segment_types else 0
+    return (first,) if first == 1 else ()
+
+
+def fl2v_image_swap_segment_tail(
+        segment_types: Mapping[int, str], *, segment: int, mode: str,
+) -> tuple[int, ...]:
+    """换某段尾帧图作废的段（#431 第二档，纯函数）：本段＋紧邻下一引导段。
+
+    本段尾帧图既是本段终点画面、也是紧邻下一引导段的首帧语义（引导段起点即上一段
+    终点）——下一段若是引导段，它的段词与尾帧词都按这张旧图写的，留着等于拿旧锚
+    点继续出片。下一段不是引导段（切镜/开场类，起点不在上一段终点）时不连带：
+    半径问 ``is_guided`` 现推，不抄类型表。
+    """
+    from .frames import is_guided
+
+    total = max(segment_types) if segment_types else 0
+    if not 1 <= segment <= total:
+        raise ValueError(
+            f"要换尾帧图的段号 {segment} 不在 1..{total} 之间"
+            "（越界会把作废半径引到段表之外）")
+    hits = [segment]
+    nxt_type = segment_types.get(segment + 1)
+    if nxt_type is not None and is_guided(nxt_type):
+        hits.append(segment + 1)
+    return tuple(hits)
+
+
+def fl2v_image_swap_film_end(
+        segment_types: Mapping[int, str], *, mode: str,
+) -> tuple[int, ...]:
+    """换全片终帧图作废的段（#431 第三档，纯函数）：只有末段。
+
+    全片终帧图是末段承诺的终点画面（``pack._plan_media`` 单段挂开场段、多段挂
+    末段的同一口径）——只废末段承诺终点画面的部分（末段尾帧词与末段段词），
+    其它段一字不动。
+    """
+    last = max(segment_types) if segment_types else 0
+    return (last,) if last >= 1 else ()
+
+
+def fl2v_image_swap_derived(
+        directory: str | Path, segments: Sequence[int], *,
+        segment_types: Mapping[int, str], mode: str) -> tuple[Path, ...]:
+    """换图三档要删的**词文件**（纯函数：只算路径，不碰磁盘，#431）。
+
+    三类，按档点名、不摊到半径外任何一段：
+
+    - **段词**（``segment_path``）：被废段的运动词按旧图写的画面事实，必须删了
+      才算作废——只删缓存留词，段循环下一判读到词在盘上直接跳过重产，作废等于
+      没发生（与区间级联删派生件同一条纪律）。
+    - **首帧词**（``firstframe_path``）：只在该段有首帧槽（``needs_first_frame_image``
+      现推）时收——开场段无独立首帧词文件（开场画走阶段 1 的开场首帧），把它列
+      进来只会删一个不存在的文件并误导人以为开场有这一档。
+    - **尾帧词**（``tailframe_path``）：沿用 ``subset_cascade_derived`` 的既有收录
+      口（该段类型在本模式下要终点画面时）——同一派生件命名口只住一处，
+      ``needs_tailframe`` 现问给图契约，不在此另写类型字面量。
+
+    末帧导出图不进这张表：它由下一段尾帧词生产时按需重导出（``_director_start_image``
+    口），换图不改变上一段视频本身，留着它无害——删它等于逼下一段重走一次剥帧。
+    与 ``subset_cascade_derived`` 并存而非改它：#434 的派生件清单是 r2v 素材替换的
+    验收面，动它会把两票的半径混成一份口径。
+    """
+    from .firstframe import firstframe_path
+    from .frames import needs_first_frame_image
+    from .prompts import segment_path
+    from .tailframe import needs_tailframe, tailframe_path
+
+    ordered = tuple(sorted({int(segment) for segment in segments}))
+    paths: list[Path] = []
+    for segment in ordered:
+        segment_type = segment_types.get(segment)
+        if segment_type is None:
+            continue
+        paths.append(segment_path(directory, segment))
+        if needs_first_frame_image(segment_type, mode):
+            paths.append(firstframe_path(directory, segment))
+        if needs_tailframe(segment_type, mode):
+            paths.append(tailframe_path(directory, segment))
+    return tuple(paths)
+
+
+def fl2v_image_swap_rerun(
+        directory: str | Path, *, segments: Sequence[int],
+        segment_types: Mapping[int, str], mode: str,
+        cache_directory: str | Path | None = None,
+        reason: str | None = None) -> CascadeResult:
+    """换图三档执行（#431）：删词文件＋作废通过行＋删段缓存，与 ``subset_cascade_rerun`` 同纪律。
+
+    先校验再删、最后写作废行——校验跑完之前一个文件都不删，删除失败时一行作废
+    都不写（理由见 ``subset_cascade_rerun`` 的 docstring，这里不复述）。差别只有
+    删除面：``subset_cascade_rerun`` 删的是派生件（尾帧文档＋末帧图），换图还要
+    删**段词与首帧词**——不删，步进机下一判读到旧词在盘上会直接放行，作废落空。
+
+    ``CascadeResult.deleted`` 记段缓存（插件侧），``derived_deleted`` 记项目侧词
+    文件与末帧导出图，两栏分开供上层文案点名。``from_segment`` 记集合最小段号
+    （空集记 0），与子集级联同一旧口径，不从它推区间。
+    """
+    ordered = tuple(sorted({int(segment) for segment in segments}))
+    if not ordered:
+        return CascadeResult(
+            from_segment=0, total_segments=max(segment_types, default=0),
+            invalidated=(), deleted=(), derived_deleted=(),
+            follow_downstream=False)
+    total = max(segment_types)
+    for segment in ordered:
+        if not 1 <= segment <= total:
+            raise ValueError(
+                f"要作废的段号 {segment} 不在 1..{total} 之间"
+                "（越界会删到段表之外的段，或让整条时间线看起来像没跑过）")
+    cache_targets = (
+        [path for segment in ordered
+         for path in cache.segment_cache_files(cache_directory, segment)]
+        if cache_directory is not None else [])
+    derived_targets = tuple(
+        fl2v_image_swap_derived(
+            directory, ordered, segment_types=segment_types, mode=mode)
+        + subset_cascade_derived(
+            directory, ordered, segment_types=segment_types, mode=mode))
+    if cache_directory is not None:
+        cache.assert_files_inside(cache_directory, cache_targets, what="缓存目录")
+    cache.assert_files_inside(directory, derived_targets, what="会话目录")
+
+    deleted = (
+        cache.delete_files_under(cache_directory, cache_targets, what="缓存目录")
+        if cache_directory is not None else ())
+    derived_deleted = cache.delete_files_under(
+        directory, derived_targets, what="会话目录")
+
+    passed = ledger.passed_director_rows(directory)
+    invalidated = tuple(segment for segment in ordered if segment in passed)
+    note = reason or "换图：帧槽半径作废（#431）"
     for segment in invalidated:
         ledger.log_director_invalidate(directory, segment=segment, reason=note)
 

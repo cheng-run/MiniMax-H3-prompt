@@ -817,6 +817,19 @@ class AspectMismatchUnconfirmed(WorkbenchError):
     code = "aspect_mismatch_unconfirmed"
 
 
+class ImageSwapUnsupported(WorkbenchError):
+    """fl2v 换图三档这个动作在这一条路线／这个时刻不成立（#431）。
+
+    与 ``asset_replace_unsupported`` 分开：素材替换改的是参考素材台账正本，这里改
+    的是某个帧槽的图片（开场首帧／某段尾帧图／全片终帧图），前端的出路完全不同——
+    「只有主流 fl2v 有帧槽可换」与「会话还在跑」要能分开说。槽不存在（该段没有尾帧
+    槽）回 ``frame_invalid`` 的 422：那是这张图放错了位置，不是路线错配。
+    """
+
+    status_code = 409
+    code = "image_swap_unsupported"
+
+
 class StartImageRequired(WorkbenchError):
     """导演台 i2v/fl2v 没有开场首帧就起跑（D8 spec §7.3 / §15）。
 

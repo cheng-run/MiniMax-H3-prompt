@@ -552,6 +552,15 @@ def start_still(session_dir: str | Path, position: int = 1) -> Path | None:
     return _find_still(Path(session_dir), position, START_STEM)
 
 
+def end_still(session_dir: str | Path, position: int) -> Path | None:
+    """某段尾帧图的落点 ``director/assets/NN/end.<ext>``；没有返回 ``None``。
+
+    与 ``start_still`` 同一扩展名偏好、同一查找口（``_find_still``）——换图三档
+    （#431）同内容判据与打包器段目录 end 优先口都问这一处，不各写一份扩展名表。
+    """
+    return _find_still(Path(session_dir), position, END_STEM)
+
+
 def opening_start_still_missing(session_dir: str | Path, mode: str) -> Path | None:
     """开场首帧还没就位时，返回它**应该放**的目录；不需要或已就位返回 ``None``。
 

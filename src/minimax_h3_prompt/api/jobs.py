@@ -80,6 +80,7 @@ from ..workbench_store import (
     EventDraft,
     FinalFilmMismatch,
     FrameInvalid,
+    ImageSwapUnsupported,
     FrameMismatch,
     JobNotFound,
     JobNotRunning,
@@ -211,6 +212,11 @@ DIRECTOR_PACK_NODE = "director_pack"
 # 段首帧词按段重出（#386）：一次模型调用，必须在后台作业里跑。单独一个 kind 才
 # 回答得了「任务列表里那条几十秒的是什么」——审批本身不调模型，重出才调。
 JOB_KIND_DIRECTOR_FIRSTFRAME = "director_firstframe"
+# 段尾帧词按段重出（#431）：与段首帧词重出同形——一次模型调用，必须在后台作业里跑。
+# 单独一个 kind 才回答得了「任务列表里那条几十秒的是什么」——它与首帧词重出是两档
+# 不同的词（图生图三段式 vs 文生图一帧），任务列表混成一个 kind 会让排障分不清
+# 「哪一档词在重出」。#430 的尾帧审批 revise 只记裁定，本票才接这个作业。
+JOB_KIND_DIRECTOR_TAILFRAME = "director_tailframe"
 # 已通过段带意见改词（#397）：一次模型调用 + 强制重打包 + 级联，分钟级，必须在后台
 # 作业里跑。单独一个 kind 才回答得了「任务列表里那条几分钟的是什么、为什么段还
 # 显示已通过」——作废时机在改词成功之后（见 ``reopen_segment``），kind 就是前端
@@ -285,6 +291,17 @@ def _replace_asset_fingerprint(asset_id: str, new_sha256: str) -> str:
     """
     return hashlib.sha256(
         f"replace-asset:{asset_id}:{new_sha256}".encode("utf-8")).hexdigest()
+
+
+def _image_swap_fingerprint(slot: str, number: int, asset_sha256: str) -> str:
+    """换图请求的摘要：槽位、段号与新图哈希都进摘要（#431）。
+
+    与 ``_replace_asset_fingerprint`` 同一条纪律：同一幂等键不能在换了槽位或换了
+    新字节后冒充第一次的受理——重放回放的是第一次的 job 摘要，换图半径却已经
+    变了，那是拿旧响应冒充新动作。
+    """
+    return hashlib.sha256(
+        f"image-swap:{slot}:{number}:{asset_sha256}".encode("utf-8")).hexdigest()
 
 
 def _require_cache_inside_root(root: Path, directory: Path) -> None:
@@ -365,11 +382,18 @@ _BRANCH_DIRECTOR_SEGMENT_IMAGE = step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
 _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW = (
     step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
 # 第六个半之续（#430）：fl2v 段尾帧词审批。approve 是闸门（不起任务、步进机续挂
-# ``segment_video``）；revise 只记「重出未落地」裁定、步进机会再挂一张审批卡，
-# 不接重出作业（重出走既有批处理/CLI，票面未扩）。与首帧词审批同形分家，
+# ``segment_video``）；revise 记意见进尾帧按段账并起专用重出作业（#431 接线，
+# 与首帧词重出同一条线），作业失败时收尾门看「最近一次是 revise」再挂审批卡。
 # 理由见 ``step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW``。
 _BRANCH_DIRECTOR_TAILFRAME_REVIEW = (
     step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW)
+# 第六个四分之二去向（#431 fl2v 换图第二档）：段尾帧图交回卡。卡只在段已成片、
+# 用户明确要换图时由前端发起（没有步进机自动挂卡者）；裁定支在锁内 ``_decide``
+# 落新图并按帧槽半径作废词文件，随后起专用换图作业强制重打导演包（与 r2v 素材
+# 替换 #434 同形：同步删词、后台重打）。三档共用同一条执行面，新卡只是触发形态
+# 之一，另一触发面是 ``replace_director_image`` 专用端点（见该方法）。
+_BRANCH_DIRECTOR_SEGMENT_TAILFRAME = (
+    step_machine.ACTION_DIRECTOR_SEGMENT_TAILFRAME)
 # 第七个去向（D8 §12 / #266）：交付归档。它有自己的同步校验（包段数/成片宽高），
 # 过了才起 job；与其他交图分支不同，这一支的 job kind 是 ``delivery``。
 _BRANCH_DIRECTOR_DELIVERY = step_machine.ACTION_DIRECTOR_DELIVERY
@@ -1682,6 +1706,228 @@ class JobRunner:
             return job, False
 
 
+    async def replace_director_image(
+        self, session_id: str, *, slot: str, asset_id: str,
+        segment: int | None = None, confirm_aspect_mismatch: bool = False,
+        idempotency_key: str | None = None,
+    ) -> tuple[JobSummary, bool]:
+        """把 fl2v 的某个帧槽换成新图，按对应档半径作废词文件（#431 三档共用）。
+
+        这是循环**之外**的粗动作，与循环内交图（开场图卡／段图卡）分码、分入口：
+        作废面不在受理时反查，而是受理时按 ``cascade.fl2v_image_swap_*`` 纯函数
+        现算半径（开场→第 1 段、段尾帧→本段＋紧邻下一引导段、终帧→末段），
+        执行体当场删词（见 ``_execute_image_swap``）。触发面与作废面同理分开写：
+        触发面＝锁内落新图（``store_director_still`` 写回同一落点）；
+        作废面＝纯函数半径，执行体只照单删词。
+
+        三档共用一个入口、一个 ``slot`` 枚举（``opening``／``segment_tail``／
+        ``film_end``），不另开三个端点：半径判据在 cascade 一处、执行体一处，
+        前端只多一个槽位参数；开三端点会让同一纪律出现三份副本（本仓
+        「同一语义只许一处口径」）。开场／终帧两档复用 ``_accept_director_start_image``
+        的落盘口（画幅预检／落点词干同一份，不另写一份）；段尾帧档走
+        ``store_director_still(..., END_STEM, segment=N)`` 自己这一格。
+
+        准入判据（按序，失败文案全部点名槽位与判定依据）：
+
+        1. 只对导演台 fl2v、且已定稿（plan 在盘上）——主流与否不挡：旧链 fl2v
+           同样有帧槽，换图半径与双批门无关；非 fl2v 回 ``image_swap_unsupported``；
+        2. 会话忙（有任务在跑）回 ``session_busy``：换图要删词文件，与正在写的
+           段词同写一个目录，并发下去会互相覆盖（与 ``replace_director_asset``
+           同一判据）；
+        3. 槽存在性：段尾帧档要求该段有尾帧槽（``needs_tailframe``），无槽回
+           422 ``frame_invalid`` 点名段型——这是「图放错了位置」，不是路线错配；
+           开场／终帧两档的槽由落盘口径现推（开场首帧总在第 1 段、终帧总在末段）；
+        4. 同内容不是替换：新图字节与槽内现行图字节相同回 422
+           ``asset_image_invalid`` 并点名槽位——「换了个一模一样的图」只会触发无谓
+           的删词与重审。槽内还没有图时（终帧档首次提交）没有同内容可言，照常受理。
+
+        幂等摘要含槽位、段号与新图哈希：同键重发回放第一次的 job 摘要，不重复
+        删词（删词删第二次是无事，但重打一遍包、重起一轮重审是真代价）。
+
+        落盘顺序是契约（照 ``replace_director_asset``）：① 缓存根越界预判
+        （``_director_cache_directory``，越界即 400）→ ② 锁内判完准入并现算半径 →
+        ③ 同步落新图（``store_director_still`` 无条件覆盖同词干）→ ④ 起专用 job
+        执行删词＋强制重打。同步落图而不是等 job：词还在时用户看到的段词与新图
+        对不上，先落图至少保证执行体第一步删词时「新图已在盘上」是事实。
+        """
+        lock = self._locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            directory = self.store.session_directory(session_id)
+            loaded = load_session(directory)
+            if loaded is None:
+                raise RuntimeError(f"会话文件读不到：{session_id}")
+            brief = loaded.brief
+            if not (is_director_mode(brief.mode)
+                    and str(brief.director_mode) == "fl2v"):
+                raise ImageSwapUnsupported(
+                    "fl2v 换图三档只对导演台 fl2v 开放：开场首帧、段尾帧图与"
+                    "全片终帧图是 fl2v 的帧槽（给图契约 ``give_images_for``），"
+                    "其余模式没有可换的帧槽。"
+                    f"当前是 {brief.mode}/{brief.director_mode}。")
+            if loaded.status == step_machine.STATUS_RUNNING:
+                raise SessionBusy("会话有任务在跑，等它停下再换图。")
+            from ..director import cascade as _cascade
+            from ..director.aspect import image_size
+            from ..director.aspect_flow import segment_still_aspect_message
+            from ..director.pack import (
+                END_STEM, end_still, film_end_still, start_still,
+            )
+            from ..director.planning import plan_path, read_plan_json
+            from ..director.tailframe import needs_tailframe
+            from ..ui.wizard_director import store_director_still
+
+            try:
+                plan = read_plan_json(plan_path(directory))
+            except (OSError, ValueError) as exc:
+                raise FrameInvalid(
+                    f"导演台段表读不回来，无法换图：{exc}") from exc
+            if str(plan.mode) != "fl2v":
+                raise ImageSwapUnsupported(
+                    f"段表模式是 {plan.mode}，不是 fl2v：换图三档只对 fl2v 开放。")
+            segment_types = {
+                int(seg.index): str(seg.type) for seg in plan.segments}
+            total = max(segment_types)
+            if slot == "opening":
+                if segment is not None and int(segment) != 1:
+                    raise FrameInvalid(
+                        "开场图槽位只对应第 1 段（segment 不必带，带了也只能是 1）。"
+                        f"收到 segment={segment}。")
+                number = 1
+                affected = _cascade.fl2v_image_swap_opening(
+                    segment_types, mode=str(plan.mode))
+                current_still = start_still(directory, 1)
+            elif slot == "segment_tail":
+                if segment is None:
+                    raise FrameInvalid(
+                        "换某段尾帧图（segment_tail）必须带段号 segment。")
+                number = int(segment)
+                seg_type = segment_types.get(number)
+                if seg_type is None:
+                    raise FrameInvalid(f"会话里没有第 {number} 段。")
+                if not needs_tailframe(seg_type, str(plan.mode)):
+                    raise FrameInvalid(
+                        f"第 {number} 段（{seg_type or '未知类型'}）没有尾帧图槽："
+                        "这类段在本模式下不以终点画面起跑，换图无从作废。")
+                affected = _cascade.fl2v_image_swap_segment_tail(
+                    segment_types, segment=number, mode=str(plan.mode))
+                current_still = end_still(directory, number)
+            elif slot == "film_end":
+                if segment is not None and int(segment) != total:
+                    raise FrameInvalid(
+                        f"全片终帧图槽位只对应末段（第 {total} 段）：收到 segment={segment}。")
+                number = total
+                affected = _cascade.fl2v_image_swap_film_end(
+                    segment_types, mode=str(plan.mode))
+                # 单段时全片终帧的真源在段 1 目录的 end 词干（打包单段口径），
+                # 多段时在 assets/ 根目录的 film-end 词干——判据按段数分流，
+                # 同内容核对永远读「这一档现在真认的那一格」。
+                current_still = (
+                    end_still(directory, 1) if total == 1
+                    else film_end_still(directory))
+            else:
+                raise FrameInvalid(
+                    f"不认识的换图槽位 slot={slot!r}：应为 opening / "
+                    "segment_tail / film_end 之一。")
+            # 新图归属与类型走存储层 ``resolve_image_asset`` 同一口（与各交图卡
+            # 同一取数路径），不在这里另写一份判定。
+            image_path = await asyncio.to_thread(
+                self.store.resolve_image_asset, session_id, asset_id)
+            new_bytes = image_path.read_bytes()
+            new_sha256 = hashlib.sha256(new_bytes).hexdigest()
+            if current_still is not None and current_still.is_file():
+                if hashlib.sha256(current_still.read_bytes()).hexdigest() == new_sha256:
+                    from ..workbench_store import AssetImageInvalid
+
+                    raise AssetImageInvalid(
+                        f"槽位 {slot}（段 {number}）的新图与现行图是同一份内容"
+                        f"（sha256 前 16 位 {new_sha256[:16]}）：没有可替换的"
+                        "变化，段词不会被作废。")
+            payload = _image_swap_fingerprint(slot, number, new_sha256)
+            registry = None
+            if idempotency_key:
+                registry = self.store.session_registry(session_id)
+                cached = await asyncio.to_thread(
+                    registry.replay, idempotency_key,
+                    fingerprint=payload)
+                if cached is not None:
+                    return JobSummary.model_validate(cached), True
+            # ① 越界先行：缓存根目录级判据，与 ``replace_director_asset`` 同一口径。
+            self._director_cache_directory(brief)
+            # ② 画幅核对与段首图同口径（#379 US18）：判据只有
+            # ``segment_still_aspect_message`` → ``precheck_message`` 一份，
+            # 成片画幅取 ``_director_film_size`` 与开场首帧同源。复制**之前**判：
+            # 拒绝时盘上不落一张要被换掉的图。与 ``_decide`` 段尾帧支同一先例不同的是
+            # 这里是同步受理、没有 ``holder`` 落 reason 的去处——画幅超差且未确认时
+            # 409 拒，确认了照常受理（警告只进 job 详情一句，不另开字段）。
+            mismatch_note = segment_still_aspect_message(
+                str(plan.mode),
+                actual_size=image_size(image_path),
+                declared=self._director_film_size(brief))
+            mismatch_detail = ""
+            if mismatch_note:
+                mismatch_note = (
+                    f"第 {number} 段帧图（槽位 {slot}）的画幅与成片画幅不符："
+                    f"{mismatch_note}")
+                if not confirm_aspect_mismatch:
+                    raise AspectMismatchUnconfirmed(mismatch_note)
+                mismatch_detail = mismatch_note
+            # ③ 同步落新图：开场／终帧走 ``_accept_director_start_image`` 同一落盘口
+            # （画幅已在上面判过，这里传 confirm=True 不重复拒），段尾帧走段尾帧词干。
+            if slot == "opening":
+                self._accept_director_start_image(
+                    session_id, loaded, image_path, None, confirm=True)
+            elif slot == "film_end":
+                if total == 1:
+                    # 单段 fl2v：全片终帧就是开场段的终点画面，落点随打包口径
+                    # 走段 1 目录的 ``end`` 词干（``_plan_media`` 单段挂这一格）；
+                    # ``_accept_director_start_image`` 写 ``film-end`` 词干在
+                    # 单段时会与包内挂载分家。落段 1 目录 end 后删掉根目录残留的
+                    # film-end——同内容判据两格各读一处（单段走段目录、多段走根
+                    # 目录），残留会让下一次判据读到旧图。
+                    store_director_still(
+                        image_path, directory, END_STEM, segment=1)
+                    stale = film_end_still(directory)
+                    if stale is not None:
+                        stale.unlink(missing_ok=True)
+                else:
+                    self._accept_director_start_image(
+                        session_id, loaded, image_path, None,
+                        confirm=True, end_only=True)
+            else:
+                store_director_still(
+                    image_path, directory, END_STEM, segment=int(number))
+            job = JobSummary(
+                job_id=uuid.uuid4().hex, kind=JOB_KIND_ASSET_REPLACE,
+                status="running", started_at=_now(),
+                detail=mismatch_detail)
+
+            def _apply(detail: Any) -> dict[str, Any]:
+                return {
+                    "status": step_machine.STATUS_RUNNING,
+                    "jobs": _upsert_job(detail.jobs, _job_dict(job)),
+                }
+
+            await asyncio.to_thread(
+                self.store.mutate, session_id, _apply, events=[
+                    EventDraft("job.started", {"kind": job.kind},
+                               job_id=job.job_id)])
+            self._started_at[job.job_id] = job.started_at
+            await asyncio.to_thread(
+                self._write_active_job, session_id, job.job_id, "")
+            event = threading.Event()
+            self._cancel_events[job.job_id] = event
+            self._tasks[job.job_id] = asyncio.create_task(
+                self._run_image_swap(
+                    session_id, job.job_id, event,
+                    int(number), tuple(sorted(affected)), slot))
+            if idempotency_key and registry is not None:
+                await asyncio.to_thread(
+                    registry.record, idempotency_key,
+                    fingerprint=payload,
+                    response=_job_dict(job))
+            return job, False
+
+
     async def _run_asset_replace(
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, number: int,
@@ -1981,8 +2227,15 @@ class JobRunner:
             # 要调一次模型重出词，仍走后台作业。
             firstframe_review = (branch == _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW)
             tailframe_review = (branch == _BRANCH_DIRECTOR_TAILFRAME_REVIEW)
+            segment_tailframe = (
+                branch == _BRANCH_DIRECTOR_SEGMENT_TAILFRAME)
             firstframe_redo = (firstframe_review
                                and decision == step_machine.DECISION_REVISE)
+            # #431 补尾帧词重出：revise 不再只是「记裁定等步进机再挂卡」，而是与
+            # 首帧词重出同形起专用作业重出本段尾帧词再重挂审批卡——只有 revise
+            # 才起作业，approve 仍是闸门（gate_branch 里同判）。
+            tailframe_redo = (tailframe_review
+                              and decision == step_machine.DECISION_REVISE)
             # 审批通过挂的是**该段**的段图待办：事件在 mutate 之前就要构造，段号只能
             # 在这里只读预演一次（权威段号仍由锁内的 ``_decide`` 从待办上取）。
             review_segment = (
@@ -2037,6 +2290,14 @@ class JobRunner:
             elif firstframe_redo:
                 # #386：按段落意见重出段首帧词——一次模型调用，必须在后台跑。
                 kind = JOB_KIND_DIRECTOR_FIRSTFRAME
+            elif tailframe_redo:
+                # #431：按段衬意见重出段尾帧词——一次模型调用，必须在后台跑。
+                kind = JOB_KIND_DIRECTOR_TAILFRAME
+            elif segment_tailframe:
+                # #431：换某段尾帧图——锁内 ``_decide`` 只落新图，删词在后台
+                # 作业执行体第一步（与专用端点同一执行面，见
+                # ``_execute_image_swap``），镜像 r2v 素材替换（#434）的 kind。
+                kind = JOB_KIND_ASSET_REPLACE
             elif branch in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
                             _BRANCH_MAINSTREAM_PROMPT_REVIEW):
                 # 新主干续段（#407）：批准后续写词／返工定向重写，都是「局部」作业，
@@ -2530,10 +2791,10 @@ class JobRunner:
                         step_machine.DECISION_SUBMIT_SEGMENT_IMAGE)
                 elif target.kind == step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW:
                     # fl2v 段尾帧词审批（#430）：与段首帧词审批同形——approve 是
-                    # 闸门（步进机续挂 ``segment_video``，不在这里挂）；revise 只记
-                    # 裁定，步进机看「最近一次是 revise」会再挂一张审批卡并写明
-                    # 「重出没有完成」（与收尾门 ``_director_firstframe_gate`` 的
-                    # revise 再挂口同形）。本票不接尾帧词重出作业。
+                    # 闸门（步进机续挂 ``segment_video``，不在这里挂）；revise 把本段
+                    # 意见记进尾帧按段账，由专用作业重出词后**重新挂本待办**再审
+                    # （#431 第 2 档，与首帧词重出同一条线；作业失败时收尾门看
+                    # 「最近一次是 revise」会再挂一张审批卡并写明「重出没有完成」）。
                     number = target.segment_index
                     if number is None:
                         raise FrameInvalid(
@@ -2569,6 +2830,26 @@ class JobRunner:
                                 or end_asset_id is not None):
                             raise FrameInvalid(
                                 "尾帧词修订不接受图片素材：先把词改对，再生成图。")
+                        # 本段意见进尾帧按段账（#431 第 2 档，与首帧账同形）：
+                        # 只开画面级，设定问题回阶段 1；作业按账重出本段尾帧词。
+                        from ..director.tailframe import (
+                            TAILFRAME_REVISION_LAYER,
+                            add_tailframe_revision,
+                            tailframe_path,
+                        )
+
+                        directory = self.store.session_directory(session_id)
+                        if not tailframe_path(directory, int(number)).is_file():
+                            raise FrameInvalid(
+                                f"第 {number} 段的尾帧词文件不见了："
+                                "先推进一次补齐，再审批。")
+                        for revision in revisions:
+                            if revision["layer"] != TAILFRAME_REVISION_LAYER:
+                                raise FrameInvalid(
+                                    "尾帧词只开画面级修订（layer=frame）："
+                                    "设定问题请回阶段 1 重跑。")
+                            add_tailframe_revision(
+                                directory, int(number), revision["text"])
                         holder["number"] = int(number)
                         recorded_decision = step_machine.DECISION_REVISE
                     else:
@@ -2637,6 +2918,102 @@ class JobRunner:
                     else:
                         raise FrameInvalid(
                             "director_firstframe_review 待办需要 decision=approve 或 revise。")
+                elif target.kind == step_machine.ACTION_DIRECTOR_SEGMENT_TAILFRAME:
+                    # 换某段尾帧图（#431 第二档）：新尾帧图落 ``assets/NN/end.*``
+                    # （段目录 ``end`` 词干，镜像包内终点槽 ``END_STEM``），随后按
+                    # 帧槽半径作废词文件——本段段词＋尾帧词，连带紧邻下一引导段
+                    # 的段词（它若有尾帧词也一并废，判定全在
+                    # ``cascade.fl2v_image_swap_*`` 纯函数，这里不抄第二份）。
+                    # 段行状态推回 pending 与删待办在替换作业收尾做（镜像
+                    # ``_finish_asset_replace``）——这里只同步落图＋删词，
+                    # 与 r2v 素材替换受理时「同步删段文件」同一条纪律：词还在
+                    # 时用户看到的段词与新图对不上，先删了至少「缺词」是明明白白的缺。
+                    if decision != step_machine.DECISION_SUBMIT_SEGMENT_TAILFRAME:
+                        raise FrameInvalid(
+                            "director_segment_tailframe 待办需要 "
+                            "decision=submit_segment_tailframe。")
+                    if revisions:
+                        raise FrameInvalid(
+                            "director_segment_tailframe 待办不接受 revisions。")
+                    if frames is not None:
+                        raise FrameInvalid(
+                            "director_segment_tailframe 待办不接受 frames。")
+                    if video_asset_id is not None:
+                        raise FrameInvalid(
+                            "director_segment_tailframe 待办不接受 video_asset_id。")
+                    if start_asset_id is not None or end_asset_id is not None:
+                        raise FrameInvalid(
+                            "director_segment_tailframe 待办只收 asset_id，"
+                            "开场首帧/全片尾帧走 director_start_image。")
+                    submitted_tail = str(asset_id or "").strip()
+                    if not submitted_tail:
+                        raise FrameInvalid(
+                            "director_segment_tailframe 待办必须带 asset_id。")
+                    number = target.segment_index
+                    if number is None:
+                        raise FrameInvalid(
+                            "这条 director_segment_tailframe 待办缺段号，无法核对。")
+                    if not is_director_mode(current.brief.mode):
+                        raise RouteMismatch(
+                            "只有导演台会话有段尾帧图槽。")
+                    from ..director import cascade as _cascade
+                    from ..director.aspect import image_size
+                    from ..director.aspect_flow import segment_still_aspect_message
+                    from ..director.pack import END_STEM
+                    from ..director.planning import plan_path, read_plan_json
+                    from ..director.tailframe import needs_tailframe
+                    from ..ui.wizard_director import store_director_still
+
+                    directory = self.store.session_directory(session_id)
+                    try:
+                        _plan = read_plan_json(plan_path(directory))
+                    except (OSError, ValueError) as exc:
+                        raise FrameInvalid(
+                            f"导演台段表读不回来，无法换尾帧图：{exc}") from exc
+                    segment_types = {
+                        int(seg.index): str(seg.type) for seg in _plan.segments}
+                    seg_type = segment_types.get(int(number))
+                    if seg_type is None:
+                        raise FrameInvalid(f"会话里没有第 {number} 段。")
+                    if not needs_tailframe(seg_type, _plan.mode):
+                        raise FrameInvalid(
+                            f"第 {number} 段（{seg_type or '未知类型'}）没有尾帧图槽："
+                            "这类段在本模式下不以终点画面起跑，换图无从作废。")
+                    mode = str(_plan.mode)
+                    affected = _cascade.fl2v_image_swap_segment_tail(
+                        segment_types, segment=int(number), mode=mode)
+                    swapped_out = _cascade.fl2v_image_swap_derived(
+                        directory, affected, segment_types=segment_types,
+                        mode=mode)
+                    # 画幅核对与段首图同口径（#379 US18）：超差要显式确认，
+                    # 否则 409 点名段号；确认了把警告落 reason。判据同一份。
+                    image_path = self.store.resolve_image_asset(
+                        session_id, submitted_tail)
+                    mismatch_note = segment_still_aspect_message(
+                        mode,
+                        actual_size=image_size(image_path),
+                        declared=self._director_film_size(current.brief))
+                    if mismatch_note:
+                        mismatch_note = (
+                            f"第 {number} 段尾帧图的画幅与成片画幅不符："
+                            f"{mismatch_note}")
+                        if not confirm_aspect_mismatch:
+                            raise AspectMismatchUnconfirmed(mismatch_note)
+                    # 先校验后删（``fl2v_image_swap_rerun`` 同一纪律）：目录越界
+                    # 此刻抛错，一个词文件都没动。执行体不在锁里删——删除面与
+                    # 行状态都在替换作业里一次做完（见 ``_execute_image_swap``）。
+                    from ..director import cache as _cache
+
+                    _cache.assert_files_inside(
+                        directory, swapped_out, what="会话目录")
+                    stored = store_director_still(
+                        image_path, directory, END_STEM, segment=int(number))
+                    holder["reason"] = mismatch_note or ""
+                    holder["number"] = int(number)
+                    holder["swap_segments"] = list(affected)
+                    holder["swap_stored"] = str(stored)
+                    recorded_decision = (
+                        step_machine.DECISION_SUBMIT_SEGMENT_TAILFRAME)
                 elif target.kind in (
                         step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
                         step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):
@@ -2979,6 +3356,18 @@ class JobRunner:
                 # ``_decide`` 写进 holder；不挤进 ``_resume_step`` 的按盘判据。
                 coroutine = self._run_director_firstframe_redo(
                     session_id, job.job_id, event, int(holder["number"]))
+            elif tailframe_redo:
+                # 段尾帧词按段重出（#431）：与首帧词重出同形——自己的执行入口，
+                # 段号由锁内 ``_decide`` 写进 holder；不挤进 ``_resume_step`` 的按盘判据。
+                coroutine = self._run_director_tailframe_redo(
+                    session_id, job.job_id, event, int(holder["number"]))
+            elif segment_tailframe:
+                # 换段尾帧图（#431）：与 r2v 素材替换同形——自己的执行入口，段号与
+                # 作废集由锁内 ``_decide`` 写进 holder，不挤进 ``_resume_step`` 的按盘判据。
+                coroutine = self._run_image_swap(
+                    session_id, job.job_id, event,
+                    int(holder.get("number") or 0),
+                    tuple(int(s) for s in holder.get("swap_segments") or ()))
             elif branch in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
                             _BRANCH_MAINSTREAM_PROMPT_REVIEW):
                 # 新主干续段（#407）：与改词同形——门名与被点名镜号由锁内
@@ -3045,6 +3434,8 @@ class JobRunner:
             return _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW
         if kind == step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW:
             return _BRANCH_DIRECTOR_TAILFRAME_REVIEW
+        if kind == step_machine.ACTION_DIRECTOR_SEGMENT_TAILFRAME:
+            return _BRANCH_DIRECTOR_SEGMENT_TAILFRAME
         if kind == step_machine.ACTION_DIRECTOR_DELIVERY:
             return _BRANCH_DIRECTOR_DELIVERY
         if kind == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW:
@@ -3265,6 +3656,7 @@ class JobRunner:
     def _accept_director_start_image(
         self, session_id: str, current: Any, start_path: Path,
         end_path: Path | None, *, confirm: bool,
+        end_only: bool = False,
     ) -> str:
         """收下开场首帧与全片尾帧并落到导演包认的位置（D8 spec §7）。
 
@@ -3295,7 +3687,13 @@ class JobRunner:
                     raise AspectMismatchUnconfirmed(message)
                 warning = message
         directory = self.store.session_directory(session_id)
-        store_director_still(start_path, directory, START_STEM)
+        # ``end_only``（#431 全片终帧图换图）：只落全片终帧、绝不重写开场首帧——
+        # 终帧档的 ``start_path`` 是新终帧图本身，误走 START_STEM 会把开场首帧
+        # 冲掉（半径从末段扩散到开场段）。判据只认这一个开关，不按槽位字符串分叉。
+        if not end_only:
+            store_director_still(start_path, directory, START_STEM)
+        if end_only:
+            store_director_still(start_path, directory, FILM_END_STEM, segment=None)
         if end_path is not None:
             store_director_still(end_path, directory, FILM_END_STEM, segment=None)
         return warning
@@ -7531,6 +7929,251 @@ class JobRunner:
             stage=step_machine.STEP_STAGE2)
         return {"number": number}
 
+    async def _run_director_tailframe_redo(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> None:
+        """段尾帧词按段重出的后台执行（#431）：自己的执行入口，不走 ``_resume_step``。
+
+        与首帧重出（#386）同形：失败照常落成 job.failed（会话 failed）；成功由
+        ``_finish_director_tailframe_redo`` 直接重挂审批卡。失败后下一次 advance
+        经阶段 2 收尾门看「最近一次是 revise」再挂审批卡并写明「重出没有完成」
+        ——用户不会停在一张已决议、没有出路的卡上。
+        """
+        try:
+            result = await asyncio.to_thread(
+                self._execute_director_tailframe_redo,
+                session_id, job_id, cancel_event, number)
+        except JobCancelled as exc:
+            await asyncio.to_thread(
+                self._finish_cancelled, session_id, job_id, exc.node)
+        except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
+            logger.exception("段尾帧词重出失败：%s / %s", session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id, error_code(exc), str(exc))
+        else:
+            await asyncio.to_thread(
+                self._finish_director_tailframe_redo,
+                session_id, job_id, result)
+        finally:
+            await asyncio.to_thread(self._cleanup, session_id, job_id)
+
+    def _execute_director_tailframe_redo(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> dict[str, Any]:
+        """按本段累积意见重出段尾帧词，落盘并重新登记（#431）。
+
+        真实路径走 ``tailframe.redo_tailframe_prompt``（读本段意见、推进轮次、带
+        底稿重出、写留痕）；桩路径不建模型，固定正文后附上本段意见清单——工作台
+        用例要能观察到「改的是这一段」，轮次台账的语义仍由本票单测钉住。
+
+        起点描述与尾帧生产步（``_execute_director_tailframe``）同口径：主流 fl2v
+        取已批帧词文本（切镜段取本段首帧词、引导段取上一段已批尾帧词），不读图；
+        旧链则取本段起点画面路径由 ``redo_tailframe_prompt`` 内部读图。段词现读
+        （``_read_segment_prompt`` 同口）——底稿三件套（底稿文本、段词、起点描述）
+        只系在本段，重出不碰他段一字节。
+        """
+        from ..director.tailframe import (
+            redo_tailframe_prompt,
+            tailframe_path,
+            tailframe_revisions_for,
+        )
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        plan, segment = self._director_plan_segment(directory, number)
+        path = tailframe_path(directory, number)
+        if not path.is_file():
+            raise RuntimeError(
+                f"第 {number} 段的尾帧词文件不见了：没有可修订的底稿")
+        node = f"{DIRECTOR_STEP_TAILFRAME}-{number:02d}"
+        self._emit_progress(
+            session_id, job_id, node, "started",
+            stage=step_machine.STEP_SEGMENTING)
+        self._write_active_job(session_id, job_id, node)
+        if self.fake_pipeline:
+            from . import fake_pipeline
+
+            text = fake_pipeline.director_tailframe_prompt(segment, None)
+            revisions = [
+                str(entry.get("text") or "").strip()
+                for entry in tailframe_revisions_for(directory, number)]
+            revisions = [entry for entry in revisions if entry]
+            if revisions:
+                text = text.rstrip() + "\n\n本段修订：" + "；".join(revisions)
+            atomic_write_text(path, text.rstrip() + "\n")
+        else:
+            from ..director.tailframe import _read_segment_prompt
+
+            start_image = None
+            start_description = ""
+            if plan.mode == "fl2v" and is_mainstream_brief(session.brief):
+                # 主流口：起点文本取已批帧词文本（读图第三关 #430 同口），
+                # 不读图——与 ``_execute_director_tailframe`` 的主流支同一取法。
+                from ..director.firstframe import firstframe_path as _ff_path
+                from ..director.tailframe import tailframe_path as _tf_path
+
+                text_path = (
+                    _ff_path(directory, number)
+                    if segment.type == "camera_cut"
+                    else _tf_path(directory, number - 1))
+                if text_path.is_file():
+                    start_description = text_path.read_text(
+                        encoding="utf-8").strip()
+            else:
+                start_image = self._director_start_image(
+                    directory, plan, segment)
+            written = redo_tailframe_prompt(
+                segment, mode=str(plan.mode), llm=build_chat_model(),
+                session_dir=directory, start_image=start_image,
+                start_frame_description=start_description,
+                segment_prompt=_read_segment_prompt(directory, segment),
+                identity_baseline=session.stage_state.get("character_design"))
+            if not written:
+                raise RuntimeError(
+                    f"第 {number} 段尾帧词重出没有产出"
+                    "（调用失败或结构校验没过）")
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+        self.store.register_artifact(
+            session_id, director_tailframe_prompt_name(number), job_id=job_id)
+        self._emit_progress(
+            session_id, job_id, node, "done",
+            stage=step_machine.STEP_SEGMENTING)
+        return {"number": number}
+
+    async def _run_image_swap(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+        affected: tuple[int, ...], slot: str = "segment_tail",
+    ) -> None:
+        """换图三档的后台执行（#431）：自己的执行入口（镜像 ``_run_asset_replace``）。
+
+        新图已在受理锁内落盘，词文件此刻还**在盘上**——本作业第一步就按受理时算
+        好的作废集删词（``cascade.fl2v_image_swap_rerun`` 的词文件面，先校验后删），
+        随后强制重打导演包、只重写废段简报。失败照常落 ``job.failed``：已落盘的新
+        图与已删的词不回滚，下一次推进的阶段 2 只补缺会把缺段词写回来，用户重提
+        即可恢复。``slot`` 只决定收尾文案点名哪一档（见 ``_finish_image_swap``），
+        作废半径与执行顺序三档共用同一条线，不在这里分叉。
+        """
+        try:
+            result = await asyncio.to_thread(
+                self._execute_image_swap,
+                session_id, job_id, cancel_event, number, affected, slot)
+        except JobCancelled as exc:
+            await asyncio.to_thread(
+                self._finish_cancelled, session_id, job_id, exc.node)
+        except Exception as exc:  # noqa: BLE001 - 任务失败要落成 job 状态
+            logger.exception("换图替换失败：%s / %s", session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id, error_code(exc),
+                str(exc))
+        else:
+            next_job = await asyncio.to_thread(
+                self._finish_image_swap,
+                session_id, job_id, result)
+            if next_job is not None:
+                await self._launch(session_id, next_job)
+        finally:
+            await asyncio.to_thread(self._cleanup, session_id, job_id)
+
+    def _execute_image_swap(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+        affected: tuple[int, ...], slot: str = "segment_tail",
+    ) -> dict[str, Any]:
+        """一次换图替换的线程体（#431）：顺序照受理时落下的事实，不重新反查。
+
+        ① 按帧槽半径删词文件（``cascade.fl2v_image_swap_rerun``，只取词文件 +
+        作废行落账面；段缓存删除面不在这里——换图不改各段视频本身，缓存是插件
+        侧证据，删它只会逼重跑剥帧；见 ``fl2v_image_swap_rerun`` 的
+        ``cache_directory=None`` 口径）；② 强制重打导演包（删旧 zip 再走
+        ``_execute_pack``，绕开「zip 已在不重建」的续跑纪律——与改词强制重打同一条
+        例外）；③ 只重写废段简报（``force_segments``，词换了必须换新简报）。
+
+        段行状态推回 pending 与滤待办在收尾（``_finish_image_swap``），与替换收尾
+        同一形态——这里只删词，不动行。次序为什么是「删词→打包」而不是镜像
+        ``_execute_asset_replace`` 的「补写→打包」：换图删掉的是帧词，段运动词要吃
+        新帧词当起点（步进机在帧批后才补写）；在执行体里先补写等于拿未批的新帧词
+        写段词、把双批门绕过去。旧段词是按旧图写的、留着会进包，所以执行体必须先
+        删、打包前段词以「缺席」示人——打包器对缺词硬失败（``_read_segment_prompts``
+        点名段号），这一步因此必然红、旧包不会被新图冒充。缺段词由收尾起段 job 后
+        步进机按盘逐段重产补齐，重打在帧词全批后由正常推进触发（见收尾 docstring）。
+
+        打包点名失败只记 ``pack_error`` 不抛：删词已成事实、收尾还要挂新鲜审批
+        卡并推废段回 pending——在这一步抛错会把收尾整段短路，会话停在「词删了、
+        段行还 passed」的中间态，比缺词失败本身更难恢复。
+        """
+        from ..director import cascade as _cascade
+        from ..director.pack import zip_path_for
+        from ..director.planning import plan_path, read_plan_json
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        self._emit_progress(
+            session_id, job_id, ASSET_REPLACE_NODE, "started",
+            stage=step_machine.STEP_SEGMENTING)
+        self._write_active_job(session_id, job_id, ASSET_REPLACE_NODE)
+        if cancel_event.is_set():
+            raise JobCancelled(ASSET_REPLACE_NODE)
+        try:
+            plan = read_plan_json(plan_path(directory))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"导演台段表读不回来，换图替换无法推进：{exc}") from exc
+        segment_types = {
+            int(seg.index): str(seg.type) for seg in plan.segments}
+        # ① 删词：先校验后删、最后写作废行——校验跑完之前一个文件都不删。
+        result_cascade = _cascade.fl2v_image_swap_rerun(
+            directory, segments=affected, segment_types=segment_types,
+            mode=str(plan.mode), cache_directory=None,
+            reason=f"换图（槽位 {slot}，段 {number}）：帧槽半径作废（#431）")
+        if cancel_event.is_set():
+            raise JobCancelled(ASSET_REPLACE_NODE)
+        # ② 强制重打：删旧 zip 后走打包执行体。打包会因缺段词点名失败——那是
+        # 预期的中间态（旧词已删、新词待步进机重产＋重审），失败文案本身就是
+        # 「缺哪一段词」的指路；收尾不会因为这一步失败而短路（见 docstring）。
+        zip_file = zip_path_for(directory)
+        if zip_file.is_file():
+            zip_file.unlink()
+        pack_error: str | None = None
+        pack_result: dict[str, Any] = {}
+        try:
+            pack_result = self._execute_pack(session_id, job_id, cancel_event)
+        except DirectorPackFailed as exc:
+            pack_error = str(exc)
+        if cancel_event.is_set():
+            raise JobCancelled(ASSET_REPLACE_NODE)
+        # ③ 简报只重写废段（打包成功时；打包点名缺词失败时简报留旧版，会随
+        # 步进机补齐＋重打一起刷新——在这里强写会把「还没重打的词」端给用户）。
+        if pack_error is None:
+            try:
+                self._write_director_briefings(
+                    session_id, job_id, plan, session, directory,
+                    verdict=pack_result.get("_cache_verdict"),
+                    only_segments=frozenset(affected),
+                    force_segments=frozenset(affected))
+            except (OSError, ValueError) as exc:
+                logger.warning("换图后重写简报失败：%s", exc)
+
+        self._emit_progress(
+            session_id, job_id, ASSET_REPLACE_NODE, "done",
+            stage=step_machine.STEP_SEGMENTING)
+        return {
+            "number": number,
+            "referencing": list(affected),
+            "slot": slot,
+            "deleted": [str(p) for p in result_cascade.derived_deleted],
+            "invalidated": list(result_cascade.invalidated),
+            "pack": pack_result,
+            "pack_error": pack_error,
+        }
+
     async def _run_mainstream_continue(
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, gate: str, decision: str,
@@ -8712,6 +9355,196 @@ class JobRunner:
                  "segment_index": number, "reason": item.reason},
                 job_id=job_id),
         ])
+
+    def _finish_director_tailframe_redo(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> None:
+        """重出成功：重开该段的段尾帧词审批待办（#431）。
+
+        同一段最多一条待审：先收掉该段同 kind 的未决旧项再挂新的。会话回
+        awaiting_human——审批是一个人的动作，不需要再跑 job。与首帧重出收尾
+        （``_finish_director_firstframe_redo``）同一形态，只换 kind 与文案。
+        """
+        number = int(result["number"])
+        item = ActionItemOut(
+            item_id=uuid.uuid4().hex,
+            kind=step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW,
+            status="pending", created_at=_now(), segment_index=number,
+            reason="已按本段意见重出段尾帧词，请再审。")
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            kept = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not (existing.kind
+                        == step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW
+                        and existing.status == "pending"
+                        and existing.segment_index == number)]
+            kept.append(item.model_dump(mode="json"))
+            return {
+                "status": step_machine.STATUS_AWAITING_HUMAN,
+                "jobs": self._succeed_job(
+                    detail, job_id, detail_text="已按本段意见重出段尾帧词"),
+                "action_items": kept,
+            }
+
+        self.store.mutate(session_id, _apply, events=[
+            EventDraft("job.succeeded",
+                       {"next": step_machine.STATUS_AWAITING_HUMAN}, job_id=job_id),
+            EventDraft(
+                "action_item.created",
+                {"item_id": item.item_id, "kind": item.kind,
+                 "segment_index": number, "reason": item.reason},
+                job_id=job_id),
+        ])
+
+    def _finish_image_swap(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> JobSummary | None:
+        """换图成功收尾（#431）：废段回 ``pending``、滤掉波及待办、挂新鲜审批卡、起段 job。
+
+        与素材替换收尾（``_finish_asset_replace``）同一形态，只是半径换成帧槽
+        作废集而非引用集：废段行推回 ``pending`` 并清视频与语义提示，波及段的
+        未决待办（含交付）先滤，随后起段 job 让步进机按盘续算——词文件已删，
+        步进机下一判会停在重产词/审批步，而不是拿旧词放行。
+
+        这一笔同时挂**新鲜 pending 审批卡**（见 ``_fresh_frame_review_items``）：
+        删词文件不删批准事实，旧 ``resolved approve`` 仍是最近裁定——不挂新卡的
+        话，步进机认「词缺→生产→词在→已批（旧批）」会跳过重审直接补写段词，
+        等于新图对应的新词未经批准就放行。挂上 pending 后最近裁定就是它本身
+        （未批），步进机停在生产→审批→等图→补写→尾帧审批链上逐段走。
+
+        打包在执行体里因缺段词点名失败是预期中间态（旧包已删、新词待重产）：
+        帧词全批后由正常推进触发重打，不在这里冒充「已强制重打」。出站文案如实
+        点名这一段——说「已重打」而 zip 不在，比失败本身更坏。
+        """
+        number = int(result["number"])
+        slot = str(result.get("slot") or "segment_tail")
+        affected = {int(index) for index in result["referencing"]}
+        directory = self.store.session_directory(session_id)
+        from ..director.planning import plan_path, read_plan_json
+
+        try:
+            plan = read_plan_json(plan_path(directory))
+            total = len(plan.segments)
+        except (OSError, ValueError):
+            plan = None
+            total = 0
+        review_items = (
+            self._fresh_frame_review_items(session_id, plan, affected)
+            if plan is not None else [])
+        untouched = total - len(affected)
+        labels = "、".join(
+            (f"第 {index} 段" for index in sorted(affected))) or "（无）"
+        slot_label = {
+            "opening": "开场图",
+            "segment_tail": f"第 {number} 段尾帧图",
+            "film_end": "全片终帧图",
+        }.get(slot, f"第 {number} 段帧图")
+        pack_line = (
+            "导演包已强制重打。"
+            if result.get("pack_error") is None
+            else "导演包待帧词重审通过后重打（旧包已删，当前缺段词）："
+                 f"{result['pack_error']}")
+        detail_text = "\n".join([
+            f"{slot_label}已替换为新图：作废{labels}的段词与帧词，"
+            "给新终点画面重写。",
+            f"未动的 {untouched} 段一字不动。{pack_line}",
+        ])
+
+        next_job = JobSummary(
+            job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT,
+            status="running", started_at=_now())
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            rows = [row.model_dump() for row in detail.segments]
+            for row in rows:
+                if int(row["index"]) in affected:
+                    row["status"] = SEGMENT_STATUS_PENDING
+                    row["video_asset_id"] = ""
+                    row["semantic_warning"] = ""
+
+            def _drop(existing: Any) -> bool:
+                if existing.status != "pending":
+                    return False
+                if existing.kind == step_machine.ACTION_DIRECTOR_DELIVERY:
+                    return True
+                return (existing.segment_index is not None
+                        and int(existing.segment_index) in affected)
+
+            items = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not _drop(existing)]
+            items.extend(item.model_dump(mode="json") for item in review_items)
+            jobs = self._succeed_job(detail, job_id, detail_text=detail_text)
+            jobs = _upsert_job(jobs, _job_dict(next_job))
+            return {
+                "status": step_machine.STATUS_RUNNING,
+                "segments": rows,
+                "action_items": items,
+                "jobs": jobs,
+            }
+
+        events = [
+            EventDraft("job.succeeded", {"next": step_machine.STATUS_RUNNING},
+                       job_id=job_id),
+            EventDraft("job.started", {"kind": next_job.kind},
+                       job_id=next_job.job_id),
+        ]
+        for item in review_items:
+            events.append(EventDraft(
+                "action_item.created",
+                {"item_id": item.item_id, "kind": item.kind,
+                 "segment_index": item.segment_index, "reason": item.reason},
+                job_id=job_id))
+        self.store.mutate(session_id, _apply, events=events)
+        return next_job
+
+    def _fresh_frame_review_items(
+        self, session_id: str, plan: Any, affected: set[int],
+    ) -> list[ActionItemOut]:
+        """换图收尾要挂的新鲜 pending 审批卡（#431：supersede 旧批的唯一落点）。
+
+        只对两类槽挂：有首帧槽且段号 >1 的段挂 ``director_firstframe_review``、有
+        尾帧槽且非 ``skip_ending``（ending 且全片终帧在盘）的段挂
+        ``director_tailframe_review``——判据与步进机同一份（``needs_first_frame_image``
+        / ``needs_tailframe`` ＋ ``film_end_still``），不在这里另抄类型字面量。
+        第 1 段豁免首帧审与收尾闸同一条线（opening 在 fl2v 同样有首帧槽，但它的
+        首帧词压根不在段循环里产生、永远不会有一张卡等着批）。
+        reason 点名「换图后重审」：与首产审批文案分列，用户能分清「第一次审」与
+        「换图后重审」——混成同一句，排障时分不出这是新词走到了哪一步。
+        """
+        from ..director.frames import needs_first_frame_image
+        from ..director.pack import film_end_still
+        from ..director.tailframe import needs_tailframe
+
+        directory = self.store.session_directory(session_id)
+        items: list[ActionItemOut] = []
+        for segment in plan.segments:
+            if segment.index not in affected:
+                continue
+            if (segment.index > 1
+                    and needs_first_frame_image(segment.type, plan.mode)):
+                items.append(ActionItemOut(
+                    item_id=uuid.uuid4().hex,
+                    kind=step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+                    status="pending", created_at=_now(),
+                    segment_index=segment.index,
+                    reason="换图后段首帧词待重审：旧批准已随换图作废，"
+                           "新首帧词产出后先过段首帧词批准门才写运动词。"))
+            if needs_tailframe(segment.type, plan.mode):
+                skip_ending = (segment.type == "ending"
+                               and film_end_still(directory) is not None)
+                if not skip_ending:
+                    items.append(ActionItemOut(
+                        item_id=uuid.uuid4().hex,
+                        kind=step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW,
+                        status="pending", created_at=_now(),
+                        segment_index=segment.index,
+                        reason="换图后段尾帧词待重审：旧批准已随换图作废，"
+                               "新尾帧词产出后先过段尾帧词批准门才交成片。"))
+        return items
 
     def _director_start_image(
         self, directory: Path, plan: Any, segment: Any,

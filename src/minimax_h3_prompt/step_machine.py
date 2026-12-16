@@ -77,6 +77,15 @@ ACTION_DIRECTOR_START_IMAGE = "director_start_image"
 # 第六个人工待办（D8 §5.6 / #264）：切镜段的段首帧不是开场首帧——它按段产出，用户在
 # 段循环里逐段挂。复用 ``asset_id`` 载荷与十种闭合事件，不新造第二种交图方式。
 ACTION_DIRECTOR_SEGMENT_IMAGE = "director_segment_image"
+# 第六个四分之一（#431 fl2v 换图第二档）：某段尾帧**图**的交回卡。它不是段首图卡
+# （``director_segment_image`` 收的是切镜段首帧图，推进的是「词在、等图」）——它收的
+# 是用户拿尾帧词生成的本段终点图、换掉上一版终点图时会选的动作。单独一个 kind 的
+# 理由与段图同源：事件与待办回显必须能分清「交第 N 段首帧图」与「换第 N 段尾帧图」，
+# 混用一个 kind 会让换图作废半径（本段＋紧邻下一引导段）在日志里找不到落点。
+# 它不由步进机自动挂出——只在段已成片、用户明确要换尾帧图时由前端发起
+# （新增入口动作，见 ``api.jobs`` 的 ``submit_segment_tailframe`` 裁定支）；步进机
+# 只认它的决议事实（``DECISION_SUBMIT_SEGMENT_TAILFRAME``），不产这张卡。
+ACTION_DIRECTOR_SEGMENT_TAILFRAME = "director_segment_tailframe"
 # 第六个半（#386 / ADR 0043 的先图后词）：i2v 多段的段 2..N 首帧词**一次挂出**、按段
 # 审批。它不是交图待办——approve 只把该段推进到 ``director_segment_image``；revise
 # 带该段意见重出词。与段图分开一个 kind 才回答得了「这里有 N 段词等你审」。
@@ -250,6 +259,10 @@ DECISION_SUBMIT_START_IMAGE = "submit_start_image"
 # **逐段**的图槽。单独一个词是为了让决议事件与待办回显能区分「全片第一张」和
 # 「第 N 段那张」。
 DECISION_SUBMIT_SEGMENT_IMAGE = "submit_segment_image"
+# 段尾帧图交回（#431）：与 ``submit_segment_image`` 同形（显式 decision + ``asset_id``），
+# 但语义是「换掉本段尾帧图」而不是「交本段首帧图」——决议落盘后服务端按帧槽半径
+# 作废本段（并连带紧邻下一引导段）的段词与尾帧词（``director/cascade.fl2v_image_swap_*``）。
+DECISION_SUBMIT_SEGMENT_TAILFRAME = "submit_segment_tailframe"
 # 交付归档（D8 §12 / #266）：与开场首帧同形——显式 decision + 两个素材槽。不复用
 # ``submit_video``：那一个只收一段视频、由服务端按段号核对，语义不同，混用会让
 # 「交的是第几段」与「交的是整片」在日志里分不开。
@@ -434,6 +447,7 @@ __all__ = [
     "ACTION_DIRECTOR_FIRSTFRAME_REVIEW",
     "ACTION_DIRECTOR_TAILFRAME_REVIEW",
     "ACTION_DIRECTOR_SEGMENT_IMAGE",
+    "ACTION_DIRECTOR_SEGMENT_TAILFRAME",
     "ACTION_DIRECTOR_START_IMAGE",
     "ACTION_FRAME_SUBMISSION",
     "ACTION_SEGMENT_VIDEO",
@@ -454,6 +468,7 @@ __all__ = [
     "DECISION_SUBMIT_IMAGE",
     "DECISION_SUBMIT_DELIVERY",
     "DECISION_SUBMIT_SEGMENT_IMAGE",
+    "DECISION_SUBMIT_SEGMENT_TAILFRAME",
     "DECISION_SUBMIT_START_IMAGE",
     "DECISION_SUBMIT_VIDEO",
     "Decision",

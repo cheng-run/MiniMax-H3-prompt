@@ -382,7 +382,12 @@ class ActionItemResolve(BaseModel):
       视频/音频里最后认可的那一件；文件本身走上传端点、带用户起的语义名登记），
       或 ``decision="no_extras"`` 明确「没有，就这样」（#284）；
     - ``director_start_image`` 收 ``decision="submit_start_image"`` 与
-      ``start_asset_id``（必填）/``end_asset_id``（可选）/``confirm_aspect_mismatch``。
+      ``start_asset_id``（必填）/``end_asset_id``（可选）/``confirm_aspect_mismatch``；
+    - ``director_segment_tailframe``（#431）收 ``decision="submit_segment_tailframe"``
+      与 ``asset_id``（该段新尾帧图，须为本会话已上传图片素材）／
+      ``confirm_aspect_mismatch``（画幅超差时）——段尾帧图不在打包面里（包内由
+      用户在导演台 UI 挂），项目侧收下的只是「换了哪一段的尾帧图」这一事实，
+      服务端据此作废本段（并连带紧邻下一引导段）的段词与尾帧词。
 
     kind 与载荷的错配由服务端判成 422（``frame_invalid`` / ``segment_video_invalid`` /
     ``asset_image_invalid``，不是 pydantic 的通用 422）。
@@ -390,8 +395,8 @@ class ActionItemResolve(BaseModel):
 
     decision: Literal[
         "approve", "revise", "submit_start_image", "submit_segment_image",
-        "submit_delivery", "abandon_asset", "submit_extras",
-        "no_extras", "reword_reroll", "reroll",
+        "submit_segment_tailframe", "submit_delivery", "abandon_asset",
+        "submit_extras", "no_extras", "reword_reroll", "reroll",
         "accept_image_facts", "keep_description", "restore_prompt"] | None = None
     revisions: list[RevisionIn] = Field(default_factory=list)
     frames: FrameSelection | None = None
@@ -1026,11 +1031,15 @@ async def resolve_action_item(
             "decision=submit_delivery，并与 video_asset_id 一起提交。")
     if payload.asset_id is not None and (
             payload.decision is not None
-            and payload.decision not in ("submit_segment_image", "submit_extras")
+            and payload.decision not in (
+                "submit_segment_image", "submit_extras",
+                "submit_segment_tailframe")
             or payload.frames is not None):
         raise AssetImageInvalid(
             "asset_id 只能单独提交（asset_image 待办）、与 "
-            "decision=submit_segment_image 一起提交（director_segment_image 待办），"
+            "decision=submit_segment_image 一起提交（director_segment_image 待办）、"
+            "与 decision=submit_segment_tailframe 一起提交"
+            "（director_segment_tailframe 待办，#431），"
             "或与 decision=submit_extras 一起提交（asset_extra 待办）。")
     # 导演台首帧的两个字段只服务 ``submit_start_image``：带它们却不带那个 decision，
     # 一定是发错了（D8 §7.1）。空串按「没带」处理，与其他载荷同一条口径。
@@ -1043,7 +1052,8 @@ async def resolve_action_item(
     # ``confirm_aspect_mismatch`` 同时服务开场首帧（submit_start_image）与 i2v 逐段
     # 首帧图（submit_segment_image，#379 US18）：两者比例超差都要显式确认。
     if payload.confirm_aspect_mismatch and payload.decision not in (
-            "submit_start_image", "submit_segment_image"):
+            "submit_start_image", "submit_segment_image",
+            "submit_segment_tailframe"):
         raise FrameInvalid(
             "confirm_aspect_mismatch 只用于 director_start_image / "
             "director_segment_image 待办：请带 decision=submit_start_image 或 "
@@ -1215,6 +1225,46 @@ class AssetReplaceIn(BaseModel):
     new_asset_id: str
 
 
+class ImageSwapIn(BaseModel):
+    """fl2v 换图三档载荷（#431）：``slot`` 选哪一档，``asset_id`` 是新图（本会话
+    已上传图片素材）。
+
+    ``segment`` 只在 ``slot="segment_tail"`` 时必填（换哪一段的尾帧图）；开场／
+    全片终帧两档的段号由段表现推（开场恒第 1 段、终帧恒末段），带了就只能与那个
+    段号一致——另写一份段号口径会让「换终帧却点名中间段」这种错配带着明确段号
+    蒙混过关。``sha256`` 不由客户端带，服务端按盘上文件算（与同内容判据同一口径）。
+    """
+
+    slot: str
+    asset_id: str
+    segment: int | None = None
+    confirm_aspect_mismatch: bool = False
+
+
+_IMAGE_SWAP_RESPONSES = {
+    **_SESSION_ERROR_RESPONSES,
+    200: {
+        "description": "已受理换图：返回替换作业的摘要（后台删词＋强制重打）",
+        "headers": {
+            "Idempotency-Replayed": {
+                "description": "重放标记；首次换图不返回该头",
+                "schema": {"type": "string"},
+            },
+        },
+    },
+    400: {"model": ProblemDetail,
+          "description": "段缓存目录越界，未删除任何文件（problem+json）"},
+    404: {"model": ProblemDetail,
+          "description": "会话不存在，或新图不在本会话的素材里（problem+json）"},
+    409: {"model": ProblemDetail,
+          "description": "路线不是导演台 fl2v、或会话有任务在跑"
+                         "（image_swap_unsupported / session_busy，problem+json）"},
+    422: {"model": ProblemDetail,
+          "description": "槽位不存在（该段没有尾帧图槽）、新图非图片、"
+                         "或与现行图同内容（problem+json）"},
+}
+
+
 _ASSET_REPLACE_RESPONSES = {
     **_SESSION_ERROR_RESPONSES,
     200: {
@@ -1264,6 +1314,40 @@ async def replace_director_asset(
     """
     job, replayed = await _runner(request).replace_director_asset(
         session_id, asset_id, new_asset_id=payload.new_asset_id.strip(),
+        idempotency_key=idempotency_key or None)
+    if replayed:
+        response.headers["Idempotency-Replayed"] = "true"
+    return job
+
+
+@router.post(
+    "/sessions/{session_id:path}/director/image-swap",
+    response_model=JobSummary,
+    responses=_IMAGE_SWAP_RESPONSES,
+)
+async def replace_director_image(
+    session_id: str,
+    request: Request,
+    response: Response,
+    payload: ImageSwapIn,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> JobSummary:
+    """把 fl2v 的某个帧槽换成新图，按对应档半径作废词文件（#431）。
+
+    与上面的素材替换（``/assets/{id}/replace``）分码、分入口：素材替换改台账正本
+    并废引用段，这里改帧槽图片并按帧槽半径废段词——混进一个端点会让前端分不清
+    「换了正本」与「换了终点画面」。三档共用一个端点、一个 ``slot`` 参数：半径判据
+    （``cascade.fl2v_image_swap_*``）与执行体（``_execute_image_swap``）都只住一处，
+    开三个端点就是同一条纪律的三份副本。响应体是替换作业的摘要；替换失败的原
+    因在 job 详情里（已落盘的新图不回滚，废段可由下一次推进补写）。
+
+    准入判据与落盘顺序在 ``JobRunner.replace_director_image`` 的锁内判定，这里
+    不先查一遍状态——两处判据会在并发下各说各话。
+    """
+    job, replayed = await _runner(request).replace_director_image(
+        session_id, slot=payload.slot.strip(),
+        asset_id=payload.asset_id.strip(), segment=payload.segment,
+        confirm_aspect_mismatch=bool(payload.confirm_aspect_mismatch),
         idempotency_key=idempotency_key or None)
     if replayed:
         response.headers["Idempotency-Replayed"] = "true"

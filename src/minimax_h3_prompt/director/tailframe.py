@@ -23,11 +23,22 @@
 重写预算用尽在**生产面停步报错、不交回原文**（#430：尾帧词不合格停在尾帧词步，
 不再照常交回）——纪律级只有告警那条通道仍不阻断（``validate_tailframe_prompt``
  的 warning 定级不变）。
+
+**按段账与重出（#431）**：尾帧词审批卡（#430）选修订只记了裁定、没有重出作业——
+用户在卡上写了意见却永远等不到新词，卡片只会再挂一张审同一份旧词。本票按
+``director/firstframe.py`` 的按段台账同形补一份尾帧账（``tailframe-revisions.json`` ＋
+``tailframe-rounds.jsonl``）：意见按段号隔离、只开画面级（档名从 ``user_revisions.LAYER_FRAME``
+派生，不抄第二份字面量）；重出走 ``redo_tailframe_prompt`` 单段口（基线＝盘上现词的
+三段正文随请求下发，保留他段＝只动本段文件），不走批量口 ``write_tailframe_prompts``
+（它逐段无条件覆盖、且不带意见注入面）。主流 fl2v 起点描述仍取已批帧词文本
+（``start_frame_description`` 显参），本票不新开读图口。
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 # 跨模块取这几个名字都是**刻意的复用**，不是抄近路：
@@ -46,7 +57,14 @@ from ..segment_prompts import MAX_SEGMENT_ATTEMPTS, _direct_write
 from ..tools.h3_validator import ValidationIssue
 from ..tools.image_prompt_discipline import check_image_prompt, edit_discipline_text
 from ..tools.reference_auditor import describe_image
-from .frame_meta import frame_meta_path, merge_frame_meta, sha256_file, sha256_text
+from ..user_revisions import LAYER_FRAME
+from .frame_meta import (
+    frame_meta_path,
+    merge_frame_meta,
+    read_frame_meta,
+    sha256_file,
+    sha256_text,
+)
 from .frames import (
     IMAGE_END,
     SEGMENT_TYPES,
@@ -826,3 +844,209 @@ def write_tailframe_prompts(plan: DirectorPlan, *, llm, session_dir: str | Path,
             model=model,
         ))
     return written
+
+
+# ---------------------------------------------------------------------------
+# 按段修订台账（#431，镜像 ``firstframe.py`` 的 #381 台账）：意见按段号隔离
+# ---------------------------------------------------------------------------
+# 为什么不塞进全局 ``user_revisions``：那是阶段 1 首帧环节的意见真源，按轮累积、
+# 整片生效；尾帧词是图生图的逐段产物，用户在第 K 段审批卡上写的意见只该改第 K
+# 段的尾帧词。档名从 ``user_revisions.LAYER_FRAME`` 派生（同 ``FIRSTFRAME_REVISION_LAYER``
+# 的口径）：另写一份 "frame" 字面量，改名时漏改这份，工作台与 CLI 会对同一条修订
+# 给出两种结论。台账文件名 ``tailframe-`` 前缀与产物 ``tailframe-NN.md`` 同族，
+# 与 ``firstframe-revisions.json`` 对仗，一眼分得清是哪一档的账。
+TAILFRAME_REVISIONS_FILENAME = "tailframe-revisions.json"
+TAILFRAME_ROUNDS_FILENAME = "tailframe-rounds.jsonl"
+TAILFRAME_REVISION_LAYER = LAYER_FRAME
+
+
+def tailframe_revisions_path(session_dir: str | Path) -> Path:
+    """尾帧按段修订台账的落点：``GENxxx/director/tailframe-revisions.json``。"""
+    return Path(session_dir) / DIRECTOR_DIRNAME / TAILFRAME_REVISIONS_FILENAME
+
+
+def tailframe_rounds_path(session_dir: str | Path) -> Path:
+    """尾帧重出留痕的落点：``GENxxx/director/tailframe-rounds.jsonl``（追加式）。"""
+    return Path(session_dir) / DIRECTOR_DIRNAME / TAILFRAME_ROUNDS_FILENAME
+
+
+def _load_tailframe_store(session_dir: str | Path) -> dict:
+    """读尾帧按段修订台账；缺失返回空表，损坏**报错**（意见丢了不能静默，与首帧账同口）。"""
+    path = tailframe_revisions_path(session_dir)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"rounds": {}, "segments": {}}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"尾帧修订台账读不回来：{path}：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"尾帧修订台账格式不对（应为对象）：{path}")
+    data.setdefault("rounds", {})
+    data.setdefault("segments", {})
+    if not isinstance(data["rounds"], dict) or not isinstance(data["segments"], dict):
+        raise ValueError(f"尾帧修订台账格式不对（rounds/segments 应为对象）：{path}")
+    return data
+
+
+def _save_tailframe_store(session_dir: str | Path, store: dict) -> Path:
+    path = tailframe_revisions_path(session_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _tailframe_segment_entries(store: dict, position: int) -> list[dict]:
+    """台账里某段的条目（含已撤销的；调用方自己按 ``revoked`` 过滤）。"""
+    entries = store["segments"].setdefault(str(position), [])
+    if not isinstance(entries, list):
+        raise ValueError(f"尾帧修订台账第 {position} 段的条目不是列表")
+    return entries
+
+
+def _next_tailframe_round(store: dict, position: int) -> int:
+    """该段下一个**重出**轮次（1 起、只增不减，与 ``_next_round`` 同义，计数器单独存）。"""
+    key = str(position)
+    next_round = int(store["rounds"].get(key, 0)) + 1
+    store["rounds"][key] = next_round
+    return next_round
+
+
+def tailframe_revisions_for(session_dir: str | Path,
+                            position: int) -> list[dict]:
+    """某段**仍生效**的尾帧词意见清单（副本）；没有就是空列表。"""
+    store = _load_tailframe_store(session_dir)
+    return [dict(entry) for entry in _tailframe_segment_entries(store, position)
+            if not entry.get("revoked")]
+
+
+def add_tailframe_revision(session_dir: str | Path, position: int, text: str,
+                           *, layer: str = TAILFRAME_REVISION_LAYER) -> dict:
+    """给某段追加一条尾帧词意见（只开画面级），返回写入的条目。"""
+    if str(layer) != TAILFRAME_REVISION_LAYER:
+        raise ValueError(
+            f"段尾帧词只开画面级修订（layer={TAILFRAME_REVISION_LAYER}），"
+            f"收到 {layer!r}：设定问题请回阶段 1 重跑（与首帧账同一条线）")
+    content = str(text).strip()
+    if not content:
+        raise ValueError("段尾帧词修订不能为空")
+    store = _load_tailframe_store(session_dir)
+    entries = _tailframe_segment_entries(store, position)
+    entry_round = max((int(item.get("round", 0)) for item in entries), default=0) + 1
+    entry = {
+        "round": entry_round,
+        "layer": TAILFRAME_REVISION_LAYER,
+        "text": content,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+    entries.append(entry)
+    _save_tailframe_store(session_dir, store)
+    return dict(entry)
+
+
+def _log_tailframe_round(session_dir: str | Path, row: dict) -> Path:
+    path = tailframe_rounds_path(session_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+    return path
+
+
+_REDO_BASELINE_HEAD = "【当前尾帧词底稿（上一版，本次重出保留其正确部分）】"
+_REDO_REVISIONS_HEAD = "【本段尾帧修订（历史累积，每一条都必须落实）】"
+
+
+def redo_tailframe_prompt(segment: DirectorSegment, *, mode: str, llm,
+                          session_dir: str | Path,
+                          start_image: str | Path | None = None,
+                          start_frame_description: str = "",
+                          segment_prompt: str | None = None,
+                          identity_baseline: str | None = None,
+                          model: str | None = None) -> str | None:
+    """按本段累积意见重出段尾帧词并落盘（#431 第 2 档：段尾帧词按段重出）。
+
+    这是 ``_execute_director_tailframe`` 的单段同形口（同 ``llm``、同基线取法：
+    ``session_dir`` 现读本段段词、上一版尾帧词现读作底稿），差别只有两处：
+
+    1. 请求里追加**底稿块**（盘上上一版尾帧词正文）与**本段修订块**（``tailframe_revisions_for``
+       现读，渲染走 ``user_revisions.render_revision_block`` 同一出口）——
+       没有底稿，意见重的只是「从上一版改哪里」这件事模型读不到，会从白纸重写，
+       用户上一版满意的部分全丢；没有修订块，意见根本到不了模型眼前（本仓老病
+       「规则在、接线不在」的第几例）。
+    2. 有界重写仍走 ``write_tailframe_prompt`` 同一套（结构校验、预算耗尽抛错停步
+       #430 口径）：重出坏了也不能拿坏词冒充新词落盘。``write_tailframe_prompt``
+       的请求构造不带修订——这里先把底稿/修订拼进 ``start_frame_description``
+       的尾巴再调它（起点读图结果在前、底稿与修订在后），不改共享函数的签名去
+       带这一票的私货；请求里「起点画面读图结果」的语义对重出段成立（重出以同一
+       起点画面为变换起点）。
+
+    落盘与 sidecar 沿用批量口同一形态（正文同文件、``merge_frame_meta`` 合并）；
+    上一版正文的哈希先进 ``history``（与 ``write_firstframe_prompt`` 同纪律）：
+    重出后要回答「用户挂的那张终点图是按哪一版词生成的」，没有这条历史答不上来。
+    产出失败（调用失败）返回 ``None`` 且**不写文件**——半份词比没有更糟。
+    轮次号推进后只增不减并记留痕一行（与首帧账同口径）。
+    """
+    from ..user_revisions import render_revision_block
+
+    resolved_model = _resolve_model(model)
+    session_dir = Path(session_dir)
+    path = tailframe_path(session_dir, segment.index)
+    baseline_text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    revisions = tailframe_revisions_for(session_dir, segment.index)
+    store = _load_tailframe_store(session_dir)
+    round_index = _next_tailframe_round(store, segment.index)
+    _save_tailframe_store(session_dir, store)
+    description = str(start_frame_description or "").strip()
+    if baseline_text.strip():
+        description = (
+            f"{description}\n\n{_REDO_BASELINE_HEAD}\n{baseline_text.strip()}"
+            if description else f"{_REDO_BASELINE_HEAD}\n{baseline_text.strip()}")
+    revision_block = render_revision_block(revisions)
+    if revision_block:
+        description = (
+            f"{description}\n\n{_REDO_REVISIONS_HEAD}\n{revision_block}"
+            if description else f"{_REDO_REVISIONS_HEAD}\n{revision_block}")
+    text = write_tailframe_prompt(
+        segment, mode=mode, llm=llm, start_image=start_image,
+        start_frame_description=description,
+        segment_prompt=segment_prompt, identity_baseline=identity_baseline,
+        model=resolved_model)
+    if text is None:
+        return None
+    previous_meta = read_frame_meta(path) or {}
+    stored_history = previous_meta.get("history")
+    history = list(stored_history) if isinstance(stored_history, list) else []
+    if baseline_text.strip():
+        history.append({
+            "prompt_sha256": sha256_text(baseline_text),
+            "model": previous_meta.get("model"),
+            "revision_round": previous_meta.get("revision_round"),
+            "recorded_at": previous_meta.get("at"),
+            "replaced_at": datetime.now(timezone.utc).isoformat(),
+        })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text.rstrip() + "\n", encoding="utf-8")
+    payload: dict[str, object] = {
+        "kind": "tailframe",
+        "segment": segment.index,
+        "model": resolved_model,
+        "segment_prompt_sha256": sha256_text(segment_prompt),
+        "start_image_sha256": (
+            sha256_file(start_image) if start_image is not None
+            else (sha256_text(str(start_frame_description or ""))
+                  if str(start_frame_description or "").strip() else None)),
+        "revision_round": round_index,
+    }
+    if history:
+        payload["history"] = history
+    merge_frame_meta(path, payload)
+    _log_tailframe_round(session_dir, {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "segment": segment.index,
+        "action": "redo",
+        "round": round_index,
+        "revisions": [str(entry.get("text", "")).strip() for entry in revisions],
+        "model": resolved_model,
+        "prompt_sha256": sha256_text(text.rstrip() + "\n") or "",
+    })
+    return text
