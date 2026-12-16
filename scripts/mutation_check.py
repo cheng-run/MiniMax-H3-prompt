@@ -3934,16 +3934,17 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "qc_ref_lock_scope_checks_whole_text",
-        # 六段式锁定句查面被改成整条：正文里出现锁定句也会放行——
-        # 「锁定句只查定义节」这条守卫当场红（#424；#420 改查面为映射表后锚随之迁移）。
+        # 六段式锁定句查面被改成整条：定义节里出现锁定句也会放行——
+        # 「锁定句只查正文节」这条守卫当场红（#424 立样板；验收修正后查面
+        # 改认组装器注入口节 detailed_description，反面用例为锁句只在定义节、须红）。
         "src/minimax_h3_prompt/qc_gates.py",
         "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
         "            check_text = scope_fn(text) if scope_fn is not None else text",
         "            check_text = text  # 变异：查面退回整条（#424/#420）",
         ("tests/test_qc_gates_407.py"
-         "::test_ref_segment_lock_clause_must_be_in_definition_section",),
-        "查面退回整条＝正文复读锁定句蒙混过关、定义块被改写无人拦——"
-        "「锁定句只查定义节」这条守卫必须咬住（#424）",
+         "::test_ref_segment_lock_clause_must_be_in_detail_section",),
+        "查面退回整条＝定义节复读锁定句蒙混过关、正文被改写无人拦——"
+        "「锁定句只查正文节」这条守卫必须咬住（#424/#420 修正）",
     ),
     Mutation(
         "qc_base_lock_scope_checks_whole_text",

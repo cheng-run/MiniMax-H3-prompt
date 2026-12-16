@@ -257,39 +257,65 @@ def test_ref_segment_tiers_derive_from_planner_bounds():
     assert floors == sorted(floors) and len(set(floors)) == len(floors)
 
 
-def test_ref_segment_lock_scope_section_is_the_validator_definition_section():
-    """查面节名从校验器六节表派生（#424）：定义节是 REF_SECTIONS 首项，
-    QC常量等于它——校验器挪定义节位置时本断言随之红，逼着改查面的人
-    同步改这里，不许静默漂成第二份节名。"""
-    assert qc_gates.REF_LOCK_SCOPE_SECTION == REF_SECTIONS[0]
+def test_ref_segment_lock_scope_section_is_the_validator_detail_section():
+    """查面节名从校验器六节表派生（#424 立样板、验收后修正）：组装器注入口节
+    detailed_description 在 REF_SECTIONS 内，QC 常量等于它——校验器挪节序时
+    本断言随之红；按首项 subject_definitions 定义的旧期望已被真实落点推翻，
+    按协调要求改面（见 #420 修正说明）。"""
+    assert qc_gates.REF_LOCK_SCOPE_SECTION == "detailed_description"
+    assert qc_gates.REF_LOCK_SCOPE_SECTION in REF_SECTIONS
 
 
-def test_ref_segment_lock_clause_must_be_in_definition_section():
-    """六段式段条目锁定句只查定义节（#424 / spec #414 ref 章）：锁定句在
-    定义节→过；在正文（detailed_description）→身份破裂阻断——正文出现
-    不算引用，定义被逐字保留才算（spec「只查定义节」）。正面对照同传
-    一份只差落点的条目，排除「查面错挂整条」这一类假绿。"""
-    in_def = qc_gates.evaluate_post(
-        _REF_TABLE, [{"number": 1, "prompt": _ref_segment_text()}],
-        lock_clauses=(_REF_LOCK,), entry_shape="ref_segment",
-        segment_duration_s=float(BASE_MAX_SEG_S))
-    assert "identity_break" not in {i.code for i in in_def.issues}
-
-    body_only = (
-        "subject_definitions:\n"
-        "<Subject 1> is the woman in the garden.\n\n"
-        "summary:\n[reference generation] A woman walks.\n\n"
-        "retention_analysis:\n<Subject 1>: fully_preserved.\n\n"
-        "detailed_description:\n"
-        f"[Shot 1] The woman in {_REF_LOCK} walks slowly.\n\n"
-        "overall_soundscape: N/A\n\nnon_diegetic_music: N/A"
-    )
+def test_ref_segment_lock_clause_must_be_in_detail_section():
+    """六段式段条目锁定句只查正文节（#424 立样板→验收修正）：锁定句在
+    detailed_description→过（组装器合法落点）；只在定义节、正文无→身份破裂。
+    反面保留「锁句只在定义节、正文无」仍红，钉死查面收窄不放水——正对照
+    同传一份只差落点的条目，排除「查面错挂整条」这一类假绿。"""
+    body_text = _ref_segment_text().replace(
+        "[Shot 1] The woman walks slowly toward the gate.",
+        f"[Shot 1] The woman in {_REF_LOCK} walks slowly toward the gate.")
     in_body = qc_gates.evaluate_post(
-        _REF_TABLE, [{"number": 1, "prompt": body_only}],
+        _REF_TABLE, [{"number": 1, "prompt": body_text}],
         lock_clauses=(_REF_LOCK,), entry_shape="ref_segment",
         segment_duration_s=float(BASE_MAX_SEG_S))
-    assert (1, "identity_break") in {(i.shot, i.code) for i in in_body.issues}
-    assert in_body.verdict(1) == "blocked"
+    assert "identity_break" not in {i.code for i in in_body.issues}
+
+    def_only = _ref_segment_text().replace(
+        "[Shot 1] The woman walks slowly toward the gate.",
+        "[Shot 1] The woman walks slowly toward the garden gate.")
+    in_def_only = qc_gates.evaluate_post(
+        _REF_TABLE, [{"number": 1, "prompt": def_only}],
+        lock_clauses=(_REF_LOCK,), entry_shape="ref_segment",
+        segment_duration_s=float(BASE_MAX_SEG_S))
+    assert (1, "identity_break") in {(i.shot, i.code) for i in in_def_only.issues}
+    assert in_def_only.verdict(1) == "blocked"
+
+
+def test_ref_segment_assembled_by_film_lock_passes_qc_post():
+    """真实落点路径（#420 修正复现例）：段词经组装器
+    ``apply_film_lock(route="ref")`` 把锁句插进 detailed_description 首句，
+    再经 ``entry_shape_inputs`` 派生喂 ``evaluate_post``，不报身份破裂。
+    夹具锁句不在定义节——旧查面「只查定义节」必红本例（协调实测复现）。"""
+    from minimax_h3_prompt.film_lock import FilmLockCard, apply_film_lock
+
+    card = FilmLockCard(appearance=(_REF_LOCK,))
+    # 原始段词不带锁句（组装器「已逐字在场则不动」的短路要求夹具从无锁句起步）：
+    # 用定义节无锁句的六段骨架经真实组装器落盘，锁句只应出现在正文首句。
+    raw = _REF_DEF_BODY.replace(
+        "<Subject 1> is the woman in <Picture 1> walking to the garden gate.",
+        "<Subject 1> is the woman in the garden.")
+    assert _REF_LOCK not in raw
+    assembled = apply_film_lock(raw, card, route="ref")
+    assert _REF_LOCK in assembled
+    shape, duration_s = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": assembled}], _REF_TABLE,
+        total_duration_s=float(BASE_MAX_SEG_S))
+    assert shape == "ref_segment"
+    report = qc_gates.evaluate_post(
+        _REF_TABLE, [{"number": 1, "prompt": assembled}],
+        lock_clauses=(_REF_LOCK,), entry_shape=shape,
+        segment_duration_s=duration_s)
+    assert "identity_break" not in {i.code for i in report.issues}
 
 
 def test_shot_entry_lock_clause_still_checks_whole_text():
@@ -506,3 +532,129 @@ def test_entry_shape_inputs_derives_segment_shape_and_min_duration():
         "[Shot 1] At 00:00.000, x.\n")
     assert shape == "shot"
     assert dur is None
+
+
+# ---------------------------------------------------------------------------
+# 导演台文生段条目（#427 / spec #414 t2v 章，移植自 ticket-427 同名文件）：
+# 与 ref 同族分流、查面认画面描述节。汇合后 t2v 与 base 共用同一查面实现
+# （``_LOCK_SCOPE_BY_SHAPE`` 一份映射），断言语义与 #427 原例一致。
+# ---------------------------------------------------------------------------
+
+_T2V_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
+_T2V_TABLE = "[Shot 1] At 00:00.000, a woman walks across the rainy street.\n"
+
+
+def _t2v_segment_text(lock_in_desc: bool) -> str:
+    """三字段段条目：锁定句落画面描述节或落声音节，其余节骨架不变。
+
+    条目要能让长度下界放行（最短档 40 字之上），故画面描述节带足量正文；
+    锁定句只差落点——正对照排除「查面错挂整条」这一类假绿。
+    """
+    desc = "[Shot 1] The woman walks slowly toward the gate in the rain. " + "x" * 120
+    if lock_in_desc:
+        desc = f"{_T2V_LOCK} {desc}"
+    sound = "Rain taps on the pavement."
+    if not lock_in_desc:
+        sound = f"{_T2V_LOCK} Rain taps on the pavement."
+    return (
+        "integrated_multimodal_description:\n"
+        f"{desc}\n\n"
+        "overall_soundscape:\n"
+        f"{sound}\n\n"
+        "non_diegetic_music:\n"
+        "N/A"
+    )
+
+
+def test_t2v_lock_scope_section_is_the_validator_first_section():
+    """画面描述节名从三字段外壳表派生（#427）：QC 常量等于 BASE_SECTIONS 首项
+    ——外壳挪首节时查面随之红，不许静默漂成第二份节名。汇合后与 base 共用
+    同一节常量（``DIRECTOR_T2V_LOCK_SCOPE_SECTION is BASE_LOCK_SCOPE_SECTION``），
+    两名同指一节，不各留一份声明。"""
+    from minimax_h3_prompt.tools.h3_validator import BASE_SECTIONS
+
+    assert qc_gates.DIRECTOR_T2V_LOCK_SCOPE_SECTION == BASE_SECTIONS[0]
+    assert qc_gates.DIRECTOR_T2V_LOCK_SCOPE_SECTION == qc_gates.BASE_LOCK_SCOPE_SECTION
+    assert "t2v_segment" in qc_gates.ENTRY_SHAPES
+    assert "t2v_segment" in qc_gates.SEGMENT_ENTRY_SHAPES
+
+
+def test_t2v_segment_lock_clause_must_be_in_description_section():
+    """文生段条目锁定句只查画面描述节（#427）：锁定句在画面描述节→过；在
+    声音节→身份破裂阻断——声音节出现不算引用，画面描述被逐字变动才算破裂
+    （spec「锁定句只查画面描述节」）。正面对照同传一份只差落点的条目，
+    排除「查面错挂整条」这一类假绿。"""
+    in_desc = qc_gates.evaluate_post(
+        _T2V_TABLE, [{"number": 1, "prompt": _t2v_segment_text(lock_in_desc=True)}],
+        lock_clauses=(_T2V_LOCK,), entry_shape="t2v_segment",
+        segment_duration_s=float(BASE_MAX_SEG_S))
+    assert "identity_break" not in {i.code for i in in_desc.issues}
+
+    in_sound = qc_gates.evaluate_post(
+        _T2V_TABLE, [{"number": 1, "prompt": _t2v_segment_text(lock_in_desc=False)}],
+        lock_clauses=(_T2V_LOCK,), entry_shape="t2v_segment",
+        segment_duration_s=float(BASE_MAX_SEG_S))
+    assert (1, "identity_break") in {(i.shot, i.code) for i in in_sound.issues}
+    assert in_sound.verdict(1) == "blocked"
+
+
+def test_t2v_segment_length_floor_uses_the_same_segment_tiers():
+    """文生段条目长度按段档（#427）：与 ref 共用同一份档表对象——同一条偏短
+    条目在最短档放行、在最高档报残句；且档表对象与 ref 是同一份（``is``），
+    另立一份字面量副本就会让两形态下界分叉、改一处漏一处。"""
+    assert qc_gates._SEGMENT_TIERS is qc_gates._REF_SEG_TIERS
+    mid_floor = qc_gates._REF_SEG_TIERS[1][1]
+    probe_len = mid_floor + 1
+    short = ("[Shot 1] The woman walks " + "x" * 200)[:probe_len]
+    assert len(short.strip()) == probe_len
+    short_report = qc_gates.evaluate_post(
+        _T2V_TABLE, [{"number": 1, "prompt": short}],
+        entry_shape="t2v_segment", segment_duration_s=float(MIN_SEG_S))
+    long_report = qc_gates.evaluate_post(
+        _T2V_TABLE, [{"number": 1, "prompt": short}],
+        entry_shape="t2v_segment", segment_duration_s=float(MAX_SEG_S))
+    assert "missing_prompt" not in {i.code for i in short_report.issues}
+    assert (1, "missing_prompt") in {(i.shot, i.code) for i in long_report.issues}
+
+
+def test_t2v_segment_requires_segment_duration():
+    """文生段条目缺时长大声报错（#427）：没有段时长的段条目没法按段档判长度，
+    静默当单镜条目放行等于把分流架空——与 ref 同一口径。"""
+    with pytest.raises(qc_gates.QCError):
+        qc_gates.evaluate_post(
+            _T2V_TABLE, [{"number": 1, "prompt": _t2v_segment_text(lock_in_desc=True)}],
+            entry_shape="t2v_segment")
+
+
+def test_director_shell_contract_stays_out_of_qc_gates():
+    """七条外壳契约不在三门链上（#427 登记面）：段级校验器对缺节段报
+    DIRECTOR_SECTION_MISSING，而同一条目喂三门 POST 不产任何 section/shell
+    代码——把外壳搬进三门，本断言后半当场红（断言面是「外壳不进三门」这件
+    边界本身，与 #424 的 Picture 对账登记同形态）。"""
+    from minimax_h3_prompt.director.frames import (
+        FIRST_SEGMENT_TYPE,
+        DirectorPlan,
+        DirectorSegment,
+        give_images_for,
+        is_guided,
+    )
+    from minimax_h3_prompt.director.prompts import validate_director_segment
+
+    text = _t2v_segment_text(lock_in_desc=True)
+    # 故意删掉画面描述节段头（三字段外壳缺一节）：校验器必须报缺节。
+    broken = text.replace("integrated_multimodal_description:\n", "", 1)
+    assert "integrated_multimodal_description:" not in broken
+    segment = DirectorSegment(
+        index=1, type=FIRST_SEGMENT_TYPE, guided=is_guided(FIRST_SEGMENT_TYPE),
+        start_frame=0, end_frame=240, declared_frames=240, export_frames=240,
+        summary="段剧情概述", end_hook="落定画面",
+        give_images=give_images_for(FIRST_SEGMENT_TYPE, "t2v"))
+    plan = DirectorPlan(mode="t2v", total_frames=240, segments=(segment,))
+    issues = validate_director_segment(broken, "t2v", plan=plan, segment=segment)
+    assert "DIRECTOR_SECTION_MISSING" in {i.code for i in issues}
+
+    report = qc_gates.evaluate_post(
+        _T2V_TABLE, [{"number": 1, "prompt": broken}],
+        entry_shape="t2v_segment", segment_duration_s=float(BASE_MAX_SEG_S))
+    assert not [i for i in report.issues
+                if "section" in i.code.lower() or "shell" in i.code.lower()]

@@ -15,16 +15,18 @@
 模型：节点（``graph.nodes``）与桩管线（``api.fake_pipeline``）都调这里的
 纯函数，同一份判据不会因为换了调用方分家。
 
-条目形状分流（#424 / spec #414 ref 章、#420 / spec #414 base 首帧章）：POST
-门的「长度下界」与「锁定句查面」按条目形态分流——单镜条目（shot，#407
-既有行为）查整条、长度用固定下限；六段式段条目（ref_segment）长度按段档、
-锁定句只查定义节；base 官方三段式段条目（base_segment，I2VA 等帧路线在
-新主干上的逐镜词形态）长度同样按段档、锁定句只查
-``integrated_multimodal_description`` 节（锁定句由组装器注入该节，
-``film_lock.apply_film_lock``）。形态是 ``ENTRY_SHAPES`` 的三值声明：
+条目形状分流（#424 / spec #414 ref 章、#420 / spec #414 base 首帧章、
+#427 t2v 章）：POST 门的「长度下界」与「锁定句查面」按条目形态分流——
+单镜条目（shot，#407 既有行为）查整条、长度用固定下限；段条目长度按段档、
+锁定句只查各形态的组装器注入口节（ref 查 detailed_description、
+base 与导演台文生 t2v 查 integrated_multimodal_description 的画面描述节——
+三者分别是 ``film_lock.apply_film_lock`` 中 ``route == "ref"`` 与其余路线
+的固定注入头）。形态是 ``ENTRY_SHAPES`` 的四值声明（#420 与 #427 在同一
+判定层汇合，协调点名收敛为一份，见下方声明处）：
 真正的接线点在调用方（节点层按条目真实形态派生入参），判据层不读
 mode——同一条判据被 fake_pipeline 与真实节点共同调用时，mode 派生写两处
-就是两个源。
+就是两个源。外壳契约（导演台段级七条）不进三门（#427 登记），三门只查
+语义项。
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "BASE_LOCK_SCOPE_SECTION",
     "BLOCKING_CODES",
+    "DIRECTOR_T2V_LOCK_SCOPE_SECTION",
     "ENTRY_SHAPES",
     "FACE_RISK_WORDS",
     "GATE_ORDER",
@@ -146,33 +149,44 @@ _RENDERED_TEXT_NEGATIONS: tuple[str, ...] = (
 
 
 # 精修分流的唯一一份声明（#424 / spec #414 ref 章、#420 / spec #414 base
-# 首帧章）：每种条目形状各走一条「长度按什么判、锁定句查哪一节」的判法——
-# 段条目按段档判长度，查面按其官方结构收窄到注入口一节，单镜条目查整条。
-# 节点只能从这里取判定，不许按 mode 各自拼判断（拼第二份就是另一套校验器）。
-# 形状只能从条目真实形态（官方字段齐备程度）派生：ref 六段式与 base 三段式
-# 的形态代码在调用方同一处（``resolve_entry_shape``），mode 只决定「条目本该
-# 是哪种形态」，不进入判定层——判定层禁读 mode 是 #424 定下的不变量。
-ENTRY_SHAPES: tuple[str, ...] = ("shot", "ref_segment", "base_segment")
+# 首帧章、#427 t2v 章——协调验收收敛）：每种条目形状各走一条「长度按什么
+# 判、锁定句查哪一节」的判法——段条目按段档判长度，查面按其官方结构收窄到
+# 组装器注入口一节，单镜条目查整条。节点只能从这里取判定，不许按 mode 各自
+# 拼判断（拼第二份就是另一套校验器）。形状只能从条目真实形态（官方字段齐备
+# 程度）派生：ref 六段式与 base/t2v 三字段的形态代码在调用方同一处
+# （``resolve_entry_shape``），mode 只决定「条目本该是哪种形态」，不进入判
+# 定层——判定层禁读 mode 是 #424 定下的不变量。#420 的 ``base_segment`` 与
+# #427 的 ``t2v_segment`` 同为三字段外壳（同一节表、同一注入口），在本文件
+# 汇合为两个形状名共用同一查面实现，不各留一份判定面（协调点名）。
+ENTRY_SHAPES: tuple[str, ...] = (
+    "shot", "ref_segment", "base_segment", "t2v_segment")
 
-# 走段档长度的形状集（#420）：段条目的共同点是「按段时长分档」，与查面节
-# 无关——长度解析只认这个集合，不认某个具体形状名，新增段形状时档位自动跟已声明的
-# 集合走，不在解析口再并列一份 if。
-SEGMENT_ENTRY_SHAPES: tuple[str, ...] = ("ref_segment", "base_segment")
+# 走段档长度的形状集（#420/#427）：段条目的共同点是「按段时长分档」，与查面
+# 节无关——长度解析只认这个集合，不认某个具体形状名，新增段形状时档位自动跟
+# 已声明的集合走，不在解析口再并列一份 if。
+SEGMENT_ENTRY_SHAPES: tuple[str, ...] = (
+    "ref_segment", "base_segment", "t2v_segment")
 
-# 六段式段条目的锁定句查面节名（#424 / spec #414 ref 章「锁定句只查定义节」）：
-# 定义节在六节表里的位置由校验器 REF_SECTIONS 唯一声明，本常量只把它的首项
-# 派生成公开名——不抄第二份节名字面量，校验器挪定义节时查面跟着走。
+# ref 段条目的锁定句查面节名（#424 立样板、验收后修正）：组装器真实落点是
+# ``detailed_description`` 正文首句（``film_lock.apply_film_lock`` 对
+# ``route == "ref"`` 的固定头），不是节表首项 subject_definitions——#424 按
+# 首项定义查面会把经组装器合法落盘的六段词误判身份破裂（协调在 ticket-425
+# 树实测复现）。本常量从校验器 REF_SECTIONS 中按注入口节定位派生（节名只抄
+# ``detailed_description`` 这一份注入口名，其余节序仍由校验器唯一声明），
+# 不抄第二份节表，校验器挪节序时查面跟着走。
 from .tools.h3_validator import BASE_SECTIONS as _BASE_SECTIONS  # noqa: E402
 from .tools.h3_validator import REF_SECTIONS as _REF_SECTIONS  # noqa: E402
 
-REF_LOCK_SCOPE_SECTION: str = _REF_SECTIONS[0]
+REF_LOCK_SCOPE_SECTION: str = _REF_SECTIONS[
+    _REF_SECTIONS.index("detailed_description")]
 
-# base 三段式段条目的锁定句查面节名（#420 / spec #414 base 首帧章「锁定句只
-# 在定义处查」）：定义处对 base 条目即 ``integrated_multimodal_description``
-# 节——组装器 ``apply_film_lock`` 的视觉句正注入该节（route != ref 的固定头），
-# 锁句只在这一节出现才算逐字引用，别节（声音/配乐节）出现不算。节位从校验器
-# BASE_SECTIONS 首项派生，同 ref 查面一条纪律：不抄第二份节名字面量。
+# base 三段式与导演台文生段条目的锁定句查面节名（#420 base 首帧章「锁定句只
+# 在定义处查」／#427 t2v 章「锁定句只查画面描述节」）：两形态共用三字段外壳与
+# 同一注入口——``apply_film_lock`` 对 route != ref 的固定头正是该节首句。节位
+# 从校验器 BASE_SECTIONS 首项派生，两个公开名指同一节（汇合不得分家，见上方
+# 形态声明处），不抄第二份节名字面量。亲核结论：其落点与本查面一致，不动。
 BASE_LOCK_SCOPE_SECTION: str = _BASE_SECTIONS[0]
+DIRECTOR_T2V_LOCK_SCOPE_SECTION: str = BASE_LOCK_SCOPE_SECTION
 
 # 段档长度下界（#424 / spec #414 ref 章「长度按段档」）：六段式段条目按段时
 # 长分档判长度下界，四档边界即 ref 执行段规划时长区间（``MIN_SEG_S`` /
@@ -191,6 +205,10 @@ _REF_SEG_TIERS: tuple[tuple[float, int], ...] = (
     (float(_BASE_MAX_SEG_S), 80),
     (float(_MAX_SEG_S), 120),
 )
+
+# 段条目档表别名（#427 汇合）：ref/base/t2v 共用同一份对象，不复制一份字面量
+# ——共用同一对象意味着改一处档位全形态同变，另存一份就分叉了。
+_SEGMENT_TIERS = _REF_SEG_TIERS
 
 
 def _resolve_min_prompt_chars(thresholds: "QCGateThresholds", *,
@@ -211,22 +229,20 @@ def _resolve_min_prompt_chars(thresholds: "QCGateThresholds", *,
         raise QCError(f"{entry_shape} 条目缺 segment_duration_s——段条目必须带段时长，"
                       "没有时长的段条目没法按段档判长度（#424/#420）。")
     duration = float(segment_duration_s)
-    for tier_max, floor in _REF_SEG_TIERS:
+    for tier_max, floor in _SEGMENT_TIERS:
         if duration <= tier_max:
             return floor
-    return _REF_SEG_TIERS[-1][1]
+    return _SEGMENT_TIERS[-1][1]
 
 
 def _ref_segment_lock_scope(text: str) -> str:
-    """六段式段条目的锁定句查面正文（#424）：只取定义节。
+    """六段式段条目的锁定句查面正文（#424 立样板、验收后修正）：只取正文节。
 
-    直接复用校验器的六段切分（``tools.h3_validator.split_ref_sections``）取
-    定义节这一个节：节头的认法与六节顺序在校验器里只有一份，QC 若另写一份
-    行首正则就成「同一契约两处口径」——切段口径跟着校验器走，QC 只决定
-    「锁定句查哪一节」，不决定「节怎么切」。「查哪一节」这一份声明从校验器
-    的六节表派生（定义节是它的首项），不另抄节名字面量；公开名
-    ``REF_LOCK_SCOPE_SECTION`` 就等于这份派生本身，节点与测试认它、不认字面
-    量——校验器挪定义节位置时查面一起跟，不会漂。
+    查面从校验器六节表 ``REF_SECTIONS`` 中按组装器注入口节
+    （``REF_LOCK_SCOPE_SECTION``，即 detailed_description）定位——#424 原按
+    首项 subject_definitions 查面，与 ``apply_film_lock(route="ref")`` 的
+    真实注入头不一致，合法六段词必被误判（协调实测）。切节仍复用校验器
+    ``split_ref_sections`` 同一份切分，QC 只改「查哪一节」这一份声明。
     """
     from .tools.h3_validator import split_ref_sections
 
@@ -247,12 +263,14 @@ def _base_segment_lock_scope(text: str) -> str:
     return sections.get(BASE_LOCK_SCOPE_SECTION, ("", 0))[0]
 
 
-# 形状 → 查面函数的唯一映射（#420）：加一种段形状只在这里登记一行，POST 门
-# 按表取面，不就地拼第二份 if（拼在条件里会绕过变异锚——#424 的解析口纪律
-# 同一条）。shot 不入表：它查整条是既有行为，入表等于给它多一份声明。
+# 形状 → 查面函数的唯一映射（#420/#427 汇合）：加一种段形状只在这里登记
+# 一行，POST 门按表取面，不就地拼第二份 if（拼在条件里会绕过变异锚——
+# #424 的解析口纪律同一条）。shot 不入表：它查整条是既有行为，入表等于给它
+# 多一份声明。base 与 t2v 共用三字段查面实现（同一外壳、同一注入口）。
 _LOCK_SCOPE_BY_SHAPE = {
     "ref_segment": _ref_segment_lock_scope,
     "base_segment": _base_segment_lock_scope,
+    "t2v_segment": _base_segment_lock_scope,
 }
 
 
