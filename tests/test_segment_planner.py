@@ -303,7 +303,8 @@ def test_plan_segments_passes_revision_context_to_planner():
 
     assert plans is not None
     assert "汉服改成现代审美" in llm.last_request
-    assert "首帧读图结果 > 用户累积修订 > 分镜表" in llm.last_request
+    # #419 关读图回写后优先序第一档换成「提交帧图」（交图事实本身），裁定不变。
+    assert "提交帧图 > 用户累积修订 > 分镜表" in llm.last_request
 
 
 def test_plan_segments_without_revisions_omits_block_and_never_takes_state():

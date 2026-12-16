@@ -63,7 +63,9 @@ def test_setting_rerun_plan_follows_the_selected_mainstream_chain():
     expected = _MAIN_STREAM_STAGE1_CHAIN[
         _MAIN_STREAM_STAGE1_CHAIN.index("parallel_designers"):]
     assert plan.nodes == expected
-    # 替换产物集跟着所选链走：新链的镜头表/QC 报告在列，旧链独有的关键帧词不在。
+    # 替换产物集跟着所选链走：新链的镜头表/QC 报告在列。
+    # #419 起帧词条件节点同在新链上，但 T2VA 不产帧——它的产物标签不进替换集
+    # （条件判据复用 route_emits_frame_prompts，见 pipeline.stage1_rerun_plan）。
     assert "镜头表" in plan.artifacts
     assert "PRE 门报告" in plan.artifacts
     assert "逐镜全量描述词" in plan.artifacts
@@ -71,8 +73,12 @@ def test_setting_rerun_plan_follows_the_selected_mainstream_chain():
 
 
 def test_setting_rerun_plan_without_criteria_falls_back_to_the_legacy_chain():
-    """无判据（不传 brief）时回退旧链，与改动前逐字相同——双链维护期保留。"""
-    plan = stage1_rerun_plan(LAYER_CHARACTER)
+    """显式传旧链 brief 时回退旧链，与改动前逐字相同——双链维护期保留。
+
+    不传 brief 时计划层无判据可取，按既有口径回退旧链（#419 后函数签名要求
+    至少给一个判据来源，见调用方）；本条只钉有判据时的回退等价关系。
+    """
+    plan = stage1_rerun_plan(LAYER_CHARACTER, brief=_legacy_brief())
 
     assert plan.nodes == tuple(
         _STAGE1_CHAIN[_STAGE1_CHAIN.index("parallel_designers"):])
@@ -80,12 +86,12 @@ def test_setting_rerun_plan_without_criteria_falls_back_to_the_legacy_chain():
 
 
 def test_legacy_brief_rerun_plan_is_unchanged_from_the_old_chain():
-    """显式传旧链 brief 与不传时一致：回退是显式口径，不是默认值蒙对。"""
+    """显式传旧链 brief 的计划与旧链手算切片逐字相同：回退是显式口径，不是默认值蒙对。"""
     explicit = stage1_rerun_plan(LAYER_CHARACTER, brief=_legacy_brief())
-    defaulted = stage1_rerun_plan(LAYER_CHARACTER)
 
-    assert explicit.nodes == defaulted.nodes
-    assert explicit.artifacts == defaulted.artifacts
+    assert explicit.nodes == tuple(
+        _STAGE1_CHAIN[_STAGE1_CHAIN.index("parallel_designers"):])
+    assert "关键帧生图提示词（首/尾帧）" in explicit.artifacts
 
 
 def test_rerun_plan_rejects_a_layer_outside_the_selected_chain():
@@ -116,9 +122,13 @@ def test_stage1_resume_accepts_a_checkpoint_on_the_selected_chain():
 
 def test_stage1_resume_rejects_a_node_outside_the_selected_chain():
     """断点节点不在所选链上：判定层返回 unknown_node（拒绝在调用方执行，
-    见下一节两处执行调用方的拒绝用例)——判定只发信号、不替调用方报错。"""
+    见下一节两处执行调用方的拒绝用例)——判定只发信号、不替调用方报错。
+
+    #419 后 ``fl2va_frame_prompts`` 已入新主干链，不再是链外样例；改用新链上没有的
+    ``storyboard``（旧链分镜位）作链外点名。断言语义（unknown_node）不变。
+    """
     action = step_machine.stage1_resume(
-        tuple(_MAIN_STREAM_STAGE1_CHAIN), "fl2va_frame_prompts")
+        tuple(_MAIN_STREAM_STAGE1_CHAIN), "storyboard")
 
     assert action.reason == step_machine.RESUME_UNKNOWN_NODE
 
@@ -131,11 +141,11 @@ def test_execute_stage1_refuses_a_checkpoint_outside_the_selected_chain(
         tmp_path, monkeypatch):
     """工作台执行面：断点节点落在所选链外 → 任务失败并点名，不静默整链重付。
 
-    桩按新主干会话造盘，把 ``_progress.last_completed_node`` 写成旧链独有的
-    ``fl2va_frame_prompts``，再驱动真实 ``_execute_stage1``——判定层
-    （``stage1_resume``）与执行裁定 ``_resume_step`` 都只发信号，拒绝必须在
-    这里执行：抛错 → job.failed，detail 点名该节点。反面：空断点
-    （no_checkpoint）仍从头跑，不许一并拦掉。
+    桩按新主干会话造盘，把 ``_progress.last_completed_node`` 写成新链上没有的
+    ``storyboard``（#419 后帧词节点已入新链，不再是链外样例），再驱动真实
+    ``_execute_stage1``——判定层（``stage1_resume``）与执行裁定 ``_resume_step``
+    都只发信号，拒绝必须在这里执行：抛错 → job.failed，detail 点名该节点。
+    反面：空断点（no_checkpoint）仍从头跑，不许一并拦掉。
     """
     app, root = _open_app(tmp_path, monkeypatch, fake=False)
     with workbench_client(app) as client:
@@ -148,13 +158,13 @@ def test_execute_stage1_refuses_a_checkpoint_outside_the_selected_chain(
         def _plant_off_chain():
             directory, session, derived, _legacy = runner.store._load(session_id)
             state = dict(session.stage_state)
-            state["_progress"] = {"last_completed_node": "fl2va_frame_prompts"}
+            state["_progress"] = {"last_completed_node": "storyboard"}
             runner.store._state_with(
                 directory, session, derived, stage_state=state).save()
 
         _plant_off_chain()
 
-        with pytest.raises(ValueError, match="fl2va_frame_prompts"):
+        with pytest.raises(ValueError, match="storyboard"):
             runner._execute_stage1(session_id, "job-418-refuse",
                                    threading.Event())
 
@@ -199,7 +209,7 @@ def test_wizard_resume_refuses_a_checkpoint_outside_the_selected_chain(
     brief = _mainstream_brief()
     session_store.save_session(
         gen, brief,
-        {"_progress": {"last_completed_node": "fl2va_frame_prompts"}},
+        {"_progress": {"last_completed_node": "storyboard"}},
         status=session_store.STATUS_STAGE1_RUNNING)
     session = session_store.load_session(gen)
     assert session is not None
@@ -211,7 +221,7 @@ def test_wizard_resume_refuses_a_checkpoint_outside_the_selected_chain(
         return session
 
     monkeypatch.setattr(wizard, "_phase1_new", _spy_phase1_new)
-    with pytest.raises(ValueError, match="fl2va_frame_prompts"):
+    with pytest.raises(ValueError, match="storyboard"):
         wizard._resume_stage1(SimpleNamespace(), session)
     assert called["phase1_new"] is False, (
         "链外断点被降级成从头跑（_phase1_new 被调用）——拒绝没有执行")

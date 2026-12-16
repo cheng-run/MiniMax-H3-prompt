@@ -14,7 +14,10 @@ from langgraph.graph import END, START, StateGraph
 
 from ..agents import build_role_agents
 from ..asset_manifest import duplicate_asset_names
-from ..brief_parser import FRAME_VARIANTS, Brief, is_ref_mode, route_emits_asset_prompts
+from ..brief_parser import (
+    FRAME_VARIANTS, Brief, is_ref_mode, route_emits_asset_prompts,
+    route_emits_frame_prompts,
+)
 from ..clarification import as_block
 from ..config import Config
 from ..errors import error_code
@@ -126,12 +129,17 @@ _LINEAR_CHAIN = list(_STAGE1_CHAIN)
 # 新主干平行链（#406 / ADR 0045）：制片→导演→编剧→设计→美术统筹（含全片锁定登记，
 # 旧链的 ``art_director`` 节点同时登记 film_lock）→镜头表定版→逐镜全量词。
 # **expand 平行接入**：这条链与旧 ``_STAGE1_CHAIN`` 并列存在，只有
-# ``is_mainstream_brief`` 为真（开关＋base+T2VA）时阶段 1 才走它；整片组装
-# 出口于 #410 删除（#408 已停用），新链没有阶段 2 节点：逐镜产物即最终产物。
+# ``is_mainstream_brief`` 为真（开关＋base＋base 三档变体，#419 扩口）时阶段 1
+# 才走它；整片组装出口于 #410 删除（#408 已停用），新链没有阶段 2 节点：
+# 逐镜产物即最终产物。
 #
 # QC 三门（#407）：PRE 在镜头表后、逐镜写词前；POST 在逐镜词写完后；SEQUENCE
 # 随后（拼装发生在 #408 的整片组装停用之后，这里先把序列检查放在链尾——拼装
 # 出口的最终位置等 #408 定版，本票只保证三门在新链上真实执行并落盘报告）。
+#
+# 帧词条件节点（#419）：排在镜头表定版之后、画面描述核查门（PRE）之前——帧错了
+# 在最便宜的阶段被拦下（spec #414 US11）。条件判据复用 ``route_emits_frame_prompts``：
+# 工厂在不产帧时返回空更新，进度据此报「已跳过」、不静默少一格；I2VA/FL2VA 真产。
 _MAIN_STREAM_STAGE1_CHAIN = (
     "producer",
     "director",
@@ -139,6 +147,7 @@ _MAIN_STREAM_STAGE1_CHAIN = (
     "parallel_designers",  # 全局身份设计：人物‖背景‖道具（产一次、跨镜复用）
     "art_director",        # 美术统筹＋全片锁定登记（同一节点，ADR 0045 设计分两层）
     "mainstream_shots",    # 镜头表定版（在写任何逐镜提示词之前）
+    "fl2va_frame_prompts",  # 帧词条件节点（#419）：镜头表后、PRE 门之前；T2VA 早退报跳过
     "qc_pre",              # PRE 门：镜头表检查（风险列在此落盘）
     "per_shot_prompts",    # 逐镜全量词：每镜一条自包含提示词
     "qc_post",             # POST 门：逐镜词写完后的确定性项＋语义自评
@@ -374,12 +383,24 @@ def stage1_rerun_plan(layer: str, *, mode: str = "base",
     if spec.resume_from not in plan_chain:
         raise ValueError(f"层次的起点不在所选阶段 1 链上：{spec.resume_from}")
     nodes = tuple(plan_chain[plan_chain.index(spec.resume_from):])
+    # 帧词条件节点（#419）：新主干链上且 brief 不产帧（T2VA）时，帧词标签不进
+    # 「会被替换」（向用户报告不存在的产物就是说谎，同 ``_REF_ONLY_ARTIFACTS``
+    # 的纪律）；旧链与无判据回退口径一字不变（标签照旧）。条件判据复用
+    # ``route_emits_frame_prompts``，不按变体在计划层另写一份组合判断。
+    in_mainstream_chain = plan_chain == list(_MAIN_STREAM_STAGE1_CHAIN)
+    skip_frame_labels = (
+        in_mainstream_chain and brief is not None
+        and not route_emits_frame_prompts(brief))
     artifacts = tuple(
         label
         for name in nodes
         for label in _NODE_ARTIFACTS.get(name, ())
         if is_ref_mode(mode) or label not in _REF_ONLY_ARTIFACTS
     )
+    if skip_frame_labels:
+        artifacts = tuple(
+            label for label in artifacts
+            if label not in _NODE_ARTIFACTS.get("fl2va_frame_prompts", ()))
     return Stage1RerunPlan(spec=spec, start=spec.resume_from, nodes=nodes, artifacts=artifacts)
 
 

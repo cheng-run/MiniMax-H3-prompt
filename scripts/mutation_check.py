@@ -4171,6 +4171,39 @@ MUTATIONS: tuple[Mutation, ...] = (
         "向导链外断点被降级成从头跑＝整链重付且只留一句提示——"
         "「向导拒绝」这条守卫必须咬住（#418）",
     ),
+    Mutation(
+        "mainstream_variants_shrink_to_t2va",
+        # 选链变体集塌回只认 T2VA（#419 扩口的反面）：I2VA/FL2VA 会话静默回退旧链，
+        # 帧词条件节点与创建三档放行同时失效——「扩口单点口径」这条守卫必须咬住（#419）。
+        "src/minimax_h3_prompt/brief_parser.py",
+        'MAINSTREAM_VARIANTS = ("T2VA", "I2VA", "FL2VA")\n',
+        'MAINSTREAM_VARIANTS = ("T2VA",)  # 变异：变体集塌回只认 T2VA（#419）\n',
+        ("tests/test_i2va_mainstream_419.py"
+         "::test_mainstream_brief_admits_base_three_variants",),
+        "变体集塌回 T2VA＝I2VA/FL2VA 静默回退旧链、创建三档放行失效——"
+        "「选链单点扩口」这条守卫必须咬住（#419）",
+    ),
+    Mutation(
+        "frame_anchor_note_reinjects_readings",
+        # 开场/桥接两处读图重新注入写段请求（#419 关回写的反面）：读图描述回到
+        # 模型载荷，破坏 ADR 0045「读图只供人判」——「两处关闭」这条守卫必须咬住（#419）。
+        "src/minimax_h3_prompt/segment_prompts.py",
+        '    if is_first:\n'
+        '        lines.append("Picture 1 是用户提交的首帧图（图片是唯一事实源）")\n'
+        '    else:\n'
+        '        lines.append("Picture 1 是上一段剥出的桥接帧（上一段末尾画面），图片是唯一事实源")\n',
+        '    descriptions = real_frame_descriptions(state)  # 变异：重注读图（#419）\n'
+        '    if is_first and descriptions.get("first"):\n'
+        '        lines.append(f"Picture 1 是用户提交的首帧图，它的实际画面（读图结果，**唯一事实源**）：\\n{descriptions[\'first\']}")\n'
+        '    elif is_first:\n'
+        '        lines.append("Picture 1 是用户提交的首帧图（图片是唯一事实源）")\n'
+        '    else:\n'
+        '        lines.append("Picture 1 是上一段剥出的桥接帧（上一段末尾画面），图片是唯一事实源")\n',
+        ("tests/test_i2va_mainstream_419.py"
+         "::test_opening_and_bridge_readings_stay_out_of_segment_requests",),
+        "开场首帧读图重注＝读图描述回流写段请求、破坏 ADR 0045 决定 4——"
+        "「开场读图关闭」这条守卫必须咬住（#419）",
+    ),
 )
 
 

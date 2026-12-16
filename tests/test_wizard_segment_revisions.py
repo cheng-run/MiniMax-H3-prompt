@@ -17,7 +17,9 @@ from minimax_h3_prompt.segment_planner import SegmentPlan
 from minimax_h3_prompt.ui import wizard
 
 REVISION_TEXT = "汉服太朴素了，参考现代汉服，颜值高"
-REVISION_PRIORITY_MARKER = "首帧读图结果 > 用户累积修订 > 分镜表"
+# 优先序旧字面量「首帧读图结果 > …」已随 #419 关读图回写改为「提交帧图 > …」——
+# 断言仍钉同一条裁定，只是第一档从读图描述换成交图事实本身。
+REVISION_PRIORITY_MARKER = "提交帧图 > 用户累积修订 > 分镜表"
 FIRST_FRAME_DESC = "画面为竖构图：室内灯光明亮，一只橘色虎斑猫站在门口地砖上。"
 
 # 回退路径（机械拆分）需要一条多镜头整片提示词
@@ -158,7 +160,11 @@ def test_planner_request_carries_revisions_through_the_real_call_site(tmp_path, 
 
 
 def test_display_pairs_revisions_with_frame_read_before_writing(tmp_path, monkeypatch, capsys):
-    """写段前把「累积修订」与「关键帧读图结果」并排摆一次，冲突由人自己发现。"""
+    """写段前把「累积修订」摆出来核对（#419 后不再并排读图描述）。
+
+    读图回写关后，核对块只剩修订这一块——首帧读图描述不再进任何请求/演示面，
+    执行侧人判仍读 state 原文（见本票定向用例）。断言下界改成「读图描述不出现」。
+    """
     brief, session = _session(tmp_path)
     _stub_flow(monkeypatch)
     monkeypatch.setattr(segment_planner, "plan_segments", lambda *a, **k: _plans2())
@@ -168,7 +174,7 @@ def test_display_pairs_revisions_with_frame_read_before_writing(tmp_path, monkey
 
     out = capsys.readouterr().out
     assert REVISION_TEXT in out, "累积修订没有当面摆出来"
-    assert FIRST_FRAME_DESC in out, "首帧读图结果没有并排摆出来"
+    assert FIRST_FRAME_DESC not in out, "读图描述不应再出现在核对块（#419 关回写）"
     # 摆出来的必须是**请求里那块**：含优先序声明，用户才知道冲突时系统会怎么裁
     assert REVISION_PRIORITY_MARKER in out, "核对块没告诉用户冲突时按什么裁定"
     assert out.index(REVISION_TEXT) < out.index("第 1/2 段"), "核对块必须在写第 1 段之前"

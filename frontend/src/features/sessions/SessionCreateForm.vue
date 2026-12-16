@@ -46,7 +46,9 @@ const form = reactive({
   duration: DEFAULT_DURATION as number,
   // 路线：base = 首尾帧链，ref = 多参，director = 导演台。创建时定死，中途不切换。
   mode: 'base' as 'base' | 'ref' | 'director',
-  variant: DEFAULT_VARIANT as 'T2VA' | 'FL2VA',
+  // 变体：base 三档（#419 扩口）——T2VA 已跑通，I2VA 首帧与 FL2VA 首尾帧同票放行；
+  // pipeline 开关恒随三档一起发（见提交处），后端 ``MAINSTREAM_VARIANTS`` 是同一份集。
+  variant: DEFAULT_VARIANT as 'T2VA' | 'I2VA' | 'FL2VA',
   style: 'Cinematic',
   language: 'Chinese',
   clarifications: '',
@@ -429,6 +431,9 @@ async function createWithClarifications(
         plot: form.plot.trim(),
         duration: Number(form.duration),
         variant: hidesVariant.value ? 'T2VA' : form.variant,
+        // 新主干开关（#419）：base 三档都在同一份 ``MAINSTREAM_VARIANTS`` 集里，
+        // 选了任一档就带开关走新主干；ref/director 不带（后端校验对它们拒绝）。
+        ...(!hidesVariant.value ? { pipeline: 'mainstream' as const } : {}),
         style: form.style.trim() || 'Cinematic',
         language: form.language.trim() || 'Chinese',
         clarifications: form.clarifications,
@@ -681,6 +686,7 @@ async function createWithClarifications(
         <label for="session-variant">生成方式</label>
         <select id="session-variant" v-model="form.variant" name="variant">
           <option value="T2VA">T2VA（纯文字）</option>
+          <option value="I2VA">I2VA（首帧）</option>
           <option value="FL2VA">FL2VA（首尾帧）</option>
         </select>
       </div>

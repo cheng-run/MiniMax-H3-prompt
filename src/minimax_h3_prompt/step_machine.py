@@ -127,7 +127,10 @@ LONG_FORM_MIN_SECONDS = 10.0
 
 # 需要人工提交关键帧的变体。只有帧链（FL2VA）走第二道待办；T2VA 通过即进阶段 2，
 # I2VA/L2VA 是降级产物、不是创建时可选的变体。集中在这里，落盘与判定不各写一份。
-FRAME_CHAIN_VARIANTS = frozenset({"FL2VA"})
+#
+# I2VA 加入（#419）：创建三档放行后，I2VA 不再只是降级产物——与 FL2VA 同样要先收
+# 首帧再进逐镜交付。L2VA 已决定去除仍不在集内（它没有创建档，收帧待办无从挂起）。
+FRAME_CHAIN_VARIANTS = frozenset({"FL2VA", "I2VA"})
 
 # 触发词：合法转移表的键。裸字符串会被打错字且无处对账，按本仓 ``STATUS_*`` 的口径走常量。
 TRIGGER_ADVANCE = "advance"

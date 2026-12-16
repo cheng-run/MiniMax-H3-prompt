@@ -129,11 +129,13 @@ def test_mainstream_chain_order_is_the_adr0045_order():
     # #407 在 #406 骨架上插入三门（PRE 在镜头表后、POST/SEQUENCE 在逐镜词后），
     # 链序断言随票更新；骨架的相对次序（制片→…→镜头表→逐镜词）一字不变，
     # 钉合三门的精确位置由 #407 的 checkpoints 用例负责。
+    # #419 在镜头表与 PRE 之间插入帧词条件节点（fl2va_frame_prompts）——单主干
+    # 不新开平行链，断言随票更新为新链序。
     chain = pipeline._MAIN_STREAM_STAGE1_CHAIN
     assert chain == (
         "producer", "director", "screenwriter",
         "parallel_designers", "art_director",
-        "mainstream_shots", "qc_pre", "per_shot_prompts",
+        "mainstream_shots", "fl2va_frame_prompts", "qc_pre", "per_shot_prompts",
         "qc_post", "qc_sequence",
     )
     # #409 全删裁定：旧链的圆桌/独立声音链位一并摘除（共用主干只有一份实现）。
@@ -147,7 +149,11 @@ def test_mainstream_chain_order_is_the_adr0045_order():
 
 
 def test_mainstream_graph_builds_and_routes_only_t2va():
-    """构建图不炸、且只有 base+T2VA+显式开关才走新链；其余组合一律回退旧链。"""
+    """构建图不炸、且只有 base 三档变体＋显式开关才走新链；其余组合一律回退旧链。
+
+    #419 扩口后 FL2VA 也进新链（选链面放行，帧词条件节点产出首尾帧）；
+    拒面改为 L2VA（已决定去除，不在 ``MAINSTREAM_VARIANTS`` 集内）。
+    """
     from minimax_h3_prompt.config import Config
 
     config = Config()
@@ -160,10 +166,15 @@ def test_mainstream_graph_builds_and_routes_only_t2va():
     assert pipeline._stage1_chain_for(new_brief) == \
         list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
     assert pipeline._stage1_chain_for(base) == list(pipeline._STAGE1_CHAIN)
-    frame_brief = Brief(mode="base", variant="FL2VA", duration=4.0,
+    frame_brief = Brief(mode="base", variant="I2VA", duration=4.0,
                         plot="雨夜旧信", pipeline="mainstream")
     assert pipeline._stage1_chain_for(frame_brief) == \
-        list(pipeline._STAGE1_CHAIN), "开关带在帧变体上必须回退旧链，不许静默切链"
+        list(pipeline._MAIN_STREAM_STAGE1_CHAIN), \
+        "I2VA 带开关必须进新链（#419 扩口）——回退旧链就是静默错链"
+    l2va_brief = Brief(mode="base", variant="L2VA", duration=4.0,
+                       plot="雨夜旧信", pipeline="mainstream")
+    assert pipeline._stage1_chain_for(l2va_brief) == \
+        list(pipeline._STAGE1_CHAIN), "L2VA 不在新主干变体集内，带开关回退旧链"
     ref_brief = Brief(mode="ref", variant="T2VA", duration=4.0,
                       plot="雨夜旧信", pipeline="mainstream")
     assert pipeline._stage1_chain_for(ref_brief) == list(pipeline._STAGE1_CHAIN)
@@ -250,12 +261,14 @@ def test_old_chain_t2va_without_switch_still_runs_old_chain(workbench):
 
 
 def test_switch_on_non_t2va_variant_is_rejected(workbench):
+    # #419 扩口后拒面换成 L2VA（已决定去除、不在 MAINSTREAM_VARIANTS 集内）；
+    # FL2VA/I2VA 带开关已放行（见 test_mainstream_graph_builds_and_routes_only_t2va）。
     root, _model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
         resp = client.post(
             "/api/v1/sessions",
-            json=_brief_body("FL2VA", pipeline="mainstream"))
+            json=_brief_body("L2VA", pipeline="mainstream"))
     assert resp.status_code == 422, resp.text
 
 

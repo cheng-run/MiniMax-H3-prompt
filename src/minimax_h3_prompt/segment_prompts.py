@@ -362,16 +362,17 @@ I2VA_ANCHOR_LINE = ALIGN_TEMPLATES[SEGMENT_ANCHOR_VARIANT]
 # 同一件事，一个块里说两遍只是噪声。
 REVISION_CONTEXT_HEADER = "【用户累积修订（长视频的**每一段**都要落实）】"
 
-# 注入优先序：图 > 修订 > 分镜表。图最高沿用既有教条——图是用户提交的**产物**，
-# 分镜表是**计划**，成片必须与图连续；修订压过分镜表，因为分镜表是模型按主题写的计划
-# 文本，用户的明确要求就是对它的否决。三者不冲突时都要落实。
+# 注入优先序：图 > 修订 > 分镜表。图最高指「用户提交的图本身」（执行侧核验的事实），
+# 不指读图描述文本——读图回写已于 #419 关闭（ADR 0045 决定 4），写词请求里不再有
+# 读图描述这一档。修订压过分镜表，因为分镜表是模型按主题写的计划文本，用户的明确
+# 要求就是对它的否决。三者不冲突时都要落实。
 #
 # 这条**判据字符串**是全仓唯一一份常量：测试按它认这条声明
 # （`test_segment_prompts` / `test_segment_planner` / `test_wizard_segment_revisions`
 # 各有一处断言），向导的写段前核对块把修订块整块照打（用户看到的与模型看到的是同一块）。
 # 画面决策块（issue #34）也引它、不另写一句同义的话：同一裁定两套措辞，改一次要散改
 # 两处，而本仓已经吃过「同一句原文多份硬拷贝」的亏（#30）。改措辞要 grep 它。
-PRIORITY_TIERS = "首帧读图结果 > 用户累积修订 > 分镜表"
+PRIORITY_TIERS = "提交帧图 > 用户累积修订 > 分镜表"
 REVISION_PRIORITY_NOTE = (
     f"【注入优先序】三者冲突时一律按此裁定：{PRIORITY_TIERS}。"
     "图是用户提交的产物、分镜表只是计划，成片必须与图连续；修订是用户的明确要求，"
@@ -646,11 +647,17 @@ def real_frame_descriptions(state: dict) -> dict[str, str]:
 
 
 def frame_anchor_context(state: dict) -> str:
-    """渲染真实首/尾帧画面描述，供分段规划层（segment_planner）锚定；无读图结果返回 ""。"""
+    """分段规划的帧上下文（#419 关读图回写）：只给「有图/无图」的事实，不带读图描述。
+
+    开场首帧读图回写分段规划曾让规划层拿一张图的文字描述当代锚（ADR 0045 决定 4：
+    读图不再回写提示词，规划/写词只认文字计划与用户交图事实）。执行侧人判仍走
+    ``real_frame_descriptions``（同一批 state 键没人删）——关的是注入口，不是数据。
+    """
     descriptions = real_frame_descriptions(state)
-    labels = {"first": "视频第一帧实际画面", "last": "视频最后一帧实际画面"}
+    labels = {"first": "首帧", "last": "尾帧"}
     return "\n".join(
-        f"{labels[role]}：{descriptions[role]}" for role in ("first", "last") if role in descriptions
+        f"用户已提交{labels[role]}图（图片是唯一事实源，规划以分镜表与本段末态声明为准）"
+        for role in ("first", "last") if role in descriptions
     )
 
 
@@ -678,44 +685,35 @@ def _bridge_frame_descriptions(state: dict) -> dict[int, str]:
 
 def _frame_anchor_note(is_first: bool, is_last: bool, state: dict,
                        segment_index: int | None = None) -> str:
-    """本段的首/尾帧锚定说明（两条分段路径共用）。
+    """本段的首/尾帧锚定说明（两条分段路径共用，#419 关两处读图回写）。
 
-    第 1 段的首帧 = 用户提交的关键帧图 → 注入读图结果，并明令它压过分镜表。
-    中间段的首帧 = 桥接帧（上一段剥出的尾帧）→ 向导剥帧后已读图并写入
-    ``bridge_frame_descriptions`` 时注入该段的读图结果（issue #12：写段 LLM
-    此前对「本段 0.00s 状态」的全部输入都是动作中段的分镜表/剧情概述，在信息上
-    不可能写出与桥接帧一致的开场状态）；没有读图结果时只声明图片是唯一事实源。
-    末段的尾帧 = 用户提交的尾帧图 → 正文结尾必须落到该状态。
+    开场首帧读图与桥接帧读图都不再进写段请求（ADR 0045 决定 4：读图只供执行侧
+    人判，不回写提示词；#12 的注入形态随本票关）。段首事实改为只声明「图片是唯一
+    事实源」——执行侧仍按交图事实核验，写词侧以帧词文本与分镜表为准。末段尾帧的
+    「必须落到」承诺同样只认交图事实，不带读图描述文本。
+
+    官方段锚行（``I2VA_ANCHOR_LINE``）不在这里：它由写段模板逐字发出，本函数不
+    生成、不改写它一字（#419 AC「官方段锚行逐字保留」）。
 
     双向一致性纪律句（``FRAME_CONSISTENCY_DISCIPLINE``，真源在 ``writing_disciplines``）
     对**所有**段发出，
     不只第 1 段——GEN004 段 2 正是在中间段把「图中没有的」写成了「正在入场」。
     """
-    descriptions = real_frame_descriptions(state)
     lines: list[str] = []
-    # 段 1 的 Picture 1 = 用户提交的那张关键帧图：FL2VA/I2VA 是首帧，仅尾帧模式（L2VA）是尾帧
-    anchor_role = "first" if "first" in descriptions else "last"
-    bridge = _bridge_frame_descriptions(state)
     if segment_index is not None:
         # 段号是权威事实源：is_first 由它派生，杜绝调用方传出自相矛盾的组合
         is_first = segment_index == 0
     elif is_first:
         segment_index = 0
-    if is_first and anchor_role in descriptions:
-        slot = "首帧图" if anchor_role == "first" else "尾帧图（仅尾帧模式 L2VA）"
-        lines.append(f"Picture 1 是用户提交的{slot}，它的实际画面（读图结果，**唯一事实源**）：\n{descriptions[anchor_role]}")
-    elif not is_first and segment_index is not None and segment_index in bridge:
-        lines.append(
-            f"Picture 1 是上一段剥出的桥接帧（上一段末尾画面），它的实际画面（读图结果，**唯一事实源**）：\n{bridge[segment_index]}"
-        )
-    elif is_first:
+    if is_first:
         lines.append("Picture 1 是用户提交的首帧图（图片是唯一事实源）")
     else:
         lines.append("Picture 1 是上一段剥出的桥接帧（上一段末尾画面），图片是唯一事实源")
     lines.append(FRAME_CONSISTENCY_DISCIPLINE)
-    if is_last and "last" in descriptions:
+    if is_last and real_frame_descriptions(state).get("last"):
         lines.append(
-            f"本段是最后一段，视频结束时必须落到用户提交的尾帧实际画面（读图结果，唯一事实源）：\n{descriptions['last']}"
+            "本段是最后一段，视频结束时必须落到用户提交的尾帧实际画面"
+            "（图片是唯一事实源；画面以帧词文本与分镜表为准）"
         )
     return "\n".join(lines)
 
