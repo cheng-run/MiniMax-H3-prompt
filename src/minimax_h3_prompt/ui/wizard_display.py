@@ -581,3 +581,59 @@ def render_fl2va_frame_markdown_from_bundle(
         # 「操作说明」已删除（2026-10-24）：向导出站正是用户看到重复正文的那条路
         # （实测 instructions 被填成整段提示词）。理由与判据见 `generation.render_asset_rows`。
     return "\n".join(parts).rstrip()
+
+
+def render_frame_prompt_markdowns(state: dict) -> list[str]:
+    """渲染一轮的帧提示词文档列表（展示顺序：base I2VA 逐镜首帧优先）。
+
+    base I2VA 用逐镜首帧 bundles（每镜一份，标题带第 N 镜）；旧会话只有
+    fl2va_prompt_bundle 时仍渲染整片首／尾帧，只读兼容。
+    """
+    from ..generation import FL2VAPromptBundle
+
+    shot_bundles = state.get("shot_first_frame_bundles")
+    if isinstance(shot_bundles, list) and shot_bundles:
+        rendered_list: list[str] = []
+        for item in shot_bundles:
+            if not isinstance(item, dict) or not isinstance(item.get("bundle"), dict):
+                continue
+            parsed_shot = FL2VAPromptBundle.from_dict(item["bundle"])
+            number = item.get("number")
+            rendered = render_fl2va_frame_markdown_from_bundle(
+                parsed_shot, "first",
+                shot_number=int(number) if isinstance(number, int) else None)
+            if rendered:
+                rendered_list.append(rendered)
+        if rendered_list:
+            return rendered_list
+    bundle = state.get("fl2va_prompt_bundle")
+    if not isinstance(bundle, dict):
+        return []
+    parsed = FL2VAPromptBundle.from_dict(bundle)
+    out: list[str] = []
+    for frame in ("first", "last"):
+        rendered = render_fl2va_frame_markdown_from_bundle(parsed, frame)
+        if rendered:
+            out.append(rendered)
+    return out
+
+
+def frame_revision_baseline(state: dict) -> str | dict[int, str]:
+    """取本轮「修订基线」入参块：base I2VA 按镜返回字典，旧根 bundle 渲染整片字符串。
+
+    base I2VA 每镜只拿自己上一版基线（避免别镜提示词串进本镜请求）；空结果＝
+    尚无上一版，由调用方摘键并如实记 ``base_used=False``。
+    """
+    from ..user_revisions import render_baseline_block
+
+    current_bundles = state.get("shot_first_frame_bundles")
+    if isinstance(current_bundles, list) and current_bundles:
+        baseline_by_shot: dict[int, str] = {}
+        for item in current_bundles:
+            if not isinstance(item, dict) or not isinstance(item.get("number"), int):
+                continue
+            block = render_baseline_block(item.get("bundle"))
+            if block:
+                baseline_by_shot[item["number"]] = block
+        return baseline_by_shot
+    return render_baseline_block(state.get("fl2va_prompt_bundle"))

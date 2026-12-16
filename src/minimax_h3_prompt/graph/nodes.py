@@ -928,14 +928,22 @@ def _shot_first_frame_request(
     from ..film_lock import render_readonly_block
 
     requirement = (
-        f"请只为第 {shot_number} 镜生成首帧（first）静态生图提示词："
-        "该镜 0.00s 的开场完整静帧画面；只写这一镜开头那一格，"
+        f"请只生成首帧（first，第 {shot_number} 镜 0.00s 的开场静帧）："
+        "只为这一镜写静态生图提示词，只写这一镜开头那一格，"
         "不写整片开场、不写其他镜头、不写后续动作过程。"
         "人物、道具和场景必须融合在同一画面中；"
         "主题要求的地点词以输入里的【场景词】块为准。"
         "必须给出 composition 与 lighting 两个字段"
         "（按画布写构图、按光线的方向/强度/质感写光）。只输出 JSON。"
     )
+    # 基线默认是旧整片单份渲染的字符串；终端人机修改循环（逐镜版）会给
+    # 「镜号 → 该镜上一版基线块」的字典，按本镜取，避免把别镜提示词喂给本镜模型。
+    raw_baseline = state.get(FRAME_BASELINE_KEY)
+    if isinstance(raw_baseline, dict):
+        baseline = str(raw_baseline.get(shot_number)
+                       or raw_baseline.get(str(shot_number)) or "")
+    else:
+        baseline = str(raw_baseline or "")
     context = _ctx(
         变体="I2VA",
         本镜号=str(shot_number),
@@ -951,7 +959,7 @@ def _shot_first_frame_request(
         出图模型=_frame_model_line(frame_model),
         生图纪律=_frame_discipline_block(frame_model),
         用户修订=render_revision_block(pending_revisions(state)),
-        修订基线=str(state.get(FRAME_BASELINE_KEY) or ""),
+        修订基线=baseline,
         本轮撤销=str(state.get(FRAME_REVOKED_KEY) or ""),
         分场剧本=state.get("script", ""),
         导演阐述=state.get("director_brief", ""),

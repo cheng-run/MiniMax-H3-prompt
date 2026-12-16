@@ -504,7 +504,8 @@ def render_baseline_block(bundle: Any) -> str:
 
 def log_frame_round(directory: str | Path, *, round_index: int, layer: str,
                     feedback_this_round: str, active_revisions: list[dict[str, Any]],
-                    bundle: dict[str, Any] | None, base_used: bool) -> Path:
+                    bundle: dict[str, Any] | None, base_used: bool,
+                    shot_first_frame_bundles: list[dict[str, Any]] | None = None) -> Path:
     """追加一行修订台账（``<generation_dir>/frame-rounds.jsonl``）。
 
     ``active_revisions`` 取**当轮活动清单的全量快照**而非增量：于是「某条修订在第 N 轮
@@ -512,6 +513,8 @@ def log_frame_round(directory: str | Path, *, round_index: int, layer: str,
     ``base_used`` 是日后判定「累积到底生效没有」的分组变量——缺它就无法把「上了上一版
     做基线」与「纯重掷」的轮次分开看（基线由人机修改循环经 ``FRAME_BASELINE_KEY``
     传入，见 issue #25；调用方按「键在不在传给节点的 state 里」如实记）。
+    ``shot_first_frame_bundles`` 是 base I2VA 逐镜化后的当轮产物：全部镜各一份，
+    与旧整片 ``bundle`` 分列存储，不把多镜压平成一份（否则事后对不出单镜版本）。
     """
     record = {
         "round": int(round_index),
@@ -522,6 +525,8 @@ def log_frame_round(directory: str | Path, *, round_index: int, layer: str,
         "bundle": bundle,
         "base_used": bool(base_used),
     }
+    if shot_first_frame_bundles is not None:
+        record["shot_first_frame_bundles"] = shot_first_frame_bundles
     path = Path(directory) / FRAME_ROUNDS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as handle:

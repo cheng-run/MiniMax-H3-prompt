@@ -373,14 +373,18 @@ def _run_loop(tmp_path, monkeypatch, *, prompts: list[str], confirms: list[bool]
         if "resume_from_node" not in kwargs:
             return ({"shot_table": "[Shot 1] 庭院空镜",
                      "character_design": "旧版人物形象设计",
-                     "fl2va_prompt_bundle": _bundle_payload("初版")},
+                     "shot_first_frame_bundles": [
+                         {"number": 1, "bundle": _bundle_payload("初版")},
+                     ]},
                     object(), {"frame_prompt_engineer": object()})
         if rerun_fails:
             raise RuntimeError("重跑炸了")
         merged = dict(kwargs.get("initial_state") or {})
         merged.update({"character_design": "新版人物形象设计",
                        "shot_table": "[Shot 1] 新版分镜",
-                       "fl2va_prompt_bundle": _bundle_payload("重跑版")})
+                       "shot_first_frame_bundles": [
+                           {"number": 1, "bundle": _bundle_payload("重跑版")},
+                       ]})
         return merged, object(), {"frame_prompt_engineer": object()}
 
     monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
@@ -421,9 +425,12 @@ def test_gate_names_the_steps_and_the_products_it_will_replace(tmp_path, monkeyp
 
     out = capsys.readouterr().out
     assert f"将重跑 {_STEPS_FROM_DESIGNERS_BASE} 步" in out, "确认门没报「将重跑几步」"
+    # base I2VA 逐镜化后只替换逐镜首帧词，旧根整片「关键帧生图提示词（首/尾帧）」不再承诺
     for label in ("人物形象设计", "背景设计", "道具设计", "美术统筹",
-                  "分镜表", "关键帧生图提示词（首/尾帧）"):
+                  "分镜表", "逐镜首帧生图提示词"):
         assert label in out, f"确认门没列出会被替换的产物：{label}"
+    assert "关键帧生图提示词（首/尾帧）" not in out, \
+        "base I2VA 逐镜化后确认门仍承诺旧的根首帧产物"
     for label in ("人物资产图提示词", "道具资产图提示词", "场景资产图提示词"):
         assert label not in out, f"首尾帧确认门仍承诺了多参产物：{label}"
     assert "资产图" not in out, "首尾帧确认门的环节串里仍出现资产图环节"

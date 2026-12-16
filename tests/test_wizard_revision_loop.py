@@ -92,7 +92,10 @@ def _run_loop(tmp_path, monkeypatch, *, steps: list[tuple[str, Any]],
             on_stage1()
         state = {"shot_table": "[Shot 1] 庭院空镜"}
         if initial_bundle:
-            state["fl2va_prompt_bundle"] = _bundle_payload("初版")
+            # base I2VA 逐镜化后阶段 1 产物是逐镜首帧 bundles 列表，不再写旧根 bundle
+            state["shot_first_frame_bundles"] = [
+                {"number": 1, "bundle": _bundle_payload("初版")},
+            ]
         return (state, object(), {"frame_prompt_engineer": object()})
 
     monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
@@ -144,9 +147,9 @@ def test_ledger_records_each_round_with_snapshot_and_product(tmp_path, monkeypat
     assert [row["feedback_this_round"] for row in rows] == [FIRST_FEEDBACK, SECOND_FEEDBACK]
     assert [item["text"] for item in rows[1]["active_revisions"]] == [
         FIRST_FEEDBACK, SECOND_FEEDBACK]
-    # 该轮产物：第 2 行记的必须是第 2 轮重出的那一版，不能是上一版
-    assert "第2版" in rows[1]["bundle"]["first"][0]["positive_prompt"]
-    assert "第1版" in rows[0]["bundle"]["first"][0]["positive_prompt"]
+    # 该轮产物：第 2 行记的必须是第 2 轮重出的那一版，不能是上一版（逐镜列表单镜 #1）
+    assert "第2版" in rows[1]["shot_first_frame_bundles"][0]["bundle"]["first"][0]["positive_prompt"]
+    assert "第1版" in rows[0]["shot_first_frame_bundles"][0]["bundle"]["first"][0]["positive_prompt"]
     # base_used 是「累积到底生效没有」的分组变量：两轮都以各自上一版为基线，如实记 True
     assert [row["base_used"] for row in rows] == [True, True]
 

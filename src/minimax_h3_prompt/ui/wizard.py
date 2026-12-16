@@ -90,7 +90,6 @@ from ..user_revisions import (
     record_user_revision,
     remove_user_revision,
     render_applied_list,
-    render_baseline_block,
     render_revision_list,
     render_revocation_block,
     revocation_note,
@@ -1804,21 +1803,18 @@ def _session_dir(config: Config, topic: str) -> Path:
 
 
 def _show_frame_prompts(state: dict, generation_dir: Path) -> None:
-    bundle = state.get("fl2va_prompt_bundle")
+    from .wizard_display import render_frame_prompt_markdowns
+
     print("\n" + "=" * 60)
     print(f"输出目录：{generation_dir}")
     print("=" * 60)
-    if not isinstance(bundle, dict):
+    blocks = render_frame_prompt_markdowns(state)
+    if not blocks:
         print("（本次流程没有产出关键帧生图提示词）")
         return
-    from ..generation import FL2VAPromptBundle
-
-    parsed = FL2VAPromptBundle.from_dict(bundle)
-    for frame in ("first", "last"):
-        rendered = render_fl2va_frame_markdown_from_bundle(parsed, frame)
-        if rendered:
-            print(rendered)
-            print()
+    for rendered in blocks:
+        print(rendered)
+        print()
 
 
 def _show_director_frame_prompts(state: dict, brief: Brief, generation_dir: Path) -> None:
@@ -1905,11 +1901,12 @@ def _show_revision_list(state: dict) -> None:
         print(render_applied_list(landed))
 
 
-def _set_round_input(target: dict, key: str, block: str) -> None:
+def _set_round_input(target: dict, key: str, block: str | dict[int, str]) -> None:
     """把「本轮的入参块」放进传参 dict；块为空就摘掉键。
 
     基线（#25）与撤销（#24）走同一条规则，「有块就设键、没块就摘键」各写一遍迟早漏一处，
     而台账的 ``base_used`` 只看基线的键在不在——漏摘会让「这轮没上基线」记成上了。
+    逐镜版基线是「镜号 → 基线块」字典（每镜各取自己上一版），空字典同样摘键。
     """
     if block:
         target[key] = block
@@ -2198,7 +2195,9 @@ def _user_revision_loop(state: dict, generation_dir: Path, brief: Brief, config:
         # 重掷一起漂走（实测第 3 轮连第 1 轮就有的门环包浆都漂没了）。经**独立入参键**
         # 传给节点——自动质检循环不设该键，它「对当前产物重算」的替换语义逐字不变。
         # 尚无上一版产物时渲染成空串：不设键也不报错，台账如实记 False。
-        baseline = render_baseline_block(state.get("fl2va_prompt_bundle"))
+        from .wizard_display import frame_revision_baseline
+
+        baseline = frame_revision_baseline(state)
         _set_round_input(updated, FRAME_BASELINE_KEY, baseline)
         # 本轮撤销（#24）：被撤的修订不再生效，其造成的画面改动要跟着撤回。只摘清单不够——
         # 基线那句「未提到的部分原样保留」正是把上一版里已落地的改动保下来的那只手。
@@ -2222,6 +2221,7 @@ def _user_revision_loop(state: dict, generation_dir: Path, brief: Brief, config:
         # 先落会话、再写台账：这一轮的产物（花过 LLM 钱的那份）先保住，台账是它的证据。
         # 两个写盘都不吞异常——写失败要声张，绝不静默留下「有产物没账」或「有账没产物」。
         save_session(generation_dir, brief, state, status=STATUS_AWAITING_FRAMES)
+        shot_bundles = state.get("shot_first_frame_bundles")
         log_frame_round(
             generation_dir,
             round_index=round_index,
@@ -2229,6 +2229,7 @@ def _user_revision_loop(state: dict, generation_dir: Path, brief: Brief, config:
             feedback_this_round=feedback,
             active_revisions=active_revisions(state),
             bundle=state.get("fl2va_prompt_bundle"),
+            shot_first_frame_bundles=shot_bundles if isinstance(shot_bundles, list) and shot_bundles else None,
             base_used=base_used,  # 如实记：没有上一版产物（空基线）就是没上基线
         )
         print("[已更新] 请查看下方新版本的提示词。")

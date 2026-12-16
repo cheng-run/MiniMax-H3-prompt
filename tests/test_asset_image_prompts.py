@@ -219,7 +219,9 @@ def test_base_stage1_sends_no_asset_prompt_request(tmp_path, monkeypatch, capsys
 
     # #435 统一链：主干镜头表/逐镜词/QC 语义自评也在这条唯一链上。用集合断言是因为
     # 设计两组与逐镜写词并发跑，追加顺序不保证；调用清单钉角色级形态。
-    assert len(roles) == 13, f"首尾帧阶段 1 的模型调用数不是 13：{sorted(roles)}"
+    # base I2VA 逐镜化后逐镜首帧词与逐镜写词都按镜头并发：假镜头表两镜各调一次，
+    # 所以比逐镜化前（逐镜写词两镜 + 整片首帧一次 = 13）多一次 frame_prompt_engineer 调用。
+    assert len(roles) == 14, f"首尾帧阶段 1 的模型调用数不是 14：{sorted(roles)}"
     assert set(roles) == {
         "producer", "director", "screenwriter",
         "character_designer", "background_designer", "prop_designer",

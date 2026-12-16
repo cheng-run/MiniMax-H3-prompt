@@ -323,7 +323,9 @@ _TOPIC_NODE_CASES: list[tuple[str, Callable[[], Callable], dict, str]] = [
     # 接班人——节点工厂现住 graph.nodes._make_per_shot_prompts_node，
     # 造节点这一步在参数表里直接构造成带镜头表的 state（见下面 helper）。
     ("per_shot_writer", lambda: nodes._make_per_shot_prompts_node(_AGENTS),
-     {"shot_table": "[Shot 1] 庭院空镜，橘猫入画。"}, "逐镜提示词英文正文"),
+     {"shot_table": "[Shot 1] 庭院空镜，橘猫入画。",
+      "shot_first_frame_bundles": [{"number": 1, "bundle": _bundle_payload()}]},
+     "逐镜提示词英文正文"),
 ]
 
 
