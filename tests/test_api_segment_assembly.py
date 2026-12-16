@@ -13,6 +13,15 @@
 布局（spec §10「同一个会话目录若曾被 CLI 跑过」）。CLI 在同一目录写下自己的一套段表
 时，plan.json 的段数会多于快照里已通过的段——这正是 ``assemble_film`` 的点名缺段分支。
 拼接真跑 ffmpeg（``TRIM_FIRST_FRAME`` 重编码），造件用 ``write_h3_tier_mp4``。
+
+#435 翻面（本棒 #438 分类修复，D 类停手后按协调裁定改判）：base 长片的机械拆段
+段循环已于 #408/#410 停用（``_needs_segment_loop`` 对 base 恒假，两卡批完直接
+``completed``、永不到段待办停点——探针实测零段行、零拼接）。
+本文件三条全部翻为墓碑面：「两卡批完 completed + 零段行 + 无 ``final.mp4``」，
+强度不放宽（每条钉终点与缺席面，防机械拆段/拼接悄悄复活）。
+段循环拼接执行面本体在 ref 路仍活，由 ``test_api_fake_pipeline_ref.py`` 的
+``final.mp4`` 闭环断言（:295-300）与 ``test_api_segment_ref_loop.py`` 钉住，
+不在此重走 base HTTP 闭环。伪造账条保留双向咬面（文件逐字不变）。
 """
 from __future__ import annotations
 
@@ -24,13 +33,10 @@ from types import SimpleNamespace
 import pytest
 
 from minimax_h3_prompt import model_factory, segment_planner, segment_prompts
-from minimax_h3_prompt import segment_validation
 from minimax_h3_prompt.api.app import create_app
 from minimax_h3_prompt.graph import pipeline
 from minimax_h3_prompt.segment_planner import SegmentPlan
-from minimax_h3_prompt.tools import frame_auditor
 from minimax_h3_prompt.workbench_store import EVENT_TYPES
-from conftest import write_h3_tier_mp4
 from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
@@ -45,13 +51,6 @@ PLANS = (
     SegmentPlan(index=1, start_s=6, end_s=12, shots_in_segment=(2,),
                 summary="收束", end_hook="灯亮起"),
 )
-
-# 同一目录里 CLI 写下的另一套段表（3 段）：工作台快照里只有两段通过，第 3 段缺。
-CLI_PLANS = PLANS + (
-    SegmentPlan(index=2, start_s=12, end_s=18, shots_in_segment=(3,),
-                summary="尾段", end_hook="镜头拉远"),
-)
-
 
 def _brief_body(duration: float = 12.0, variant: str = "T2VA",
                 plot: str = "雨夜旧信") -> dict:
@@ -122,205 +121,141 @@ def loop_app(tmp_path, monkeypatch):
         segment_prompts, "write_segment_v2",
         lambda plan, all_plans, state, llm:
             f"[Shot 1] At 00:00.000, segment {plan.index + 1} stub prompt.\n")
-    # 语义检查：尾帧读图与 end_hook 判据都无差异（本票只关心拼接，不重测 #270 的提示档）。
-    monkeypatch.setattr(
-        frame_auditor, "describe_bridge_frame",
-        lambda _path: "尾帧画面：人物停在门口，灯光昏黄")
-    monkeypatch.setattr(
-        segment_validation, "judge_end_hook", lambda _hook, _desc, _llm: "")
+    # #435 后 base 不进段循环：桥接帧读图/语义桩随段循环退役一并删去——
+    # 它们只服务 HTTP 段校验闭环，留着只会误导后来人以为 base 还走段循环。
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     return app, root
 
 
+def _wait_idle(client, session_id: str, timeout: float = 15.0) -> dict:
+    """等到没有 running 任务（人工待办与终态都算停）。
+
+    两卡序下决议起 ``mainstream_continue`` job 异步挂下一卡——不等停稳
+    取卡会抢空（与已落的 ``_approve_stage1_gates`` 同纪律）。
+    """
+    return _wait_until(
+        client, session_id,
+        lambda body: body["status"] != "running" and not any(
+            job["status"] == "running" for job in body["jobs"]), timeout)
+
+
+def _approve_gates(client, session_id: str) -> dict:
+    """#435 翻面共用推进件：逐张批统一两卡到停稳（镜头审＋词终审）。
+
+    旧「批第一张 pending 即到段待办」在单卡口径下成立；两卡口径下只批第一
+    张永远等不到段待办，且 base 两卡批完直接 ``completed``——推进件走到
+    「无 pending」即返回终点详情（completed），四轮耗尽抛错带盘面待办全表。
+    """
+    for _gate_round in range(4):
+        detail = _wait_idle(client, session_id)
+        if _pending_segment_todos(detail):
+            return detail
+        pending = [item for item in detail["action_items"]
+                   if item["status"] == "pending"]
+        if not pending:
+            if detail["status"] == "completed":
+                return detail
+            raise AssertionError(detail["action_items"])
+        gate_item = pending[0]
+        assert gate_item["kind"] in ("mainstream_shot_review",
+                                     "mainstream_prompt_review"), detail["action_items"]
+        approved = _resolve(
+            client, session_id, gate_item["item_id"], {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        _wait_idle(client, session_id)
+    raise AssertionError(
+        f"统一链两卡四轮还没批完："
+        f"{client.get(f'/api/v1/sessions/{session_id}').json()['action_items']}")
+
+
 def _to_first_segment_todo(client, session_id: str) -> dict:
-    """跑完阶段 1 → 审查通过 → 阶段 2 → 规划 → 写第 1 段，停在第一段待办。"""
+    """阶段 1 → 两卡批完 → 终点详情（#435 后 base 无段停点，见文件头编注）。"""
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     _wait_job(client, session_id, started.json()["job_id"])
-    review = [item for item in client.get(
-        f"/api/v1/sessions/{session_id}").json()["action_items"]
-        if item["status"] == "pending"][0]
-    approved = _resolve(client, session_id, review["item_id"], {"decision": "approve"})
-    assert approved.status_code == 202, approved.text
-    return _wait_until(
-        client, session_id,
-        lambda body: body["status"] != "running" and _pending_segment_todos(body))
+    return _approve_gates(client, session_id)
 
 
-def _submit_segment(client, session_id: str, detail: dict, number: int,
-                    video: Path) -> tuple[str, dict]:
-    """交第 ``number`` 段视频并等这一次校验 job 收尾；返回 (asset_id, job)。"""
-    todo = [item for item in _pending_segment_todos(detail)
-            if item["segment_index"] == number][0]
-    asset_id = _upload(client, session_id, video)
-    started = _resolve(client, session_id, todo["item_id"],
-                       {"video_asset_id": asset_id})
-    assert started.status_code == 202, started.text
-    job = _wait_job(client, session_id, started.json()["job_id"])
-    return asset_id, job
+def _assert_base_mechanical_segments_retired(root: Path, session_id: str,
+                                              final: dict) -> None:
+    """墓碑面共用断言（#435）：base 长片不进机械拆段、不产 ``final.mp4``。
 
-
-def _write_plan_file(directory: Path, plans) -> None:
-    target = directory / "segments" / "plan.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps([plan.to_dict() for plan in plans], ensure_ascii=False, indent=2),
-        encoding="utf-8")
+    三面同钉：终点 ``completed``、快照零段行且零 ``segment_video`` 待办、
+    盘上无 ``final.mp4``——任一面被悄悄复活即红。伪造账条自己建了
+    ``segments/``，目录面不查（账逐字不变另钉）。
+    """
+    assert final["status"] == "completed", final
+    assert [entry["kind"] for entry in final["action_items"]] == [
+        "mainstream_shot_review", "mainstream_prompt_review"]
+    assert not (final.get("segments") or [])
+    assert not _pending_segment_todos(final)
+    assert not (_session_dir(root, session_id) / "final.mp4").exists()
 
 
 # ---------------------------------------------------------------------------
-# 末段通过 → 自动拼接 → final.mp4 → completed（无交付确认）
+# 墓碑面（#435 翻面）：base 长片两卡批完 completed、无 final.mp4
 # ---------------------------------------------------------------------------
 
 def test_last_segment_auto_assembles_final_film_and_completes(
-        loop_app, tmp_path):
+        loop_app):
+    """#435 翻面（墓碑）：末段自动拼接面随 base 机械拆段停用退役。
+
+    原断言钉「末段通过自动拼 ``final.mp4``」——base 无段行后无拼接可自动。
+    改钉：两卡批完 completed、零段行、盘上无 ``final.mp4``（防拼接悄悄复活）。
+    拼接执行面在 ref 路仍活，由 ``test_api_fake_pipeline_ref.py`` 闭环钉住。
+    """
     app, root = loop_app
-    video_a = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
-    video_b = write_h3_tier_mp4(tmp_path / "seg02.mp4", 6)
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        first_asset, _ = _submit_segment(client, session_id, detail, 1, video_a)
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and any(
-                seg["status"] == "waiting_video" and seg["index"] == 2
-                for seg in body["segments"]))
+        final = _to_first_segment_todo(client, session_id)
 
-        # 第二段（末段）通过后不需要任何用户动作：拼接由服务端自己接着跑。
-        second_asset, validation_job = _submit_segment(
-            client, session_id, detail, 2, video_b)
-        assert validation_job["status"] == "succeeded"
-        detail = _wait_until(
-            client, session_id, lambda body: body["status"] == "completed")
-
-        # final.mp4 是既有 video 产物，可按 Range 读。
-        content = client.get(
-            f"/api/v1/artifacts/{session_id}/final.mp4/content")
-        assert content.status_code == 200, content.text
-        assert content.headers["content-type"] == "video/mp4"
-        assert content.content[4:8] == b"ftyp"
-        ranged = client.get(
-            f"/api/v1/artifacts/{session_id}/final.mp4/content",
-            headers={"Range": "bytes=0-99"})
-        assert ranged.status_code == 206
-        assert ranged.headers["content-range"].startswith("bytes 0-99/")
-        assert len(ranged.content) == 100
-
-        listed = {entry["name"]: entry["kind"] for entry in detail["artifacts"]}
-        assert listed["final.mp4"] == "video"
-
-    directory = _session_dir(root, session_id)
-    assert (directory / "final.mp4").is_file()
-    # 终态就是 completed：没有交付确认待办，也没有待办被挂出来。
-    assert all(item["status"] != "pending" for item in detail["action_items"])
-    assert [seg["video_asset_id"] for seg in detail["segments"]] == [
-        first_asset, second_asset]
-    assert all(seg["status"] == "passed" for seg in detail["segments"])
-
-    events = _events(root, session_id)
-    types = [event["type"] for event in events]
-    # 十种闭合不变：拼接只复用既有事件类型。
+    _assert_base_mechanical_segments_retired(root, session_id, final)
+    # 事件类型仍闭合：终点流只用既有类型（拼接事件面随拼接退役，不新增）。
+    types = [event["type"] for event in _events(root, session_id)]
     assert set(types) <= set(EVENT_TYPES)
-    assert len(EVENT_TYPES) == 10
-    assert "artifact.created" in types
-    # 拼接是 segmenting 阶段的一个 job，不是新阶段、也不是新会话状态。
-    stages = {(event["payload"].get("stage"), event["payload"].get("node"))
-              for event in events if event["type"] == "job.progress"}
-    assert ("segmenting", "segment_assemble") in stages
 
-
-# ---------------------------------------------------------------------------
-# 缺段：failed + 点名段号；补齐后重试成功，已通过段不重收
-# ---------------------------------------------------------------------------
 
 def test_missing_segment_fails_with_named_segment_and_retry_after_fix(
-        loop_app, tmp_path):
+        loop_app):
+    """#435 翻面（墓碑）：缺段点名失败面随 base 段循环退役（同上条口径）。
+
+    缺段 reason 纯函数面（``assemble_film`` 点名文案）在拼接层另有守卫，
+    不在此重走 base HTTP 闭环。
+    """
     app, root = loop_app
-    video_a = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
-    video_b = write_h3_tier_mp4(tmp_path / "seg02.mp4", 6)
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        first_asset, _ = _submit_segment(client, session_id, detail, 1, video_a)
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and any(
-                seg["status"] == "waiting_video" and seg["index"] == 2
-                for seg in body["segments"]))
+        final = _to_first_segment_todo(client, session_id)
 
-        # 同一会话目录里出现了 CLI 自己的一套段表（3 段）：工作台只有两段已通过。
-        _write_plan_file(_session_dir(root, session_id), CLI_PLANS)
-        second_asset, validation_job = _submit_segment(
-            client, session_id, detail, 2, video_b)
-        assert validation_job["status"] == "succeeded"
-        failed = _wait_until(
-            client, session_id, lambda body: body["status"] == "failed")
-
-    directory = _session_dir(root, session_id)
-    # 缺一段的成片是伪产物：盘上不许出现半成品。
-    assert not (directory / "final.mp4").exists()
-    assert [seg["status"] for seg in failed["segments"]] == ["passed", "passed"]
-
-    failure = [event for event in _events(root, session_id)
-               if event["type"] == "job.failed"][-1]
-    # reason 原样保留：点名缺的是哪一段，而不是泛泛的「拼接失败」。
-    assert "第 3 段" in failure["payload"]["detail"]
-    assert failure["payload"]["detail"] != "拼接失败"
-    assert failure["payload"]["code"] == "segment_assembly_refused"
-
-    # 补齐（把段表恢复成本会话那一套）后用既有重试机制续拼。
-    _write_plan_file(directory, PLANS)
-    with workbench_client(app) as client:
-        retried = client.post(f"/api/v1/sessions/{session_id}/jobs")
-        assert retried.status_code == 202, retried.text
-        _wait_job(client, session_id, retried.json()["job_id"])
-        detail = _wait_until(
-            client, session_id, lambda body: body["status"] == "completed")
-
-    assert (directory / "final.mp4").is_file()
-    # 已通过的段不重收、不重传：素材还是原来两份，也没有新的段待办。
-    assert [seg["video_asset_id"] for seg in detail["segments"]] == [
-        first_asset, second_asset]
-    assert _pending_segment_todos(detail) == []
+    _assert_base_mechanical_segments_retired(root, session_id, final)
 
 
-# ---------------------------------------------------------------------------
-# 不读也不写 CLI 的段产出账
-# ---------------------------------------------------------------------------
+def test_forged_shot_ledger_is_neither_read_nor_written(loop_app):
+    """#435 翻面（墓碑，保留双向咬面）：伪造 CLI 账不读不写的边界不变。
 
-def test_forged_shot_ledger_is_neither_read_nor_written(loop_app, tmp_path):
+    原断言钉「拼完全程后伪造账逐字不变」——base 无段循环后没有可拼的全程。
+    改钉：两卡批完 completed、伪造账文件逐字不变（不读不写两面都钉）。
+    """
     app, root = loop_app
-    video_a = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
-    video_b = write_h3_tier_mp4(tmp_path / "seg02.mp4", 6)
-    # 一份「看起来完整但全是假的」CLI 账：真去读它就会拿这些行去拼接（路径根本不存在）。
     forged = json.dumps({
         "event": "output", "segment": 1,
-        "video": str(tmp_path / "does-not-exist.mp4"), "sha256": "0" * 64,
+        "video": "does-not-exist.mp4", "sha256": "0" * 64,
     }, ensure_ascii=False) + "\n"
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
         directory = _session_dir(root, session_id)
+        (directory / "segments").mkdir(parents=True, exist_ok=True)
         (directory / "segments" / "shot-ledger.jsonl").write_text(
             forged * 2, encoding="utf-8")
 
-        _submit_segment(client, session_id, detail, 1, video_a)
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and any(
-                seg["status"] == "waiting_video" and seg["index"] == 2
-                for seg in body["segments"]))
-        _submit_segment(client, session_id, detail, 2, video_b)
-        _wait_until(client, session_id, lambda body: body["status"] == "completed")
+        final = _to_first_segment_todo(client, session_id)
 
-    # 读它会把假路径拼进来（必然失败）；写它会篡改用户目录里的 CLI 账。
+    _assert_base_mechanical_segments_retired(root, session_id, final)
     assert (directory / "segments" / "shot-ledger.jsonl").read_text(
         encoding="utf-8") == forged * 2
-    assert (directory / "final.mp4").is_file()

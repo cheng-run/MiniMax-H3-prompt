@@ -146,12 +146,16 @@ def _run_to_review(client, session_id: str) -> dict:
     assert started.status_code == 202, started.text
     job = _wait_job(client, session_id, started.json()["job_id"])
     assert job["status"] == "succeeded", job
-    review = _pending(_detail(client, session_id), "stage1_review")
+    # #435 翻面：统一链第一卡是镜头审（旧单卡 stage1_review 已删）。
+    review = _pending(_detail(client, session_id), "mainstream_shot_review")
     assert len(review) == 1
     return review[0]
 
 
 def _run_through_pack(client, session_id: str, review: dict) -> dict:
+    # #435 翻面：两卡逐张批准后导演台 t2v 转图外阶段 2（规划＋写段）直接打包
+    # （t2v 无帧槽、段词一次写齐，``_finish_stage2`` 接 pack）；旧单卡
+    # 「approve 直达打包」已删。
     approved = client.post(
         f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
         json={"decision": "approve"})
@@ -160,6 +164,16 @@ def _run_through_pack(client, session_id: str, review: dict) -> dict:
     assert job is not None
     body = _wait_job(client, session_id, job["job_id"])
     assert body["status"] == "succeeded", body
+    _wait_idle(client, session_id)
+    second = _pending(_detail(client, session_id), "mainstream_prompt_review")
+    assert len(second) == 1
+    approved2 = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert approved2.status_code == 202, approved2.text
+    if approved2.json() is not None:
+        body2 = _wait_job(client, session_id, approved2.json()["job_id"])
+        assert body2["status"] == "succeeded", body2
     return _wait_idle(client, session_id)
 
 
@@ -340,6 +354,17 @@ def test_pack_constraint_failure_is_named_and_leaves_no_half_pack(workbench, mon
             json={"decision": "approve"})
         assert approved.status_code == 202, approved.text
         assert _wait_job(client, session_id, approved.json()["job_id"])["status"] == "succeeded"
+        # #435 翻面：第二卡（词终审）批完才转图外阶段 2 打包，约束失败在
+        # 打包 job——先批第二卡再量失败面（旧单卡「一卡直达打包失败」已删）。
+        _wait_idle(client, session_id)
+        second = _pending(_detail(client, session_id), "mainstream_prompt_review")
+        assert len(second) == 1
+        approved2 = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert approved2.status_code == 202, approved2.text
+        if approved2.json() is not None:
+            _wait_job(client, session_id, approved2.json()["job_id"])
         detail = _wait_idle(client, session_id)
 
         assert detail["status"] == "failed"

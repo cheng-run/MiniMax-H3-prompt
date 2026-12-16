@@ -59,6 +59,50 @@ def _wait_job(client: TestClient, session_id: str, job_id: str,
     raise AssertionError(f"任务没有在 {timeout}s 内结束：{job_id}")
 
 
+def _wait_idle(client: TestClient, session_id: str, timeout: float = 60.0) -> dict:
+    """等到没有 running 任务（人工待办与终态都算停）。
+
+    两卡序下决议起 ``mainstream_continue`` job 异步挂下一卡——不等停稳
+    取卡会抢空（与已落的 ``_approve_stage1_gates`` 同纪律）。
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        if detail["status"] != "running" and not any(
+                job["status"] == "running" for job in detail["jobs"]):
+            return detail
+        time.sleep(0.1)
+    raise AssertionError(f"会话没有在 {timeout}s 内停下：{session_id}")
+
+
+def _approve_two_gates(client: TestClient, session_id: str) -> dict:
+    """#435 翻面共用推进件：逐张批统一两卡（镜头审＋词终审）到停稳。
+
+    旧单卡同步决议（返回 None）已删，现行两卡均异步起 job；批完第二卡
+    base 直接 completed。推进件在「无 pending」返回终点详情。
+    """
+    for _gate_round in range(4):
+        detail = _wait_idle(client, session_id)
+        pending = [entry for entry in detail["action_items"]
+                   if entry["status"] == "pending"
+                   and entry["kind"] in ("mainstream_shot_review",
+                                          "mainstream_prompt_review")]
+        if not pending:
+            return detail
+        gate_item = pending[0]
+        resp = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{gate_item['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert resp.status_code == 202, resp.text
+        if resp.json() is not None:
+            job = _wait_job(client, session_id, resp.json()["job_id"])
+            assert job["status"] == "succeeded", job
+        _wait_idle(client, session_id)
+    raise AssertionError(
+        f"统一链两卡四轮还没批完："
+        f"{client.get(f'/api/v1/sessions/{session_id}').json()['action_items']}")
+
+
 @pytest.fixture
 def workbench(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
@@ -84,7 +128,12 @@ def test_fake_pipeline_is_off_by_default(workbench, monkeypatch):
 
 def test_fake_pipeline_runs_both_stages_without_building_any_model(
         workbench, monkeypatch):
-    """开桩后 FL2VA 全闭环：阶段 1 出 4 个产物、交帧后完成且零整片产物，全程不建模型。"""
+    """开桩后 FL2VA 全闭环：阶段 1 出 4 个产物、两卡批完完成且零帧卡/零整片产物，全程不建模型。
+
+    #435 翻面（本棒 #438）：帧卡随 ``stage1_review`` 单卡删除退役——旧形
+    「批单卡同步挂帧卡（返回 None）→ 交帧」在统一链上不存在；改为两卡逐张批、
+    终点 completed、零帧卡、``frame_images`` 不落键（与真实路径同口径墓碑面）。
+    """
     monkeypatch.setenv(ENV, "1")
     root, _model = workbench
 
@@ -110,33 +159,15 @@ def test_fake_pipeline_runs_both_stages_without_building_any_model(
         }
         item = [entry for entry in gate["action_items"]
                 if entry["status"] == "pending"][0]
+        assert item["kind"] == "mainstream_shot_review"
 
-        approved = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{item['item_id']}/resolve",
-            json={"decision": "approve"})
-        assert approved.status_code == 202, approved.text
-        # FL2VA 通过审查后不直接跑阶段 2：先挂帧提交待办。
-        assert approved.json() is None
-        frame_item = [entry for entry in client.get(
-            f"/api/v1/sessions/{session_id}").json()["action_items"]
-            if entry["status"] == "pending"][0]
-        assert frame_item["kind"] == "frame_submission"
-
-        assets = {}
+        # 两卡逐张批（#435）：不再同步挂帧卡；素材上传保留，只证终点不落帧账。
         for role, data in (("first", PNG_FIRST), ("last", PNG_LAST)):
             uploaded = client.post(
                 f"/api/v1/sessions/{session_id}/assets",
                 files={"file": (f"{role}.png", data, "image/png")})
             assert uploaded.status_code == 201, uploaded.text
-            assets[role] = uploaded.json()["asset_id"]
-        submitted = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/"
-            f"{frame_item['item_id']}/resolve",
-            json={"frames": assets})
-        assert submitted.status_code == 202, submitted.text
-        _wait_job(client, session_id, submitted.json()["job_id"])
-
-        final = client.get(f"/api/v1/sessions/{session_id}").json()
+        final = _approve_two_gates(client, session_id)
 
     assert final["status"] == "completed"
     # 整片三件套已随 #410 全删（#412 收口）：桩与真实同口径——完成且零整片
@@ -145,17 +176,27 @@ def test_fake_pipeline_runs_both_stages_without_building_any_model(
     assert {"video-prompt.md", "summary-zh.md", "summary-zh.json"}.isdisjoint(names)
     assert {"script.md", "shot-table.md",
             "first-frame-prompt.md", "last-frame-prompt.md"} <= names
-    # 交帧事实记进 ``frame_images``（#412）：整片删除后收尾不再读图回写
-    # ``fl2va_frame_descriptions``（ADR 0045 决定 4），断言对象随口径换到帧记录；
-    # 两条都在才算「首尾都交了」被收尾如实记下。
+    # 帧卡退役墓碑（#435）：桩与真实同口径——零帧卡、``frame_images`` 不落键。
+    assert not any(entry["kind"] == "frame_submission"
+                   for entry in final["action_items"])
     state = json.loads(
         (root / Path(session_id) / SESSION_FILENAME).read_text(encoding="utf-8"))
-    roles = {entry["role"] for entry in state["stage_state"]["frame_images"]}
-    assert roles == {"first", "last"}
+    assert "frame_images" not in state["stage_state"]
+    assert "fl2va_frame_descriptions" not in state["stage_state"]
 
 
 def test_fake_pipeline_revise_refreshes_the_artifacts(workbench, monkeypatch):
-    """桩上的修订回路也要能把「新一稿」落到审查面（E2E 要跑 revise 一轮）。"""
+    """桩上的修订回路也要能把「新一稿」落到审查面（E2E 要跑 revise 一轮）。
+
+    #435 翻面（本棒 #438）：桩镜头审 revise 同样走真实分流——未点名镜号时
+    整表逐镜重写后重挂镜头审卡（同卡重审，不直落词终审），不重跑剧本节点，
+    script.md 停第 1 稿；再批新镜头审卡才落词终审卡（探针实测：
+    ``pend: [(mainstream_shot_review, resolved), (mainstream_shot_review, pending)]``）。
+    与真实路径条（``test_revise_rerun_refreshes_the_review_artifacts``）探针面不同：
+    真实链 revise 直落词终审卡，桩链因续段分流差异停镜头审卡——两条各钉一面，
+    不可互抄。轮次不推进成因：``stage1_state`` 取 ``user_revisions`` 条数，
+    统一链 revise 走定向台账不写该键。
+    """
     monkeypatch.setenv(ENV, "1")
     root, _model = workbench
     monkeypatch.setattr(
@@ -184,10 +225,22 @@ def test_fake_pipeline_revise_refreshes_the_artifacts(workbench, monkeypatch):
         after = (root / Path(session_id) / "script.md").read_text(encoding="utf-8")
         final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    assert "第 2 稿" in after
-    assert "雨停后的清晨" in after
-    assert after != before
-    assert final["status"] == "awaiting_human"
+        # 现行面：剧本 artifact 未刷新（设定层截断退役），会话重挂镜头审卡待重审。
+        assert after == before
+        assert "第 2 稿" not in after
+        assert final["status"] == "awaiting_human"
+        assert [entry["kind"] for entry in final["action_items"]
+                if entry["status"] == "pending"] == ["mainstream_shot_review"]
+        # 再批新镜头审卡才落词终审卡（区分桩链与真实链停点）。
+        shot_item = [entry for entry in final["action_items"]
+                     if entry["status"] == "pending"][0]
+        resolved2 = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{shot_item['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert resolved2.status_code == 202, resolved2.text
+        settled = _wait_idle(client, session_id)
+        assert [entry["kind"] for entry in settled["action_items"]
+                if entry["status"] == "pending"] == ["mainstream_prompt_review"]
 
 
 def test_environment_off_keeps_the_real_pipeline(workbench, monkeypatch):

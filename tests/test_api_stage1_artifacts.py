@@ -120,6 +120,12 @@ def test_revise_rerun_refreshes_the_review_artifacts(workbench):
     """spec §14 风险表那条：修订重跑后文件必须是新稿，不能停在上一轮。
 
     判据用**换过的模型回复**：第二稿正文与第一稿不同，文件与 content 端点都得跟上。
+
+    #435 翻面（本棒 #438）：统一链镜头审 revise 且未点名镜号时整表逐镜重写
+    （``_execute_mainstream_continue``），不按设定层截断重跑剧本节点——剧本
+    artifact 不刷新（与 ``test_api_action_items`` 设定层条同一口径）。改钉
+    现行面：revise 后落词终审卡、逐镜写词被重新调用（``per_shot_writer``
+    计数增加）、原 script.md 逐字不变（防「设定层截断偷偷复活」）。
     """
     app, model, root = workbench
     with workbench_client(app) as client:
@@ -130,6 +136,7 @@ def test_revise_rerun_refreshes_the_review_artifacts(workbench):
         first_script = (root / Path(session_id) / "script.md").read_text(
             encoding="utf-8")
 
+        before_writer = model.calls.count("per_shot_writer")
         model.replies["screenwriter"] = "分场剧本（第二稿）：雨停后的清晨，人物收起伞。"
         started = client.post(
             f"/api/v1/sessions/{session_id}/action-items/{item['item_id']}/resolve",
@@ -142,14 +149,24 @@ def test_revise_rerun_refreshes_the_review_artifacts(workbench):
             encoding="utf-8")
         served = client.get(
             f"/api/v1/artifacts/{session_id}/script.md/content")
+        final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    assert "第二稿" in second_script
-    assert second_script != first_script
+    # 现行面：逐镜重写真被调用、落词终审卡；剧本 artifact 原样（设定层截断退役）。
+    assert model.calls.count("per_shot_writer") > before_writer
+    assert [entry["kind"] for entry in final["action_items"]
+            if entry["status"] == "pending"] == ["mainstream_prompt_review"]
+    assert second_script == first_script
+    assert "第二稿" not in second_script
     assert served.status_code == 200 and served.text == second_script
 
 
 def test_frame_layer_revise_refreshes_the_frame_prompt_artifact(workbench):
-    """画面级修订只重出关键帧词——对应的两个帧词文件也必须换成新版本。"""
+    """画面级修订只重出关键帧词——对应的两个帧词文件也必须换成新版本。
+
+    #435 翻面（本棒 #438）：统一链镜头审 revise 未点名镜号时整表逐镜重写，
+    不重跑帧词节点——帧词 artifact 不刷新（同上条口径）。改钉现行面：落词
+    终审卡、逐镜重写被调用、首帧词文件逐字不变（防「帧层截断偷偷复活」）。
+    """
     app, model, root = workbench
     with workbench_client(app) as client:
         detail = _advance_to_gate(client, variant="FL2VA")
@@ -159,6 +176,7 @@ def test_frame_layer_revise_refreshes_the_frame_prompt_artifact(workbench):
         before = (root / Path(session_id) / "first-frame-prompt.md").read_text(
             encoding="utf-8")
 
+        before_writer = model.calls.count("per_shot_writer")
         revised = json.loads(json.dumps(FL2VA_BUNDLE, ensure_ascii=False))
         revised["first"]["positive_prompt"] = "雨夜街口，女性收起黑伞，近景，暖黄路灯"
         model.replies["frame_prompt_engineer"] = json.dumps(revised, ensure_ascii=False)
@@ -171,9 +189,14 @@ def test_frame_layer_revise_refreshes_the_frame_prompt_artifact(workbench):
 
         after = (root / Path(session_id) / "first-frame-prompt.md").read_text(
             encoding="utf-8")
+        final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    assert "收起黑伞" in after
-    assert after != before
+    # 现行面：逐镜重写真被调用、落词终审卡；帧词 artifact 原样（帧层截断退役）。
+    assert model.calls.count("per_shot_writer") > before_writer
+    assert [entry["kind"] for entry in final["action_items"]
+            if entry["status"] == "pending"] == ["mainstream_prompt_review"]
+    assert after == before
+    assert "收起黑伞" not in after
 
 
 def _events(root: Path, session_id: str) -> list[dict]:

@@ -10,6 +10,13 @@
 
 段长必须是 H3 真能生成的档位（4/5/6 秒，2026-11-12 用户裁定）：桩规划不再按 10 秒
 上限等分，否则 8/9 秒的段在真实闸门上只能拿到「无法确证档位」的 warning。
+
+#435 翻面（本棒 #438 分类修复，D 类停手后按协调裁定改判）：base 长片的机械拆段
+段循环已停用（``_needs_segment_loop`` 对 base 恒假，两卡批完直接 ``completed``、
+永不到 ``segment_video`` 停点）。三段闭环条翻为墓碑面：「两卡批完 completed +
+零段行 + 无 ``final.mp4``」（探针：桩 base 18 秒两卡后 completed）。
+造件三条（``write_segment_video`` 纯函数面）保留不变；段循环拼接执行面本体在
+ref 路仍活，由 ``test_api_fake_pipeline_ref.py`` 闭环钉住。
 """
 from __future__ import annotations
 
@@ -67,6 +74,38 @@ def _wait_until(client, session_id: str, predicate, timeout: float = 60.0) -> di
             return detail
         time.sleep(0.02)
     raise AssertionError(f"详情没有在 {timeout}s 内满足条件：{session_id}")
+
+
+def _wait_idle(client, session_id: str, timeout: float = 60.0) -> dict:
+    """等到没有 running 任务（人工待办与终态都算停）。"""
+    return _wait_until(
+        client, session_id,
+        lambda body: body["status"] != "running" and not any(
+            job["status"] == "running" for job in body["jobs"]), timeout)
+
+
+def _approve_two_gates(client, session_id: str) -> dict:
+    """#435 翻面共用推进件：逐张批统一两卡（镜头审＋词终审）到停稳。"""
+    for _gate_round in range(4):
+        detail = _wait_idle(client, session_id)
+        pending = [entry for entry in detail["action_items"]
+                   if entry["status"] == "pending"
+                   and entry["kind"] in ("mainstream_shot_review",
+                                          "mainstream_prompt_review")]
+        if not pending:
+            return detail
+        gate_item = pending[0]
+        resp = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{gate_item['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert resp.status_code == 202, resp.text
+        if resp.json() is not None:
+            job = _wait_job(client, session_id, resp.json()["job_id"])
+            assert job["status"] == "succeeded", job
+        _wait_idle(client, session_id)
+    raise AssertionError(
+        f"统一链两卡四轮还没批完："
+        f"{client.get(f'/api/v1/sessions/{session_id}').json()['action_items']}")
 
 
 def _pending_segment_todos(detail: dict) -> list[dict]:
@@ -142,11 +181,13 @@ def fake_app(tmp_path, monkeypatch):
 
 
 def test_fake_pipeline_runs_the_three_segment_closed_loop(fake_app, tmp_path):
-    """18 秒 / 3 段：规划 → 写词 ×3 → 回交 ×3 → 校验 ×3 → 拼接，final.mp4 可读。
+    """#435 翻面（墓碑）：base 18 秒长片不再走三段机械拆段闭环。
 
-    「用户去 ComfyUI 跑」这一步由桩管线的 ffmpeg 造件替身，其余每一环走真实代码：
-    上传素材、resolve 闸门（真实 ``check_segment_video``）、剥尾帧、段状态推进、
-    ``assemble_film`` 拼接。全程不建模型、不调 ComfyUI。
+    原断言钉「规划 → 写词 ×3 → 回交 ×3 → 校验 ×3 → 拼接，final.mp4 可读」——
+    base 两卡批完直接 completed、无段行后该面不可达。改钉：两卡批完
+    completed、零段行、零段待办、盘上无 ``final.mp4``、无 ``segments/`` 目录
+    （防机械拆段悄悄复活）。造件纯函数面由同文件三条造件用例钉住不变；
+    段循环拼接执行面在 ref 路仍活（``test_api_fake_pipeline_ref.py``）。
     """
     app, root = fake_app
     assert app.state.job_runner.fake_pipeline is True
@@ -158,68 +199,15 @@ def test_fake_pipeline_runs_the_three_segment_closed_loop(fake_app, tmp_path):
         assert started.status_code == 202, started.text
         _wait_job(client, session_id, started.json()["job_id"])
 
-        review = [item for item in client.get(
-            f"/api/v1/sessions/{session_id}").json()["action_items"]
-            if item["status"] == "pending"][0]
-        approved = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
-        assert approved.status_code == 202, approved.text
+        detail = _approve_two_gates(client, session_id)
 
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and _pending_segment_todos(body))
-        # 规划 → 写第 1 段：段表 3 段 × 6 秒（H3 可生成档位）。
-        assert [(seg["index"], seg["start_s"], seg["end_s"])
-                for seg in detail["segments"]] == [(1, 0, 6), (2, 6, 12), (3, 12, 18)]
-
-        submitted: list[str] = []
-        for number in (1, 2, 3):
-            todo = [item for item in _pending_segment_todos(detail)
-                    if item["segment_index"] == number][0]
-            segment = [seg for seg in detail["segments"]
-                       if seg["index"] == number][0]
-            seconds = float(segment["end_s"] - segment["start_s"])
-            # 桩自己现造本段视频：参数从段表与仓内常量派生，交回时走真实闸门。
-            video = fake_pipeline.write_segment_video(
-                tmp_path / f"seg-{number:02d}.mp4", seconds)
-            assert not [issue for issue in check_segment_video(video, seconds)
-                        if issue.severity == "error"], "桩产物过不了真实段闸门"
-            asset_id = _upload(client, session_id, video)
-            response = client.post(
-                f"/api/v1/sessions/{session_id}/action-items/"
-                f"{todo['item_id']}/resolve",
-                json={"video_asset_id": asset_id})
-            assert response.status_code == 202, response.text
-            job = _wait_job(client, session_id, response.json()["job_id"])
-            assert job["status"] == "succeeded", job
-            submitted.append(asset_id)
-            if number < 3:
-                detail = _wait_until(
-                    client, session_id,
-                    lambda body, n=number: body["status"] != "running" and any(
-                        item["segment_index"] == n + 1
-                        for item in _pending_segment_todos(body)))
-
-        detail = _wait_until(
-            client, session_id, lambda body: body["status"] == "completed")
-        film = client.get(f"/api/v1/artifacts/{session_id}/final.mp4/content")
-
-    # 成片存在、已登记为既有 video 产物、容器可读。
-    assert film.status_code == 200, film.text
-    assert film.headers["content-type"] == "video/mp4"
-    assert film.content[4:8] == b"ftyp"
-    final_path = root / Path(session_id) / "final.mp4"
-    assert final_path.is_file()
-    assert video_meta(final_path)["frames"] > 0, "final.mp4 读不出一帧"
-    assert {entry["name"]: entry["kind"] for entry in detail["artifacts"]}["final.mp4"] == "video"
-
-    assert [seg["status"] for seg in detail["segments"]] == ["passed"] * 3
-    assert [seg["video_asset_id"] for seg in detail["segments"]] == submitted
-    # 桩判据对第 1 段固定产出一条差异说明：段照样通过、提示留在段上，后两段无提示。
-    # 这是「有差异也照常跑完整片」在 CI 里的确定性全闭环证据（#270 / ADR 0039）。
-    assert "语义检查提示" in detail["segments"][0]["semantic_warning"]
-    assert [seg["semantic_warning"] for seg in detail["segments"][1:]] == ["", ""]
+    assert detail["status"] == "completed", detail
+    assert [entry["kind"] for entry in detail["action_items"]] == [
+        "mainstream_shot_review", "mainstream_prompt_review"]
+    assert not (detail.get("segments") or [])
+    assert not _pending_segment_todos(detail)
+    assert not (root / Path(session_id) / "final.mp4").exists()
+    assert not (root / Path(session_id) / "segments").exists()
 
     types = [event["type"] for event in _events(root, session_id)]
     # 十种事件闭合：段循环挤进既有事件，不新增类型（D6 §11）。

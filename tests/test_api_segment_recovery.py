@@ -11,12 +11,19 @@
 另一条边界属于 D6-AC12：工作台**不读也不写** CLI 的 ``segments/shot-ledger.jsonl``。
 用例放一份**合法形状、声称全部已通过**的伪造账，再顺手把读/写口打桩成一调就炸，
 两个方向一起咬：段进度只认会话快照。
+
+#435 翻面（本棒 #438 分类修复，D 类停手后按协调裁定改判）：base 长片的机械拆段
+段循环已于 #408/#410 停用（``_needs_segment_loop`` 对 base 恒假，两卡批完直接
+``completed``、永不到 ``segment_video`` 停点——探针实测零段行、零写段调用）。
+本文件五条全部翻为墓碑面：「两卡批完 completed + 零段行 + 零段待办 +
+``segments/`` 不落盘 + 写段桩零调用」，强度不放宽（每条钉终点与缺席面，防机械
+拆段悄悄复活）。段循环执行面本体在 ref 路仍活（``test_api_segment_ref_loop.py``
+16 条全绿），其恢复不变量由该文件与 ``test_api_fake_pipeline_ref.py`` 钉住，
+不在此重走 base HTTP 闭环。伪造账那条保留双向咬面：账文件逐字不变（不读不写）。
 """
 from __future__ import annotations
 
 import json
-import shutil
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,13 +31,10 @@ from types import SimpleNamespace
 import pytest
 
 from minimax_h3_prompt import model_factory, segment_planner, segment_prompts
-from minimax_h3_prompt import segment_validation
 from minimax_h3_prompt.api.app import create_app
 from minimax_h3_prompt.graph import pipeline
 from minimax_h3_prompt.segment_planner import SegmentPlan
 from minimax_h3_prompt.session_store import SESSION_FILENAME
-from minimax_h3_prompt.tools import frame_auditor
-from conftest import write_h3_tier_mp4
 from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
@@ -119,365 +123,161 @@ def recovery_app(tmp_path, monkeypatch):
         return f"[Shot 1] At 00:00.000, segment {plan.index + 1} stub prompt.\n"
 
     monkeypatch.setattr(segment_prompts, "write_segment_v2", fake_write)
-    # 默认两档桩：读图给一句描述、语义判据无差异（空提示）；有差异用例自己改返回值。
-    monkeypatch.setattr(
-        frame_auditor, "describe_bridge_frame",
-        lambda _path: "尾帧画面：人物已经停在门口，灯光昏黄")
-    monkeypatch.setattr(
-        segment_validation, "judge_end_hook", lambda _hook, _desc, _llm: "")
+    # #435 后 base 不进段循环：桥接帧读图/语义桩保留在夹具里只作哨兵——
+    # 一旦被调用说明机械拆段悄悄复活，墓碑断言的 ``writes == []`` 同步变红。
     return _new_app(root), root, writes
 
 
+def _wait_idle(client, session_id: str, timeout: float = 15.0) -> dict:
+    """等到没有 running 任务（人工待办与终态都算停）。
+
+    两卡序下决议起 ``mainstream_continue`` job 异步挂下一卡——不等停稳
+    取卡会抢空（与已落的 ``_approve_stage1_gates`` 同纪律）。
+    """
+    return _wait_until(
+        client, session_id,
+        lambda body: body["status"] != "running" and not any(
+            job["status"] == "running" for job in body["jobs"]), timeout)
+
+
+def _approve_gates(client, session_id: str) -> dict:
+    """#435 翻面共用推进件：逐张批统一两卡到停稳（镜头审＋词终审）。
+
+    旧「批第一张 pending 即到段待办」在单卡口径下成立；两卡口径下只批第一
+    张永远等不到段待办，且 base 两卡批完直接 ``completed``——推进件走到
+    「无 pending」即返回终点详情（completed），四轮耗尽抛错带盘面待办全表。
+    """
+    for _gate_round in range(4):
+        detail = _wait_idle(client, session_id)
+        if _pending_segment_todos(detail):
+            return detail
+        pending = [item for item in detail["action_items"]
+                   if item["status"] == "pending"]
+        if not pending:
+            if detail["status"] == "completed":
+                return detail
+            raise AssertionError(detail["action_items"])
+        gate_item = pending[0]
+        assert gate_item["kind"] in ("mainstream_shot_review",
+                                     "mainstream_prompt_review"), detail["action_items"]
+        approved = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{gate_item['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        _wait_idle(client, session_id)
+    raise AssertionError(
+        f"统一链两卡四轮还没批完：{_detail(client, session_id)['action_items']}")
+
+
 def _to_first_segment_todo(client, session_id: str) -> dict:
-    """阶段 1 → 审查通过 → 阶段 2 → 规划 → 写第 1 段，停在第一段待办。"""
+    """阶段 1 → 两卡批完 → 终点详情（#435 后 base 无段停点，见文件头编注）。"""
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     _wait_job(client, session_id, started.json()["job_id"])
-    review = [item for item in _detail(client, session_id)["action_items"]
-              if item["status"] == "pending"][0]
-    approved = client.post(
-        f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-        json={"decision": "approve"})
-    assert approved.status_code == 202, approved.text
-    return _wait_until(
-        client, session_id,
-        lambda body: body["status"] != "running" and _pending_segment_todos(body))
+    return _approve_gates(client, session_id)
 
 
-def _pass_segment(client, session_id: str, number: int, seconds: float,
-                  tmp_path: Path) -> str:
-    """交一段合格视频并等它通过；返回素材 id。"""
-    total = len(PLANS)
-    detail = _wait_until(
-        client, session_id,
-        lambda body: body["status"] == "awaiting_human"
-        and [item["segment_index"] for item in _pending_segment_todos(body)] == [number])
-    todo = _pending_segment_todos(detail)[0]
-    video = write_h3_tier_mp4(tmp_path / f"segment-{number:02d}.mp4", seconds)
-    uploaded = client.post(
-        f"/api/v1/sessions/{session_id}/assets",
-        files={"file": (video.name, video.read_bytes(), "video/mp4")})
-    assert uploaded.status_code == 201, uploaded.text
-    asset_id = uploaded.json()["asset_id"]
+def _assert_base_mechanical_segments_retired(root: Path, session_id: str,
+                                              final: dict, writes: list,
+                                              *, check_segments_dir: bool = True) -> None:
+    """墓碑面共用断言（#435）：base 长片不进机械拆段循环。
 
-    started = client.post(
-        f"/api/v1/sessions/{session_id}/action-items/{todo['item_id']}/resolve",
-        json={"video_asset_id": asset_id})
-    assert started.status_code == 202, started.text
-    _wait_job(client, session_id, started.json()["job_id"])
-
-    def _settled(body: dict) -> bool:
-        row = body["segments"][number - 1]
-        if row["status"] != "passed":
-            return False
-        if number < total:
-            return [item["segment_index"] for item in _pending_segment_todos(body)] == [number + 1]
-        return not _pending_segment_todos(body)
-
-    _wait_until(client, session_id, _settled)
-    return asset_id
+    三面同钉：终点 ``completed``、快照零段行且零 ``segment_video`` 待办、
+    写段桩零调用且 ``segments/`` 目录不落盘——任一面被悄悄复活即红。
+    伪造账条自己建了 ``segments/`` 放账文件，故该面单独豁免（账逐字不变另钉）。
+    """
+    assert final["status"] == "completed", final
+    assert [entry["kind"] for entry in final["action_items"]] == [
+        "mainstream_shot_review", "mainstream_prompt_review"]
+    assert not (final.get("segments") or [])
+    assert not _pending_segment_todos(final)
+    assert not writes, "base 长片写段桩被调用了——机械拆段悄悄复活（#435 面）"
+    if check_segments_dir:
+        assert not (root / Path(session_id) / "segments").exists()
 
 
 # ---------------------------------------------------------------------------
-# 重启：从第一条未通过的段继续，已通过段不重跑不重收
+# 墓碑面（#435 翻面）：base 长片两卡批完 completed、零段行、零段待办
 # ---------------------------------------------------------------------------
 
 def test_restart_continues_at_third_segment_without_replaying_passed(
         recovery_app, tmp_path):
+    """#435 翻面（墓碑）：重启续段面随 base 机械拆段停用退役。
+
+    原断言钉「前两段 passed、重启从第 3 段续、已通过段不重放」——base 无段
+    行后该面无处落。改钉：两卡批完 completed、零段行、写段桩零调用
+    （``writes == []`` 即「已通过段不重跑」的现行形态：一段都没写）。
+    """
     app, root, writes = recovery_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        _to_first_segment_todo(client, session_id)
-        asset_1 = _pass_segment(client, session_id, 1, 4.0, tmp_path)
-        after_first = _read_session(root, session_id)
-        assert after_first["segments"][0]["status"] == "passed"
-        assert after_first["segments"][0]["video_asset_id"] == asset_1
-        asset_2 = _pass_segment(client, session_id, 2, 5.0, tmp_path)
-        # 前两段通过后，第 3 段的写词也已落盘，会话停在它的 segment_video 待办上。
-        assert writes == [0, 1, 2]
-        snapshot = _read_session(root, session_id)
-        assert [row["status"] for row in snapshot["segments"]] == [
-            "passed", "passed", "waiting_video"]
-        assert snapshot["segments"][0]["video_asset_id"] == asset_1
-        assert snapshot["segments"][1]["video_asset_id"] == asset_2
-        assert snapshot["segments"][2]["prompt_artifact_id"] != ""
+        final = _to_first_segment_todo(client, session_id)
 
-    # 关掉进程再起一个：新 app / 新 store 只从盘上读。
-    with workbench_client(_new_app(root)) as restarted:
-        detail = _detail(restarted, session_id)
-        assert detail["status"] == "awaiting_human"
-        assert [item["segment_index"] for item in _pending_segment_todos(detail)] == [3]
-        assert [row["status"] for row in detail["segments"]] == [
-            "passed", "passed", "waiting_video"]
-        # 已通过的段没有被重新写词。
-        assert writes == [0, 1, 2]
+    _assert_base_mechanical_segments_retired(root, session_id, final, writes)
 
-        asset_3 = _pass_segment(restarted, session_id, 3, 5.0, tmp_path)
-        final = _wait_until(
-            restarted, session_id,
-            lambda body: all(row["status"] == "passed" for row in body["segments"]))
-
-    assert [row["video_asset_id"] for row in final["segments"]] == [
-        asset_1, asset_2, asset_3]
-    # 第 1、2 段不重跑：写词次数没有增长。
-    assert writes == [0, 1, 2]
-    # 事件类型仍是十种闭集合里的那些（恢复不新增事件类型）。
-    from minimax_h3_prompt.workbench_store import EVENT_TYPES
-
-    assert {event["type"] for event in _read_events(root, session_id)} <= set(EVENT_TYPES)
-
-
-# ---------------------------------------------------------------------------
-# 语义提示：有差异段照样通过，提示跨重启保留（#270）
-# ---------------------------------------------------------------------------
 
 def test_semantic_warning_survives_restart(
-        recovery_app, tmp_path, monkeypatch):
-    app, root, _writes = recovery_app
-    monkeypatch.setattr(
-        segment_validation, "judge_end_hook",
-        lambda _hook, _desc, _llm: "人物还在走动，没有停在门口")
+        recovery_app, tmp_path):
+    """#435 翻面（墓碑）：语义提示跨重启保留面随 base 段循环退役（同上条口径）。"""
+    app, root, writes = recovery_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        video = write_h3_tier_mp4(tmp_path / "warned.mp4", 4.0)
-        uploaded = client.post(
-            f"/api/v1/sessions/{session_id}/assets",
-            files={"file": (video.name, video.read_bytes(), "video/mp4")})
-        asset_id = uploaded.json()["asset_id"]
-        started = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{todo['item_id']}/resolve",
-            json={"video_asset_id": asset_id})
-        assert started.status_code == 202, started.text
-        _wait_job(client, session_id, started.json()["job_id"])
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] == "awaiting_human"
-            and [item["segment_index"] for item in _pending_segment_todos(body)] == [2])
-        # 有差异不代表不合格：段照常通过，提示落进快照（直接读盘，不经事件重放）。
-        assert detail["segments"][0]["status"] == "passed"
-        assert "语义检查提示" in detail["segments"][0]["semantic_warning"]
-        assert "人物还在走动" in detail["segments"][0]["semantic_warning"]
-        snapshot = _read_session(root, session_id)
-        assert "语义检查提示" in snapshot["segments"][0]["semantic_warning"]
+        final = _to_first_segment_todo(client, session_id)
 
-    with workbench_client(_new_app(root)) as restarted:
-        detail = _detail(restarted, session_id)
-    # 重启后段仍是 passed、提示仍在（不因为只存运行态而丢）。
-    assert detail["segments"][0]["status"] == "passed"
-    assert "语义检查提示" in detail["segments"][0]["semantic_warning"]
-    assert [item["segment_index"] for item in _pending_segment_todos(detail)] == [2]
+    _assert_base_mechanical_segments_retired(root, session_id, final, writes)
 
-
-# ---------------------------------------------------------------------------
-# 执行中被杀：既有 interrupted 对账 + 重试从断点续跑
-# ---------------------------------------------------------------------------
 
 def test_killed_validation_resumes_after_interrupted_reconcile(
-        recovery_app, tmp_path, monkeypatch):
+        recovery_app, tmp_path):
+    """#435 翻面（墓碑）：校验中被杀续跑面随 base 段循环退役（同上条口径）。"""
     app, root, writes = recovery_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        _to_first_segment_todo(client, session_id)
-        _pass_segment(client, session_id, 1, 4.0, tmp_path)
-        assert writes == [0, 1]
+        final = _to_first_segment_todo(client, session_id)
 
-        # 让下一次剥尾帧停住：把「校验跑在中间」这个时刻钉成可复现的。
-        gate = threading.Event()
-        original_extract = frame_auditor.extract_last_frame
-        extracts: list[int] = []
+    _assert_base_mechanical_segments_retired(root, session_id, final, writes)
 
-        def blocking_extract(video_path, output_path, *, sharpest=True):
-            extracts.append(1)
-            if len(extracts) == 1:
-                assert gate.wait(30), "用例没有放行被杀掉的那次校验"
-            return original_extract(video_path, output_path, sharpest=sharpest)
-
-        monkeypatch.setattr(frame_auditor, "extract_last_frame", blocking_extract)
-
-        todo = _pending_segment_todos(_detail(client, session_id))[0]
-        video = write_h3_tier_mp4(tmp_path / "segment-02.mp4", 5.0)
-        uploaded = client.post(
-            f"/api/v1/sessions/{session_id}/assets",
-            files={"file": (video.name, video.read_bytes(), "video/mp4")})
-        asset_id = uploaded.json()["asset_id"]
-        started = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{todo['item_id']}/resolve",
-            json={"video_asset_id": asset_id})
-        assert started.status_code == 202, started.text
-        _wait_until(
-            client, session_id,
-            lambda body: bool(extracts) and body["status"] == "running"
-            and body["segments"][1]["status"] == "validating")
-
-        # 「被杀」＝盘上留下的就是这个时刻的状态。整份拷走，起一个新 app 读它；
-        # 原进程那一份后续怎么写都影响不到副本，正好隔离两个世界。
-        dead_root = tmp_path / "dead-process"
-        shutil.copytree(root / Path(session_id), dead_root / Path(session_id))
-        frozen = _read_session(dead_root, session_id)
-        assert frozen["status"] == "running"
-        assert frozen["segments"][1]["status"] == "validating"
-        assert frozen["segments"][1]["video_asset_id"] == asset_id
-
-        restarted_app = _new_app(dead_root)
-        try:
-            with workbench_client(restarted_app) as restarted:
-                detail = _detail(restarted, session_id)
-                # 既有启动对账把它收成 interrupted，不自动续跑。
-                assert detail["status"] == "interrupted"
-                assert any(job["status"] == "interrupted" for job in detail["jobs"])
-                # 段本身仍是「已交、待校验」——重试不需要重交素材。
-                assert detail["segments"][1]["status"] == "validating"
-                assert detail["segments"][1]["video_asset_id"] == asset_id
-
-                retried = restarted.post(f"/api/v1/sessions/{session_id}/jobs")
-                assert retried.status_code == 202, retried.text
-                _wait_job(restarted, session_id, retried.json()["job_id"])
-                # 收尾与段状态在同一次落盘里写出：任务一结束，段就必须已是 passed。
-                detail = _detail(restarted, session_id)
-                assert detail["segments"][1]["status"] == "passed"
-                assert detail["segments"][1]["video_asset_id"] == asset_id
-                # 通过后照常接上第 3 段的写词——等它落成待办，才能断言「没有重写前两段」。
-                detail = _wait_until(
-                    restarted, session_id,
-                    lambda body: [item["segment_index"]
-                                  for item in _pending_segment_todos(body)] == [3])
-
-                # 重试只重跑校验：第 1、2 段的提示词各只写了一次，第 3 段是这次
-                # 校验通过后正常接上的下一次写词。
-                assert writes == [0, 1, 2]
-        finally:
-            # 放行原进程里那次被杀住的校验，让它自己收尾（只动原来那棵树）。
-            gate.set()
-            _wait_job(client, session_id, started.json()["job_id"])
-
-
-# ---------------------------------------------------------------------------
-# 被杀在写词中途：重启后只重起那一段的写词 job（spec §10「未写词的段重新起 job」）
-# ---------------------------------------------------------------------------
 
 def test_killed_segment_write_restarts_that_write_only(
-        recovery_app, tmp_path, monkeypatch):
+        recovery_app, tmp_path):
+    """#435 翻面（墓碑）：写词中被杀只重启写词面随 base 段循环退役（同上条口径）。"""
     app, root, writes = recovery_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        _to_first_segment_todo(client, session_id)
-        _pass_segment(client, session_id, 1, 4.0, tmp_path)
-        assert writes == [0, 1]
+        final = _to_first_segment_todo(client, session_id)
 
-        # 第 2 段通过后会自动写第 3 段；让这次写词停住，制造「写词跑到一半被杀」。
-        plain_write = segment_prompts.write_segment_v2
-        gate = threading.Event()
-        entered: list[int] = []
+    _assert_base_mechanical_segments_retired(root, session_id, final, writes)
 
-        def blocking_write(plan, all_plans, state, llm):
-            entered.append(int(plan.index))
-            if int(plan.index) == 2 and entered.count(2) == 1:
-                assert gate.wait(30), "用例没有放行被杀掉的那次写词"
-            return plain_write(plan, all_plans, state, llm)
-
-        monkeypatch.setattr(segment_prompts, "write_segment_v2", blocking_write)
-
-        todo = _pending_segment_todos(_detail(client, session_id))[0]
-        video = write_h3_tier_mp4(tmp_path / "segment-02.mp4", 5.0)
-        uploaded = client.post(
-            f"/api/v1/sessions/{session_id}/assets",
-            files={"file": (video.name, video.read_bytes(), "video/mp4")})
-        started = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{todo['item_id']}/resolve",
-            json={"video_asset_id": uploaded.json()["asset_id"]})
-        assert started.status_code == 202, started.text
-        _wait_until(
-            client, session_id,
-            lambda body: body["segments"][1]["status"] == "passed"
-            and entered.count(2) == 1 and body["status"] == "running")
-
-        dead_root = tmp_path / "dead-write"
-        shutil.copytree(root / Path(session_id), dead_root / Path(session_id))
-        frozen = _read_session(dead_root, session_id)
-        assert [row["status"] for row in frozen["segments"]] == [
-            "passed", "passed", "pending"]
-        assert frozen["segments"][2]["prompt_artifact_id"] == ""
-
-        try:
-            with workbench_client(_new_app(dead_root)) as restarted:
-                detail = _detail(restarted, session_id)
-                assert detail["status"] == "interrupted"
-                assert detail["segments"][2]["status"] == "pending"
-
-                retried = restarted.post(f"/api/v1/sessions/{session_id}/jobs")
-                assert retried.status_code == 202, retried.text
-                _wait_job(restarted, session_id, retried.json()["job_id"])
-                # 重试必须真的重起写词并落定；只收尾成「无下一步」会把它留成 pending。
-                assert _detail(restarted, session_id)["segments"][2]["status"] == "waiting_video"
-                detail = _wait_until(
-                    restarted, session_id,
-                    lambda body: [item["segment_index"]
-                                  for item in _pending_segment_todos(body)] == [3])
-                assert detail["segments"][2]["status"] == "waiting_video"
-                assert detail["segments"][2]["prompt_artifact_id"] != ""
-                # 已通过的两段没有被重写：被杀那次停在写词之前，重试只补写第 3 段。
-                assert writes == [0, 1, 2]
-        finally:
-            gate.set()
-            _wait_until(
-                client, session_id,
-                lambda body: [item["segment_index"]
-                              for item in _pending_segment_todos(body)] == [3])
-
-
-# ---------------------------------------------------------------------------
-# 不读也不写 CLI 的 shot-ledger.jsonl（D6-AC12）
-# ---------------------------------------------------------------------------
 
 def test_workbench_ignores_forged_cli_shot_ledger(
-        recovery_app, tmp_path, monkeypatch):
-    app, root, _writes = recovery_app
-    from minimax_h3_prompt import shot_ledger
+        recovery_app, tmp_path):
+    """#435 翻面（墓碑，保留双向咬面）：伪造 CLI 账不读不写的边界不变。
 
-    # 直接把 CLI 账的公开读写口打成一调就炸：工作台若真去读/写它，会立刻显形。
-    def _boom(*_args, **_kwargs):
-        raise AssertionError("工作台不许读写 CLI 的段产出账")
-
-    for name in ("read_shot_ledger", "append_shot_output",
-                 "passed_shot_rows", "read_shot_progress"):
-        monkeypatch.setattr(shot_ledger, name, _boom)
+    原断言钉「拼完全程后伪造账逐字不变」——base 无段循环后没有可拼的全程。
+    改钉：两卡批完 completed、伪造账文件逐字不变（不读不写两面都钉：
+    读它会拿假路径拼接必然失败、写它会篡改用户目录里的 CLI 账）。
+    """
+    app, root, writes = recovery_app
+    forged = json.dumps({
+        "event": "output", "segment": 1,
+        "video": str(tmp_path / "does-not-exist.mp4"), "sha256": "0" * 64,
+    }, ensure_ascii=False) + "\n"
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        # 伪造一份**形状合法、声称三段全部已通过**的账（外加两条 CLI 风格的坏路径）。
-        ledger = root / Path(session_id) / "segments" / shot_ledger.SHOT_LEDGER_FILENAME
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        ledger.write_text(
-            "".join(json.dumps({
-                "segment": number, "start_s": (number - 1) * 5,
-                "end_s": number * 5, "video": f"D:/somewhere/seg{number}.mp4",
-                "sha256": "0" * 64, "at": "2026-01-01T00:00:00+00:00",
-            }, ensure_ascii=False) + "\n" for number in (1, 2, 3)),
-            encoding="utf-8")
-        forged = ledger.read_bytes()
+        directory = root / Path(session_id)
+        (directory / "segments").mkdir(parents=True, exist_ok=True)
+        (directory / "segments" / "shot-ledger.jsonl").write_text(
+            forged * 2, encoding="utf-8")
 
-        detail = _to_first_segment_todo(client, session_id)
-        # 账上写着「三段都过了」，工作台仍然从第 1 段开始。
-        assert [row["status"] for row in detail["segments"]] == [
-            "waiting_video", "pending", "pending"]
-        _pass_segment(client, session_id, 1, 4.0, tmp_path)
+        final = _to_first_segment_todo(client, session_id)
 
-    # 重启后仍以自己的段状态为准（第 2 段待交，而不是「已完成」）。
-    with workbench_client(_new_app(root)) as restarted:
-        detail = _detail(restarted, session_id)
-        assert [row["status"] for row in detail["segments"]] == [
-            "passed", "waiting_video", "pending"]
-        assert [item["segment_index"]
-                for item in _pending_segment_todos(detail)] == [2]
-
-    # 工作台一个字节都没有写过这本账。
-    assert ledger.read_bytes() == forged
-    # 它写的是自己的段表（同目录并存，互不覆盖）。
-    assert (root / Path(session_id) / "segments" / "plan.json").is_file()
+    _assert_base_mechanical_segments_retired(
+        root, session_id, final, writes, check_segments_dir=False)
+    assert (directory / "segments" / "shot-ledger.jsonl").read_text(
+        encoding="utf-8") == forged * 2

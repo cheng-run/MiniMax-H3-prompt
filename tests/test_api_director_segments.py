@@ -170,16 +170,19 @@ def _create(client, mode: str = "fl2v", duration: float = 14.375) -> str:
 
 def _run_to_first_todo(client, session_id: str, *,
                        end_asset: bool = False) -> dict:
-    """阶段 1 → 审查通过 → 开场首帧 → 规划/写段 → 打包 → 第 1 段待办。"""
+    """阶段 1 → 两卡审过 → 开场首帧 → 规划/写段 → 打包 → 第 1 段待办。
+
+    #435 统一链翻面：``stage1_review`` 一卡已删，闸门是镜头审＋词终审两张卡
+    （``mainstream_shot_review`` / ``mainstream_prompt_review``），与 #430 的
+    ``test_director_fl2v_mainstream_430`` 同一推进口径——按 pending 种类逐张批准，
+    不再按旧单卡硬编。开场交图卡仍在（导演台 fl2v 的开场图事实不变）。
+    """
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     assert _wait_job(client, session_id, started.json()["job_id"])["status"] == "succeeded"
 
-    review = _pending(_detail(client, session_id), "stage1_review")[0]
-    approved = _resolve(client, session_id, review["item_id"], {"decision": "approve"})
-    assert approved.status_code == 202, approved.text
-    # 导演台 fl2v 通过审查只挂待办，不起任务（闸门分支）。
-    assert approved.json() is None
+    # 统一链两卡：逐张批准直到开场交图卡出现（推进件见 ``_approve_stage1_gates``）。
+    _approve_stage1_gates(client, session_id, "director_start_image")
 
     start_todo = _pending(_detail(client, session_id), "director_start_image")[0]
     start_asset = _upload(client, session_id, "start.png", _png(), "image/png")
@@ -193,8 +196,45 @@ def _run_to_first_todo(client, session_id: str, *,
     assert _wait_job(
         client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
     detail = _wait_idle(client, session_id)
-    # 打包完成后段循环自动跑第一件，停在等视频。
+    # #430 双门顺序翻面：阶段 2 收尾闸未批时挂首帧词审批卡停机、不接打包
+    # （``_director_firstframe_gate``），但这张卡批掉后生产面仍不先打包——
+    # 恢复步（``_resume_step``）对主流 fl2v 段词未齐无条件走段循环续算，
+    # 步进机先补齐 seg2 运动词再回等视频，打包要到三份段词全在盘后才由
+    # 恢复步判 ``STEP_PACKING`` 发起（``_director_segments_ready``）。盘面
+    # 实测：交开场图后无 pack job、无简报，pending 直达 ``segment_video(1)``。
+    # 因此停点按现行口径钉在第 1 段等视频；要触发打包须先推进到
+    # ``_advance_to_pack``，不能在这里假装打包已完成。
+    if _pending(detail, "director_firstframe_review"):
+        _approve_frame_review(
+            client, session_id, "director_firstframe_review", 2)
+        detail = _wait_idle(client, session_id)
+    # 批完首帧词仍停在第 1 段等视频（打包未发车，见上）——旧「批卡后等打包」
+    # 的 helper 期待与 #430 全程用例同面翻面：该用例交完第 1 段成片、走完
+    # seg2 双门补写后才看见 ``segment_video(2)``，全程不断言打包已完成。
     assert _pending(detail, "segment_video"), detail["action_items"]
+    return detail
+
+
+def _advance_to_pack(client, session_id: str, tmp_path: Path) -> dict:
+    """推进到打包 job 完成：补齐三份段词后由恢复步发车打包（#430 口径）。
+
+    生产顺序（``_resume_step``/``_director_segment_step`` 读盘判据）：主流
+    fl2v 段词未齐时恢复步无条件走段循环，步进机先补写 seg2 运动词、再等
+    视频；三份 ``segment-*.md`` 全在盘后 ``_finish_director_segment_write``
+    起的下一段 job 里步进机判完该段、恢复步才判打包。推进件只走既有三件：
+    过第 1 段视频 → 切镜段双门交图并批尾帧词 → 等打包 job 落地。钉的判据
+    是「打包 job 出现且成功、简报在盘」，不替生产面新判一份。
+    """
+    _pass_segment(client, session_id, _mp4(tmp_path, 107, "o"), "o.mp4")
+    _submit_cut_image(client, session_id)
+    detail = _wait_idle(client, session_id)
+    # 打包报告落在执行打包的 job detail 里：恢复步判 ``STEP_PACKING`` 时打包
+    # 跑在当前 job（advance/segment 名）上，jobs 里不会有 kind == "pack"
+    # 的独立条目——按成功报告句找承载 job（#430 后段循环先行使打包必经此路）。
+    pack_jobs = [job for job in detail["jobs"]
+                 if "导演包已构建" in (job.get("detail") or "")]
+    assert pack_jobs, detail["jobs"]
+    assert pack_jobs[0]["status"] == "succeeded", pack_jobs[0]
     return detail
 
 
@@ -203,6 +243,52 @@ def _submit_video(client, session_id: str, payload: bytes, name: str):
     todo = _pending(detail, "segment_video")[0]
     asset = _upload(client, session_id, name, payload, "video/mp4")
     return _resolve(client, session_id, todo["item_id"], {"video_asset_id": asset})
+
+
+def _approve_frame_review(client, session_id: str, kind: str, segment_index: int):
+    """批准一张段帧词审批卡并等停（#430 双门，统一链）。
+
+    #435 后导演台 fl2v 走统一链双门：切镜段首帧词写完先挂
+    ``director_firstframe_review``、尾帧词写完先挂 ``director_tailframe_review``，
+    批准后步进机才走到交图/挂视频步。签名保持旧 helper 的「交图」位置语义：
+    这里只批准、等停，交图本身由 ``_submit_cut_image`` 的后半段做。
+
+    批准是同步决议（202）：``_resolve`` 返回 ``None``、不起 job——与 #430
+    用例同一口径（``approved.json() is None``，等停靠 ``_wait_idle``）。
+    """
+    todo = _pending(_detail(client, session_id), kind)[0]
+    assert todo["segment_index"] == segment_index, todo
+    approved = _resolve(client, session_id, todo["item_id"], {"decision": "approve"})
+    assert approved.status_code == 202, approved.text
+    assert approved.json() is None, approved.json()
+    return _wait_idle(client, session_id)
+
+
+def _approve_stage1_gates(client, session_id: str, first_todo_kind: str):
+    """统一链两卡批准后等停到某停点（#435 翻面共用推进件）。
+
+    ``stage1_review`` 一卡已删，闸门是镜头审＋词终审两张卡；逐张批准直到
+    ``first_todo_kind`` 出现或四轮耗尽（耗尽即断言失败、盘面打出）。
+    """
+    for _gate_round in range(4):
+        if _pending(_detail(client, session_id), first_todo_kind):
+            return _detail(client, session_id)
+        gate = next(
+            (kind for kind in ("mainstream_shot_review", "mainstream_prompt_review")
+             if _pending(_detail(client, session_id), kind)),
+            None)
+        assert gate is not None, _detail(client, session_id)["action_items"]
+        approved = _resolve(
+            client, session_id,
+            _pending(_detail(client, session_id), gate)[0]["item_id"],
+            {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        detail = _wait_idle(client, session_id)
+        if _pending(detail, first_todo_kind):
+            return detail
+    raise AssertionError(
+        f"统一链两卡四轮还没到 {first_todo_kind}："
+        f"{_detail(client, session_id)['action_items']}")
 
 
 def _pass_segment(client, session_id: str, payload: bytes, name: str) -> dict:
@@ -314,11 +400,18 @@ def test_director_segment_loop_runs_all_three_segments(director_app):
             client, session_id, _mp4(tmp_path, 107, "opening"), "opening.mp4")
         assert _segment_row(detail, 1)["status"] == "passed"
 
-        # 第 2 段（切镜）：首帧词自动产出，等用户挂这一段的图。
+        # 第 2 段（切镜）：首帧词自动产出，先挂帧词批准门（#430 双门），
+        # 批准后才挂交图卡——旧版「写完词直接等图」已翻面。
         assert (directory / "director" / "firstframe-02.md").is_file()
+        review = _pending(detail, "director_firstframe_review")
+        assert len(review) == 1 and review[0]["segment_index"] == 2
+        assert "批准门" in review[0].get("reason", ""), review[0]
+        assert _segment_row(detail, 2)["status"] == "pending"
+
+        detail = _approve_frame_review(
+            client, session_id, "director_firstframe_review", 2)
         image_todo = _pending(detail, "director_segment_image")
         assert len(image_todo) == 1 and image_todo[0]["segment_index"] == 2
-        assert _segment_row(detail, 2)["status"] == "pending"
 
         image_asset = _upload(client, session_id, "cut.png", _png(), "image/png")
         submitted = _resolve(client, session_id, image_todo[0]["item_id"], {
@@ -328,18 +421,34 @@ def test_director_segment_loop_runs_all_three_segments(director_app):
             client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
         detail = _wait_idle(client, session_id)
 
-        # 收图后自动写尾帧词，再挂本段视频待办。
+        # 收图后写尾帧词，先挂尾帧词批准门（#430），批准后才等本段视频。
         assert (directory / "director" / "tailframe-02.md").is_file()
-        assert _segment_row(detail, 2)["status"] == "waiting_video"
+        tail_review = _pending(detail, "director_tailframe_review")
+        assert len(tail_review) == 1 and tail_review[0]["segment_index"] == 2
+        assert not _pending(detail, "segment_video"), \
+            "尾帧词没批准就挂出了交视频待办"
+        detail = _approve_frame_review(
+            client, session_id, "director_tailframe_review", 2)
+        # 批准是同步决议：segment_video 已挂，段行仍 pending——
+        # 「等视频」语义不在段行上（``status`` 只在挂视频待办的收尾处推，
+        # 批准面不同形态，见 ``_apply`` 的推算口）。旧断言「waiting_video」翻面。
+        assert _segment_row(detail, 2)["status"] == "pending"
         assert _pending(detail, "segment_video")
 
         detail = _pass_segment(
             client, session_id, _mp4(tmp_path, 214, "cut"), "cut-merged.mp4")
         assert _segment_row(detail, 2)["status"] == "passed"
 
-        # 第 3 段（收尾）：尾帧词以第 2 段成片末帧为起点，自动产出。
+        # 第 3 段（收尾）：尾帧词以第 2 段成片末帧为起点，自动产出；
+        # 它同样先过尾帧词批准门（#430），批准后才等视频。
         assert (directory / "director" / "tailframe-03.md").is_file()
-        assert _segment_row(detail, 3)["status"] == "waiting_video"
+        assert len(_pending(detail, "director_tailframe_review")) == 1
+        assert not _pending(detail, "segment_video")
+        detail = _approve_frame_review(
+            client, session_id, "director_tailframe_review", 3)
+        # 同上：批准后等视频看 ``segment_video`` 待办存在，不看段行 status。
+        assert _segment_row(detail, 3)["status"] == "pending"
+        assert _pending(detail, "segment_video")
         detail = _pass_segment(
             client, session_id, _mp4(tmp_path, 119, "ending"), "ending.mp4")
         assert _segment_row(detail, 3)["status"] == "passed"
@@ -409,6 +518,9 @@ def test_ending_skips_tailframe_when_film_end_is_present(director_app):
         directory = root / Path(session_id)
 
         _pass_segment(client, session_id, _mp4(tmp_path, 107, "o"), "o.mp4")
+        # 切镜段同一条双门序（#430）：首帧词批准 → 交图 → 尾帧词批准 → 等视频。
+        _approve_frame_review(
+            client, session_id, "director_firstframe_review", 2)
         detail = _detail(client, session_id)
         image_todo = _pending(detail, "director_segment_image")[0]
         image_asset = _upload(client, session_id, "cut.png", _png(), "image/png")
@@ -418,6 +530,8 @@ def test_ending_skips_tailframe_when_film_end_is_present(director_app):
         assert _wait_job(
             client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
         _wait_idle(client, session_id)
+        _approve_frame_review(
+            client, session_id, "director_tailframe_review", 2)
 
         detail = _pass_segment(
             client, session_id, _mp4(tmp_path, 214, "c"), "c.mp4")
@@ -486,7 +600,10 @@ def test_director_reopen_cascades_and_deletes_only_the_downstream_cache(
         detail = _pass_segment(
             client, session_id, _mp4(tmp_path, 214, "c"), "c.mp4")
         assert _segment_row(detail, 2)["status"] == "passed"
-        assert _segment_row(detail, 3)["status"] == "waiting_video"
+        # 第 3 段尾帧词在盘上但未批：段 job 停在尾帧词批准门（#430），
+        # 不是等视频——旧「自动产出即等视频」断言随双门翻面。
+        assert _segment_row(detail, 3)["status"] == "pending"
+        assert len(_pending(detail, "director_tailframe_review")) == 1
         first_video = _segment_row(detail, 1)["video_asset_id"]
         assert (root / Path(session_id) / "director" / "tailframe-03.md").is_file()
 
@@ -500,7 +617,9 @@ def test_director_reopen_cascades_and_deletes_only_the_downstream_cache(
         rows = {row["index"]: row for row in settled["segments"]}
         assert rows[1]["status"] == "passed"
         assert rows[1]["video_asset_id"] == first_video
-        assert rows[2]["status"] == "waiting_video"
+        # 换段重跑第 2 段：段行回 pending、等视频看 ``segment_video`` 待办
+        # （级联收尾形态，段行 status 在批准面不推 waiting_video，见上）。
+        assert rows[2]["status"] == "pending"
         assert rows[2]["video_asset_id"] == ""
         assert rows[3]["status"] == "pending"
         assert rows[3]["video_asset_id"] == ""
@@ -523,7 +642,11 @@ def test_director_reopen_cascades_and_deletes_only_the_downstream_cache(
         assert (root / Path(session_id) / "director" / "tailframe-02.md").is_file()
         # 第 3 段的尾帧词属于更下游：还没走到，不重写。
         assert not (root / Path(session_id) / "director" / "tailframe-03.md").exists()
-        assert [item["segment_index"] for item in _pending(settled, "segment_video")] == [2]
+        # 换段重跑后第 2 段先走尾帧词批准门（#430）：审批卡在等视频待办之前，
+        # 段行回 pending、segment_video 要批完才挂——旧「直接等视频」翻面。
+        assert [item["segment_index"]
+                for item in _pending(settled, "director_tailframe_review")] == [2]
+        assert not _pending(settled, "segment_video")
 
 
 def _pass_first_segment(client, session_id: str, tmp_path: Path) -> dict:
@@ -668,15 +791,14 @@ def test_pack_refuses_a_cache_directory_linked_outside_the_root(director_app):
             cache_directory.symlink_to(outside, target_is_directory=True)
         except OSError as exc:
             pytest.skip(f"本机建不了符号链接：{exc}")
-        # 阶段 1 → 审查批准 → 交开场首帧：阶段 2 成功后接打包链，打包里的核验立刻越界。
+        # 阶段 1 → 统一链两卡批准 → 交开场首帧：阶段 2 成功后接打包链，打包里的核验立刻越界。
+        # 两卡推进与 ``_run_to_first_todo`` 同口径（#435 翻面）——共用推进件
+        # ``_approve_stage1_gates``，逐卡批准直到交图卡出现。
         started = client.post(f"/api/v1/sessions/{session_id}/jobs")
         assert started.status_code == 202, started.text
         assert _wait_job(
             client, session_id, started.json()["job_id"])["status"] == "succeeded"
-        review = _pending(_detail(client, session_id), "stage1_review")[0]
-        approved = _resolve(
-            client, session_id, review["item_id"], {"decision": "approve"})
-        assert approved.status_code == 202, approved.text
+        _approve_stage1_gates(client, session_id, "director_start_image")
         start_todo = _pending(_detail(client, session_id), "director_start_image")[0]
         start_asset = _upload(client, session_id, "start.png", _png(), "image/png")
         submitted = _resolve(
@@ -686,10 +808,28 @@ def test_pack_refuses_a_cache_directory_linked_outside_the_root(director_app):
         assert _wait_job(
             client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
         detail = _wait_idle(client, session_id)
-        pack_jobs = [job for job in detail["jobs"] if job["kind"] == "pack"]
+        # #430 顺序翻面：打包要在三份段词齐后才由恢复步发车（交图后先走段循环
+        # 补齐 seg2），越界核验发生在那次打包里——先推进到打包触发点，再量失败
+        # job。失败 job 按 error_code 找（恢复步打包跑在当前 job 上、无独立
+        # pack kind，成功报告句法只适用于成功支）。
+        # 推进只走前半：打包失败会让会话停在失败态、seg2 尾帧词审批卡不再挂，
+        # ``_submit_cut_image`` 的尾帧批步会空——越界 AC 量的是「打包在核验处
+        # 失败、零删除」，批完尾帧词不是到达该失败的必经面，故只走到交图后
+        # 段词补齐、触发打包失败为止（实测栈：``_execute_pack`` 核验处抛）。
+        _pass_segment(client, session_id, _mp4(tmp_path, 107, "o"), "o.mp4")
+        _approve_frame_review(
+            client, session_id, "director_firstframe_review", 2)
+        image_todo = _pending(_detail(client, session_id),
+                              "director_segment_image")[0]
+        image_asset = _upload(client, session_id, "cut.png", _png(), "image/png")
+        submitted = _resolve(client, session_id, image_todo["item_id"], {
+            "decision": "submit_segment_image", "asset_id": image_asset})
+        assert submitted.status_code == 202, submitted.text
+        detail = _wait_idle(client, session_id)
+        pack_jobs = [job for job in detail["jobs"]
+                     if job.get("error_code") == "cache_out_of_root"]
         assert pack_jobs, detail["jobs"]
         assert pack_jobs[0]["status"] == "failed", pack_jobs[0]
-        assert pack_jobs[0]["error_code"] == "cache_out_of_root"
         assert "不在配置根内" in pack_jobs[0]["detail"]
         # 越界零删除：根外的文件原样留在盘上。
         assert victim.read_bytes() == b"outside-segment-cache"
@@ -748,21 +888,32 @@ def test_reopen_drops_pending_todos_of_later_segments(director_app):
         session_id = _create(client)
         _run_to_first_todo(client, session_id)
         _pass_segment(client, session_id, _mp4(tmp_path, 107, "o"), "o.mp4")
+        # 双门后切镜段停在首帧词批准门（#430）：旧图待办断言翻面为审批卡断言。
         assert [item["segment_index"]
                 for item in _pending(_detail(client, session_id),
-                                     "director_segment_image")] == [2]
+                                     "director_firstframe_review")] == [2]
+        assert not _pending(_detail(client, session_id), "director_segment_image")
 
         response = client.post(
             f"/api/v1/sessions/{session_id}/segments/1/reopen")
         assert response.status_code == 200, response.text
         settled = _wait_idle(client, session_id)
         assert not _pending(settled, "director_segment_image")
+        # 第 1 段重跑后、切镜段双门卡是旧锚点算的：同样收掉，不许双门与视频待办并存（#430）。
         assert [item["segment_index"]
                 for item in _pending(settled, "segment_video")] == [1]
 
 
 def _submit_cut_image(client, session_id: str) -> dict:
-    """给切镜段交首帧图并等任务收尾；返回等停后的详情。"""
+    """切镜段走完双门交图并批尾帧词（#430），停在等本段视频。
+
+    序：首帧词批准（``director_firstframe_review``）→ 交图
+    （``director_segment_image``）→ 尾帧词批准（``director_tailframe_review``）
+    → ``segment_video``。级联用例只量「换段删缓存」，批准三步是到达
+    「第 2 段等视频」的必经面，不在这里另钉一遍——判据本体住
+    ``test_director_fl2v_mainstream_430``。
+    """
+    _approve_frame_review(client, session_id, "director_firstframe_review", 2)
     detail = _detail(client, session_id)
     image_todo = _pending(detail, "director_segment_image")[0]
     image_asset = _upload(client, session_id, "cut.png", _png(), "image/png")
@@ -771,7 +922,9 @@ def _submit_cut_image(client, session_id: str) -> dict:
     assert submitted.status_code == 202, submitted.text
     assert _wait_job(
         client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
-    return _wait_idle(client, session_id)
+    _wait_idle(client, session_id)
+    return _approve_frame_review(
+        client, session_id, "director_tailframe_review", 2)
 
 
 def test_director_reopen_invalidates_passed_rows_from_that_segment_down(
@@ -785,7 +938,9 @@ def test_director_reopen_invalidates_passed_rows_from_that_segment_down(
         _submit_cut_image(client, session_id)
         _pass_segment(client, session_id, _mp4(tmp_path, 214, "c"), "c.mp4")
         detail = _wait_idle(client, session_id)
-        assert _segment_row(detail, 3)["status"] == "waiting_video"
+        # 第 3 段尾帧词须先批（#430）才等视频——旧「自动等视频」断言翻面。
+        assert _segment_row(detail, 3)["status"] == "pending"
+        _approve_frame_review(client, session_id, "director_tailframe_review", 3)
         detail = _pass_segment(
             client, session_id, _mp4(tmp_path, 119, "e"), "e.mp4")
         assert [row["status"] for row in detail["segments"]] == ["passed"] * 3
@@ -799,7 +954,8 @@ def test_director_reopen_invalidates_passed_rows_from_that_segment_down(
 
         rows = {row["index"]: row for row in settled["segments"]}
         assert rows[1]["status"] == "passed"
-        assert rows[2]["status"] == "waiting_video"
+        # 同上：换段后等视频看待办在（593 行同一断言），段行回 pending。
+        assert rows[2]["status"] == "pending"
         assert rows[3]["status"] == "pending"
         ledger_rows = ledger.read_director_rows(directory)
         assert [row["segment"] for row in ledger_rows
@@ -884,27 +1040,36 @@ def test_pack_verifies_segment_cache_and_names_deletions(director_app):
         session_id = _create(client)
         cache_directory = _cache_directory(tmp_path)
         # 打包前先把异片残留种进本会话的缓存目录（共用节点的真实形态）。
+        # #430 顺序翻面后打包发生在第 1 段通过之后：已通过段不核验是锁定口径
+        # （``cache_verify`` 头三条），种在第 1 段会被跳过、断言永远假绿在「跳过」
+        # 上——故改种到打包时仍未通过的第 2 段（声明起点 107，种 108 扰一帧），
+        # 验的仍是「对不上整套删＋三处同源点名」（#396 AC 本义不变）。
         foreign_meta = _plant_foreign_meta(
-            cache_directory, 1, prompt="异片残留词", start=1, end=107)
-        foreign_frames = cache_module_frames_path(cache_directory, 1)
+            cache_directory, 2, prompt="异片残留词", start=108, end=214)
+        foreign_frames = cache_module_frames_path(cache_directory, 2)
         foreign_frames.write_bytes(b"foreign-frames")
 
-        detail = _run_to_first_todo(client, session_id)
+        # #430 顺序翻面：三份段词齐后恢复步才发打包 job（helper 只到等视频），
+        # 用 ``_advance_to_pack`` 补齐 seg2 双门后等打包落地——核验/简报都在打包内。
+        _run_to_first_todo(client, session_id)
+        detail = _advance_to_pack(client, session_id, tmp_path)
 
         # 整套硬删：meta 与帧都不在（segment_cache_files 的终稿面）。
         assert not foreign_meta.exists()
         assert not foreign_frames.exists()
         # 段卡留痕：段行带点名（SegmentOut.cache_notice）。
-        row = _segment_row(detail, 1)
-        assert row["cache_notice"].startswith("第 1 段：打包时核验删除")
+        row = _segment_row(detail, 2)
+        assert row["cache_notice"].startswith("第 2 段：打包时核验删除")
         assert "已整套删除" in row["cache_notice"]
-        # 简报点名：director/briefing-01.md 含同一句原因。
-        briefing = (root / Path(session_id) / "director" / "briefing-01.md")
+        # 简报点名：director/briefing-02.md 含同一句原因。
+        briefing = (root / Path(session_id) / "director" / "briefing-02.md")
         assert briefing.is_file()
-        assert "第 1 段：打包时核验删除" in briefing.read_text(encoding="utf-8")
-        # 打包报告点名：pack job 的 detail 含删除句。
-        pack_jobs = [j for j in detail["jobs"] if j["kind"] == "pack"]
-        assert pack_jobs and "打包时核验段缓存：第 1 段" in pack_jobs[0]["detail"]
+        assert "第 2 段：打包时核验删除" in briefing.read_text(encoding="utf-8")
+        # 打包报告点名：打包报告落在执行打包的 job detail 里（恢复步判
+        # ``STEP_PACKING`` 时打包跑在当前 job 上、无独立 pack kind，#430 后
+        # 推进序经段循环续算——按报告句找承载 job，不按 kind 字面量）。
+        pack_jobs = [j for j in detail["jobs"] if "导演包已构建" in (j.get("detail") or "")]
+        assert pack_jobs and "打包时核验段缓存：第 2 段" in pack_jobs[0]["detail"]
 
 
 def cache_module_frames_path(cache_directory: Path, segment: int) -> Path:
@@ -917,12 +1082,14 @@ def test_pack_with_clean_cache_disk_names_no_deletion(director_app):
     app, root, tmp_path = director_app
     with workbench_client(app) as client:
         session_id = _create(client)
-        detail = _run_to_first_todo(client, session_id)
+        # #430 顺序翻面：打包要在三份段词齐后才发车，推进件到打包落地再量简报。
+        _run_to_first_todo(client, session_id)
+        detail = _advance_to_pack(client, session_id, tmp_path)
         # 没有种任何 meta：核验零删除，段行留痕为空。
         assert _segment_row(detail, 1)["cache_notice"] == ""
         briefing = (root / Path(session_id) / "director" / "briefing-01.md")
         assert "核验删除" not in briefing.read_text(encoding="utf-8")
-        pack_jobs = [j for j in detail["jobs"] if j["kind"] == "pack"]
+        pack_jobs = [j for j in detail["jobs"] if "导演包已构建" in (j.get("detail") or "")]
         assert "核验删除" not in pack_jobs[0]["detail"]
 
 
@@ -944,8 +1111,10 @@ def test_pack_with_unlocatable_cache_root_reports_unverified(director_app, monke
     app, root = _build_app(director_app[2], monkeypatch, runtime)
     with workbench_client(app) as client:
         session_id = _create(client)
-        detail = _run_to_first_todo(client, session_id)
-        pack_jobs = [j for j in detail["jobs"] if j["kind"] == "pack"]
+        # #430 顺序翻面：同上，定位不到根的核验在打包 job 内，推进到打包后量。
+        _run_to_first_todo(client, session_id)
+        detail = _advance_to_pack(client, session_id, director_app[2])
+        pack_jobs = [j for j in detail["jobs"] if "导演包已构建" in (j.get("detail") or "")]
         assert "未能核验段缓存" in pack_jobs[0]["detail"]
         briefing = (root / Path(session_id) / "director" / "briefing-01.md")
         assert "未能核验段缓存" in briefing.read_text(encoding="utf-8")

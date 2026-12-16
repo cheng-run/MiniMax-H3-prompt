@@ -62,20 +62,30 @@ def workbench(tmp_path, monkeypatch):
 
 
 def _run_to_completed(client: TestClient) -> str:
-    """建会话 → 推进到人工闸门 → approve → 阶段 2 收尾；返回 session_id。"""
+    """建会话 → 推进到人工闸门 → 两卡批准 → 收尾；返回 session_id。
+
+    #435 翻面：统一链两卡（镜头审＋词终审）逐张批准才 completed，旧单卡
+    「一卡 approve 直达」已删。推进件按 pending 种类逐张批到无闸门卡为止。
+    """
     session = client.post("/api/v1/sessions", json=_brief_body()).json()
     session_id = session["session_id"]
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     _wait_job(client, session_id, started.json()["job_id"])
-    detail = client.get(f"/api/v1/sessions/{session_id}").json()
-    pending = [item for item in detail["action_items"] if item["status"] == "pending"]
-    assert len(pending) == 1
-    resolved = client.post(
-        f"/api/v1/sessions/{session_id}/action-items/{pending[0]['item_id']}/resolve",
-        json={"decision": "approve"})
-    assert resolved.status_code == 202, resolved.text
-    _wait_job(client, session_id, resolved.json()["job_id"])
+    for _round in range(4):
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        pending = [item for item in detail["action_items"]
+                   if item["status"] == "pending"
+                   and item["kind"] in ("mainstream_shot_review",
+                                        "mainstream_prompt_review")]
+        if not pending:
+            break
+        resolved = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{pending[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert resolved.status_code == 202, resolved.text
+        if resolved.json() is not None:
+            _wait_job(client, session_id, resolved.json()["job_id"])
     final = client.get(f"/api/v1/sessions/{session_id}").json()
     assert final["status"] == "completed"
     return session_id
@@ -143,9 +153,13 @@ def test_artifact_created_event_is_recorded_with_the_registered_id(workbench):
                      if event["payload"]["name"] == "script.md"]
 
     # 整片出口删除后（#410/#412）阶段 2 不再登记交付物：这里钉阶段 1 的
-    # script.md 那一条，并同时钉已删三件套零事件——只翻期望不断言缺席，
+    # script.md 登记，并同时钉已删三件套零事件——只翻期望不断言缺席，
     # 半删状态（还发事件、接口没列）会从这条用例里漏出去。
-    assert len(script_events) == 1
+    # #435 翻面：统一链镜头审 approve 后续段重跑会再次登记 script.md
+    # （同 artifact_id、不同 job），事件恰两次且载荷逐字一致——旧「恰一次」
+    # 是单卡推进序下的计数，两卡序下按现行落盘面钉「两次同 id」。
+    assert len(script_events) == 2
+    assert script_events[0]["payload"] == script_events[1]["payload"]
     assert script_events[0]["session_id"] == session_id
     assert script_events[0]["seq"] <= detail["last_event_seq"]
     assert script_events[0]["payload"] == {

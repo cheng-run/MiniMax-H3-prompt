@@ -318,12 +318,16 @@ class _RecordingLLM:
 
 def test_fallback_resume_keeps_the_bridge_anchor_for_the_next_segment(
         tmp_path, monkeypatch, capsys):
-    """第 1 段通过后中断 → 续跑时第 2 段的**写段请求**必须仍带着第 1 段桥接帧的读图结果。
+    """第 1 段通过后中断 → 续跑时第 2 段的**写段请求**声明桥接帧交图事实（#419 翻面）。
 
     修复前：``_anchor_state`` 只写内存，``save_session`` 只在 ``_run_long_form`` 首尾各
     一次——续跑时账上已通过的那段不再过闸门（不再剥帧读图），而 state 里又没有这条锚，
     写段请求就退回「图片是唯一事实源」（issue #94 引入的回归）。修法是**每段通过后
     落盘**，让续跑零额外提问、零额外读图。
+
+    #419 后桥接帧读图描述不再回写进写段请求（关读图回写，ADR 0045 决定 4）：
+    本条改钉「落盘的锚还在 state 且续跑写段请求仍带桥接帧声明 + 纪律句、描述文本
+    不进请求」——落盘面（353 行断言）不变，翻的是出站断言一处。
     """
     gen, _ = _start_session(tmp_path)
     video = _make_fake_video(monkeypatch, tmp_path)
@@ -369,8 +373,11 @@ def test_fallback_resume_keeps_the_bridge_anchor_for_the_next_segment(
                                state=resumed.stage_state)
 
     assert recorder.requests, "续跑没有重写第 2 段？"
-    assert ANCHOR_DESC in recorder.requests[0], \
-        "续跑后第 2 段的写段请求丢了第 1 段桥接帧的读图描述"
+    # #419 翻面：桥接帧读图描述不进写段请求（关读图回写），交图事实声明与纪律句仍在。
+    assert ANCHOR_DESC not in recorder.requests[0], \
+        "桥接帧读图描述又回写进第 2 段的写段请求了（#419 已关）"
+    assert "图片是唯一事实源" in recorder.requests[0], \
+        "续跑后第 2 段的写段请求丢了桥接帧交图事实声明（锚落盘没接上写段面）"
     assert reads == [], "已通过段的桥接帧在续跑时被重新读图了（多付一次、并要求重交视频）"
     assert shot_ledger.read_shot_ledger(gen) != [], "第 1 段的通过行不该丢"
 
@@ -439,8 +446,11 @@ def test_v2_resume_keeps_the_bridge_anchor_for_the_next_segment(
                                   recorder, plans_from_cache=True)
 
     assert recorder.requests, "续跑没有重写第 2 段？"
-    assert ANCHOR_DESC in recorder.requests[0], \
-        "v2 续跑后第 2 段的写段请求丢了第 1 段桥接帧的读图描述"
+    # #419 翻面：同回退侧——描述文本不回写，交图事实声明在即证明锚接上了写段面。
+    assert ANCHOR_DESC not in recorder.requests[0], \
+        "v2 续跑后桥接帧读图描述又回写进写段请求了（#419 已关）"
+    assert "图片是唯一事实源" in recorder.requests[0], \
+        "v2 续跑后第 2 段的写段请求丢了桥接帧交图事实声明"
 
 
 def test_missing_table_with_timestamps_is_not_treated_as_unavailable(

@@ -195,8 +195,15 @@ def test_resume_stage1_with_all_nodes_done_still_reaches_the_loop(tmp_path, monk
     好几分钟）期间中断 → 会话停在 ``stage1_running`` 而链上已无下一节点。此前这条路径
     ``_resume_stage1`` 直接返回会话：提示词不展示、意见提不了，状态还一直挂在「可续接」上。
     """
+    # #435 翻面（本棒 #438）：链尾节点自 ``qc_sequence`` 起——``fl2va_frame_prompts``
+    # 已是链中节点（其后还有 PRE/逐镜/POST/SEQUENCE 三门与写词），摆它只测
+    # 「链中续跑」不是「节点全跑完」。真链尾摆法才走到 ``RESUME_EXHAUSTED``
+    # 不重跑图支（``wizard._resume_stage1``）；链常量从生产链派生，不另抄名单。
+    from minimax_h3_prompt.graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
+
     session = _session(tmp_path, status=session_store.STATUS_STAGE1_RUNNING,
-                       revisions=[_rev(1, EXISTING)], last_node="fl2va_frame_prompts")
+                       revisions=[_rev(1, EXISTING)],
+                       last_node=_MAIN_STREAM_STAGE1_CHAIN[-1])
     _scripted(monkeypatch, prompts=["1", NEW, ""], confirms=[True, False])
     requests = _fake_llm(monkeypatch)
     # 这条路径手上没有 run_stage1 的返回值 → 重出时**就地**建 model/agents，必须打桩：

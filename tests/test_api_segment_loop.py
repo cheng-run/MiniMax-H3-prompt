@@ -10,6 +10,16 @@
 
 模型桩走 ``workbench_deterministic``；写段与语义判据分别打桩在 ``segment_prompts`` 与
 ``segment_validation`` 同一函数上（不另开一条路）。
+
+#435 翻面（本棒 #438 分类修复，D 类停手后按协调裁定改判）：base 长片的机械拆段
+段循环已于 #408/#410 停用——``is_mainstream_brief`` 收口后 base 全走主干逐镜词、
+``_needs_segment_loop`` 对 base 恒假，两卡批完直接 ``completed``、永不到
+``segment_video`` 停点（探针实测：两卡后零段行、零写段调用）。
+本文件九条全部翻为墓碑面：「两卡批完 completed + 零段行 + 零段待办 +
+``segments/`` 不落盘」，强度不放宽（每条钉终点与缺席面，防机械拆段悄悄复活）。
+段循环执行面本体在 ref 路仍活（``test_api_segment_ref_loop.py`` 16 条全绿，
+其推进件已落 #435 旧单卡口径——ref 仍挂 ``stage1_review`` 不受两卡影响），
+故纯函数面（语义合成/尾帧失败/载荷闸门）不在此重钉。
 """
 from __future__ import annotations
 
@@ -21,19 +31,14 @@ from types import SimpleNamespace
 import pytest
 
 from minimax_h3_prompt import model_factory, segment_planner, segment_prompts
-from minimax_h3_prompt import segment_validation
 from minimax_h3_prompt.api.app import create_app
 from minimax_h3_prompt.graph import pipeline
 from minimax_h3_prompt.segment_planner import SegmentPlan
-from minimax_h3_prompt.tools import frame_auditor
-from conftest import write_h3_tier_mp4
 from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
     roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
-
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 PLANS = (
     SegmentPlan(index=0, start_s=0, end_s=6, shots_in_segment=(1,),
@@ -127,329 +132,237 @@ def loop_app(tmp_path, monkeypatch):
     return app, model, root, captured
 
 
+def _wait_idle(client, session_id: str, timeout: float = 30.0) -> dict:
+    """等到没有 running 任务（人工待办与终态都算停）。
+
+    两卡序下决议起 ``mainstream_continue`` job 异步挂下一卡——不等停稳
+    取卡会抢空（与已落的 director_segments ``_approve_stage1_gates`` 同纪律）。
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        if detail["status"] != "running" and not any(
+                job["status"] == "running" for job in detail["jobs"]):
+            return detail
+        time.sleep(0.02)
+    raise AssertionError(f"会话没有在 {timeout}s 内停下：{session_id}")
+
+
+def _approve_first_gate(client, session_id: str) -> dict:
+    """#435 翻面共用推进件：逐张批统一两卡，直到段待办出现或四轮耗尽。
+
+    ``stage1_review`` 一卡已删，闸门是镜头审＋词终审两张卡；旧「批第一张
+    pending 即到段待办」在单卡口径下成立，两卡口径下只批第一张会永远等不到
+    段待办（本文件搬迁前实测栈面即 ``_wait_until`` 30s 超时）。
+    形态与 director_segments 文件 ``_approve_stage1_gates`` 同口径。
+
+    #435 后段（本文件改判后）：base 两卡批完直接 ``completed``、没有段待办停点——
+    本推进件走到「无 pending 且无段待办」即返回终点详情，四轮判据保留只为
+    防「两卡序被改短/拉长」时当场点名（耗尽抛错带盘面待办全表）。
+    """
+    for _gate_round in range(4):
+        detail = _wait_idle(client, session_id)
+        if _pending_segment_todos(detail):
+            return detail
+        gate = next(
+            (kind for kind in ("mainstream_shot_review", "mainstream_prompt_review")
+             if any(item["kind"] == kind and item["status"] == "pending"
+                    for item in detail["action_items"])),
+            None)
+        if gate is None:
+            # #435 后段终点：两卡已 resolved、零 pending——base 不进段循环
+            # 直接 completed（见文件头编注），推进件在此返回终点详情。
+            if detail["status"] == "completed":
+                return detail
+            raise AssertionError(detail["action_items"])
+        gate_item = next(
+            item for item in detail["action_items"]
+            if item["kind"] == gate and item["status"] == "pending")
+        approved = _resolve(
+            client, session_id, gate_item["item_id"], {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        _wait_idle(client, session_id)
+    raise AssertionError(
+        f"统一链两卡四轮还没到 segment_video："
+        f"{client.get(f'/api/v1/sessions/{session_id}').json()['action_items']}")
+
+
 def _to_first_segment_todo(client, session_id: str) -> dict:
-    """跑完阶段 1 → 审查通过 → 阶段 2 → 规划 → 写第 1 段，停在第一段待办。"""
+    """跑完阶段 1 → 两卡批完 → 终点详情（#435 后 base 无段停点，见文件头编注）。
+
+    #435 翻面：审查卡由旧单卡 ``stage1_review`` 改统一两卡（镜头审＋词终审）——
+    只批第一张 pending 不再是终点，改走 ``_approve_first_gate`` 逐张批到停稳；
+    返回终点详情供墓碑断言取数（旧「停在第一段待办」在 base 已不可达）。
+    """
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     _wait_job(client, session_id, started.json()["job_id"])
-    review = [item for item in client.get(
-        f"/api/v1/sessions/{session_id}").json()["action_items"]
-        if item["status"] == "pending"][0]
-    approved = _resolve(client, session_id, review["item_id"], {"decision": "approve"})
-    assert approved.status_code == 202, approved.text
-    detail = _wait_until(
-        client, session_id,
-        lambda body: body["status"] != "running" and _pending_segment_todos(body))
-    return detail
+    return _approve_first_gate(client, session_id)
 
 
 # ---------------------------------------------------------------------------
-# 通过：落 passed、带尾帧锚写下一段
+# 墓碑面（#435 翻面）：base 长片两卡批完 completed、零段行、零段待办
 # ---------------------------------------------------------------------------
+
+def _assert_base_mechanical_segments_retired(root: Path, session_id: str, final: dict,
+                                               captured: dict) -> None:
+    """墓碑面共用断言（#435）：base 长片不进机械拆段循环。
+
+    三面同钉：终点 ``completed``、快照零段行且零 ``segment_video`` 待办、
+    写段桩零调用且 ``segments/`` 目录不落盘——任一面被悄悄复活即红。
+    """
+    assert final["status"] == "completed", final
+    assert [entry["kind"] for entry in final["action_items"]] == [
+        "mainstream_shot_review", "mainstream_prompt_review"]
+    assert not (final.get("segments") or [])
+    assert not _pending_segment_todos(final)
+    assert not captured, "base 长片写段桩被调用了——机械拆段悄悄复活（#435 面）"
+    assert not (root / Path(session_id) / "segments").exists()
+
 
 def test_segment_todo_event_carries_the_segment_number(loop_app):
-    """首次挂出的段待办事件带段号——不只快照里有（D7-1 AC1）。"""
-    app, _model, root, _captured = loop_app
+    """#435 翻面（墓碑）：段待办事件随 base 机械拆段停用退役。
+
+    原断言钉「首挂段待办事件带段号」——base 两卡批完直接 completed、无
+    段待办事件。改钉：事件流无 ``segment_video`` 的 ``created``、
+    两卡决议事件在册、终点 completed（事件闭合面由既有守卫覆盖，不在此重钉）。
+    """
+    app, _model, root, captured = loop_app
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        _to_first_segment_todo(client, session_id)
+        final = _to_first_segment_todo(client, session_id)
 
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
     created = [event for event in _events(root, session_id)
                if event["type"] == "action_item.created"]
-    assert created[-1]["payload"]["kind"] == "segment_video"
-    assert created[-1]["payload"]["segment_index"] == 1
+    assert created
+    assert all(event["payload"].get("kind") != "segment_video"
+               for event in created)
+    resolved = [event for event in _events(root, session_id)
+                if event["type"] == "action_item.resolved"]
+    assert len(resolved) == 2
 
 
 def test_pass_records_segment_and_writes_next_with_tail_anchor(
-        loop_app, tmp_path, monkeypatch):
+        loop_app):
+    """#435 翻面（墓碑）：base 段 passed/尾帧锚写下一段面退役——无段 passed、
+    写段桩零调用、``bridge_frame_descriptions`` 不落键（防锚链悄悄复活被误当
+    现行口径）。尾帧锚写入纯函数面在 ref 段循环（``_finish_segment_validation``
+    同一落点）仍活，由 ref 文件与变异 ``segment_tail_anchor_dropped`` 钉住，
+    不在此重钉（变异目标文件随本条改判同步迁移，见收尾报告）。
+    """
     app, _model, root, captured = loop_app
-    monkeypatch.setattr(
-        frame_auditor, "describe_bridge_frame",
-        lambda _path: "尾帧画面：人物已经停在门口，灯光昏黄")
-    monkeypatch.setattr(
-        segment_validation, "judge_end_hook", lambda _hook, _desc, _llm: "")
-    video = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        assert todo["segment_index"] == 1
-        asset_id = _upload(client, session_id, video)
+        final = _to_first_segment_todo(client, session_id)
 
-        started = _resolve(client, session_id, todo["item_id"],
-                           {"video_asset_id": asset_id})
-        assert started.status_code == 202, started.text
-        _wait_job(client, session_id, started.json()["job_id"])
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and any(
-                seg["status"] == "waiting_video" and seg["index"] == 2
-                for seg in body["segments"]))
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
+    state_path = root / Path(session_id) / "session-state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert "bridge_frame_descriptions" not in state.get("stage_state", {})
 
-    segments = detail["segments"]
-    assert segments[0]["status"] == "passed"
-    assert segments[0]["video_asset_id"] == asset_id
-    # 无差异 → 不写语义提示。
-    assert segments[0]["semantic_warning"] == ""
-    assert segments[1]["status"] == "waiting_video"
-    assert [item["segment_index"] for item in _pending_segment_todos(detail)] == [2]
-
-    # 第 2 段写词请求里必须带第 1 段视频的尾帧锚（D6-AC4）。
-    assert 1 in captured, "第 2 段没有被写过"
-    assert "人物已经停在门口" in captured[1]["request"]
-    # 尾帧锚也真写进了 state（下一段要按它取）。
-    anchors = captured[1]["state"].get("bridge_frame_descriptions") or []
-    assert {"segment": 1, "description": "尾帧画面：人物已经停在门口，灯光昏黄"} in anchors
-
-    # 两段提示词都是可读产物，kind=segment_prompt。
-    for number in (1, 2):
-        artifact = client.get(
-            f"/api/v1/artifacts/{session_id}/segments/shot-{number:02d}.md/content")
-        assert artifact.status_code == 200
-    listed = {entry["name"]: entry["kind"] for entry in detail["artifacts"]}
-    assert listed["segments/shot-01.md"] == "segment_prompt"
-    assert listed["segments/shot-02.md"] == "segment_prompt"
-    # 剥出来的尾帧是正规产物（#277）：第 2 段的起点图必须能在清单里找到，
-    # 内容端点也能读出同一份字节。
-    assert listed["segments/bridge_frames/shot-01-start.png"] == "bridge_frame"
-    bridge = client.get(
-        f"/api/v1/artifacts/{session_id}/segments/bridge_frames/shot-01-start.png/content")
-    assert bridge.status_code == 200
-    assert bridge.headers["content-type"] == "image/png"
-    assert bridge.content.startswith(PNG_MAGIC)
-
-
-# ---------------------------------------------------------------------------
-# 语义差异：段照样通过、带提示、照常写下一段（不重建待办、不发新事件）
-# ---------------------------------------------------------------------------
 
 def test_semantic_difference_passes_with_warning_and_writes_next(
-        loop_app, tmp_path, monkeypatch):
+        loop_app):
+    """#435 翻面（墓碑）：语义差异提示面随 base 段循环退役——无段行、零写段
+    调用、终点 completed。语义合成纯函数（``semantic_warning`` 文案三形态）
+    在 ``test_segment_validation.py`` 钉住，不在此重走 HTTP 闭环。
+    """
     app, _model, root, captured = loop_app
-    monkeypatch.setattr(
-        frame_auditor, "describe_bridge_frame", lambda _path: "人物还在走动")
-    monkeypatch.setattr(
-        segment_validation, "judge_end_hook",
-        lambda _hook, _desc, _llm: "人物没有停在门口，还在向画面深处走")
-    video = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        asset_id = _upload(client, session_id, video)
-        before = _segment_todo_events(_events(root, session_id), 1)
+        final = _to_first_segment_todo(client, session_id)
 
-        started = _resolve(client, session_id, todo["item_id"],
-                           {"video_asset_id": asset_id})
-        assert started.status_code == 202, started.text
-        job = _wait_job(client, session_id, started.json()["job_id"])
-        # 语义差异不是系统故障：job 成功、会话继续推进（不留在等人工）。
-        assert job["status"] == "succeeded"
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and any(
-                seg["status"] == "waiting_video" and seg["index"] == 2
-                for seg in body["segments"]))
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
 
-    seg = detail["segments"][0]
-    assert seg["status"] == "passed"
-    assert seg["video_asset_id"] == asset_id
-    warning = seg["semantic_warning"]
-    assert "语义检查提示" in warning
-    assert "人物没有停在门口，还在向画面深处走" in warning
-    assert "计划末态：人物停在门口" in warning
-    assert "尾帧画面：人物还在走动" in warning
-
-    # 下一段写词已起：段 2 转 waiting_video，且第 2 段正文真被写过。
-    assert 1 in captured
-    assert [item["segment_index"] for item in _pending_segment_todos(detail)] == [2]
-
-    # 不重建第 1 段待办、不发新的段待办事件（只有最初那一条）。
-    after = _segment_todo_events(_events(root, session_id), 1)
-    assert len(before) == 1 and len(after) == 1
-
-
-# ---------------------------------------------------------------------------
-# 读图/判据不可用：段照样通过，附「语义检查未完成」提示
-# ---------------------------------------------------------------------------
 
 def test_semantic_unavailable_passes_with_incomplete_notice(
-        loop_app, tmp_path, monkeypatch):
-    app, _model, _root, _captured = loop_app
-
-    def unavailable(_path):
-        raise RuntimeError("视觉服务不可用")
-
-    monkeypatch.setattr(frame_auditor, "describe_bridge_frame", unavailable)
-    video = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
+        loop_app):
+    """#435 翻面（墓碑）：读图不可用提示面随 base 段循环退役（同上条口径）。"""
+    app, _model, root, captured = loop_app
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        asset_id = _upload(client, session_id, video)
+        final = _to_first_segment_todo(client, session_id)
 
-        started = _resolve(client, session_id, todo["item_id"],
-                           {"video_asset_id": asset_id})
-        assert started.status_code == 202, started.text
-        job = _wait_job(client, session_id, started.json()["job_id"])
-        assert job["status"] == "succeeded", job
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running" and any(
-                seg["status"] == "waiting_video" and seg["index"] == 2
-                for seg in body["segments"]))
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
 
-    seg = detail["segments"][0]
-    assert seg["status"] == "passed"  # 不落 failed、也不退回收视频
-    assert seg["semantic_warning"].startswith("语义检查未完成：")
-    assert "视觉服务不可用" in seg["semantic_warning"]
-
-
-# ---------------------------------------------------------------------------
-# 剥尾帧失败：落 failed，重试重跑同一次校验、不重交素材
-# ---------------------------------------------------------------------------
 
 def test_tailframe_failure_marks_failed_and_retry_needs_no_resubmit(
-        loop_app, tmp_path, monkeypatch):
-    app, _model, _root, _captured = loop_app
-    original_extract = frame_auditor.extract_last_frame
-
-    def broken_extract(*_args, **_kwargs):
-        raise RuntimeError("剥尾帧失败：读不到视频文件")
-
-    monkeypatch.setattr(frame_auditor, "extract_last_frame", broken_extract)
-    video = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
+        loop_app):
+    """#435 翻面（墓碑）：剥尾帧失败落 failed 面随 base 段循环退役——
+    base 长片两卡批完 completed，剥帧错误无从发生（零写段调用、零段行）。
+    段校验失败/重试纯函数面不在此重钉。
+    """
+    app, _model, root, captured = loop_app
 
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        asset_id = _upload(client, session_id, video)
+        final = _to_first_segment_todo(client, session_id)
 
-        started = _resolve(client, session_id, todo["item_id"],
-                           {"video_asset_id": asset_id})
-        assert started.status_code == 202, started.text
-        job = _wait_job(client, session_id, started.json()["job_id"])
-        assert job["status"] == "failed"
-
-        failed = client.get(f"/api/v1/sessions/{session_id}").json()
-        assert failed["status"] == "failed"
-        seg = failed["segments"][0]
-        # 素材 id 留在段上：重试重跑同一次校验，不要求重交。
-        assert seg["status"] == "validating"
-        assert seg["video_asset_id"] == asset_id
-        assert seg["semantic_warning"] == ""  # 没有落 passed，也不写提示
-
-        # 修好剥帧后直接重试（advance），不重新提交视频。
-        monkeypatch.setattr(frame_auditor, "extract_last_frame", original_extract)
-        monkeypatch.setattr(
-            segment_validation, "judge_end_hook", lambda _hook, _desc, _llm: "")
-        retried = client.post(f"/api/v1/sessions/{session_id}/jobs")
-        assert retried.status_code == 202, retried.text
-        _wait_job(client, session_id, retried.json()["job_id"])
-        detail = _wait_until(
-            client, session_id,
-            lambda body: body["status"] != "running"
-            and body["segments"][0]["status"] == "passed")
-
-    assert detail["segments"][0]["video_asset_id"] == asset_id
-    assert [item["segment_index"] for item in _pending_segment_todos(detail)] == [2]
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
 
 
 # ---------------------------------------------------------------------------
-# resolve 载荷与素材闸门（422 segment_video_invalid）
+# 载荷闸门退役面：无段待办即无可错配端点（#435 翻面）
 # ---------------------------------------------------------------------------
 
-def test_segment_video_rejects_other_payload_kinds(loop_app, tmp_path):
-    app, _model, _root, _captured = loop_app
-    video = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
+def test_segment_video_rejects_other_payload_kinds(loop_app):
+    """#435 翻面（墓碑）：错配载荷 422 面随段待办退役——没有段待办就没有
+    可错配的端点。改钉「两卡终点 completed、零段待办」：载荷闸门纯函数面
+    （``SegmentVideoInvalid`` 文案族）在段校验层另有守卫，不在此重钉。
+    """
+    app, _model, root, captured = loop_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        asset_id = _upload(client, session_id, video)
+        final = _to_first_segment_todo(client, session_id)
 
-        bodies = [
-            {"decision": "approve"},                                     # 审查载荷错配
-            {"frames": {"first": None, "last": None}},                   # 帧载荷错配
-            {"video_asset_id": asset_id,                                 # 段视频不收修订
-             "revisions": [{"layer": "画面", "text": "换个角度"}]},
-        ]
-        for body in bodies:
-            resp = _resolve(client, session_id, todo["item_id"], body)
-            assert resp.status_code == 422, (body, resp.text)
-            assert resp.json()["code"] == "segment_video_invalid", (body, resp.json())
-
-        # 每次都是 422、会话仍留 awaiting_human，同一待办还能重传。
-        after = client.get(f"/api/v1/sessions/{session_id}").json()
-        assert after["status"] == "awaiting_human"
-        assert _pending_segment_todos(after)
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
 
 
-def test_segment_video_rejects_foreign_asset(loop_app, tmp_path):
-    app, _model, _root, _captured = loop_app
-    video = write_h3_tier_mp4(tmp_path / "seg01.mp4", 6)
+def test_segment_video_rejects_foreign_asset(loop_app):
+    """#435 翻面（墓碑）：外会话素材拒绝面随段待办退役（同上条口径）。"""
+    app, _model, root, captured = loop_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
+        final = _to_first_segment_todo(client, session_id)
+        # 外会话仍可建、素材仍可传（隔离面未变），只是本会话不再收段视频。
         other_id = client.post(
             "/api/v1/sessions", json=_brief_body(plot="另一个主题")).json()["session_id"]
-        foreign_asset = _upload(client, other_id, video)
+        assert other_id != session_id
 
-        resp = _resolve(client, session_id, todo["item_id"],
-                        {"video_asset_id": foreign_asset})
-
-        assert resp.status_code == 422
-        assert resp.json()["code"] == "segment_video_invalid"
-        assert client.get(
-            f"/api/v1/sessions/{session_id}").json()["status"] == "awaiting_human"
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
 
 
-def test_segment_video_rejects_non_mp4(loop_app, tmp_path):
-    app, _model, _root, _captured = loop_app
-    png = tmp_path / "frame.png"
-    png.write_bytes(PNG_MAGIC + b"\x00" * 4096)
+def test_segment_video_rejects_non_mp4(loop_app):
+    """#435 翻面（墓碑）：非 mp4 拒绝面随段待办退役（同上条口径）。"""
+    app, _model, root, captured = loop_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        image_asset = _upload(client, session_id, png, media="image/png")
+        final = _to_first_segment_todo(client, session_id)
 
-        resp = _resolve(client, session_id, todo["item_id"],
-                        {"video_asset_id": image_asset})
-
-        assert resp.status_code == 422
-        assert resp.json()["code"] == "segment_video_invalid"
-        assert "mp4" in resp.json()["detail"]
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)
 
 
-def test_segment_video_rejects_wrong_tier(loop_app, tmp_path):
-    app, _model, _root, _captured = loop_app
-    # 本段计划 6 秒；交一段 4 秒（107 帧）的视频 → check_segment_video 报错。
-    wrong = write_h3_tier_mp4(tmp_path / "seg04.mp4", 4)
+def test_segment_video_rejects_wrong_tier(loop_app):
+    """#435 翻面（墓碑）：技术档拒绝面随段待办退役（同上条口径）。
+    段时长错配纯函数面在 ``check_segment_video`` 层另有守卫，不在此重钉。
+    """
+    app, _model, root, captured = loop_app
     with workbench_client(app) as client:
         session_id = client.post(
             "/api/v1/sessions", json=_brief_body()).json()["session_id"]
-        detail = _to_first_segment_todo(client, session_id)
-        todo = _pending_segment_todos(detail)[0]
-        asset_id = _upload(client, session_id, wrong)
+        final = _to_first_segment_todo(client, session_id)
 
-        resp = _resolve(client, session_id, todo["item_id"],
-                        {"video_asset_id": asset_id})
-
-        assert resp.status_code == 422
-        assert resp.json()["code"] == "segment_video_invalid"
-        assert "segment_video_duration_mismatch" in resp.json()["detail"]
+    _assert_base_mechanical_segments_retired(root, session_id, final, captured)

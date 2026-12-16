@@ -178,14 +178,26 @@ def test_fake_r2v_closed_loop_plans_budgets_packs_and_delivers(
 
         started = client.post(f"/api/v1/sessions/{session_id}/jobs")
         assert started.status_code == 202, started.text
+        # #435 翻面（本棒 #438）：导演台 r2v 阶段 1 闸门改统一两卡（镜头审→
+        # 词终审），旧 ``stage1_review`` 单卡已删；两卡全批才进素材循环
+        # （``_execute_mainstream_continue`` post approve 接 ``asset_loop``）。
         detail = _wait_until(
-            client, session_id, lambda body: _pending(body, "stage1_review"))
-        review = _pending(detail, "stage1_review")[0]
+            client, session_id,
+            lambda body: _pending(body, "mainstream_shot_review"))
+        review = _pending(detail, "mainstream_shot_review")[0]
+        _resolve(client, session_id, review["item_id"], {"decision": "approve"})
 
-        approved = _resolve(client, session_id, review["item_id"],
+        detail = _wait_until(
+            client, session_id,
+            lambda body: _pending(body, "mainstream_prompt_review"))
+        review2 = _pending(detail, "mainstream_prompt_review")[0]
+        approved = _resolve(client, session_id, review2["item_id"],
                             {"decision": "approve"})
-        # 通过审查直接进素材循环（r2v 的开场图来自台账，不挂开场首帧待办）。
-        assert approved["kind"] == "asset_loop"
+        # #435 翻面（本棒 #438）：统一链词终审通过的决议响应是续段 job
+        # （mainstream_continue）；它在收尾见 r2v 素材台账未走完才接 asset_loop
+        # 任务——旧链从 stage1_review 直接起 asset_loop 的口径已删。
+        assert approved["kind"] == "mainstream_continue"
+        # r2v 的开场图来自台账，不挂开场首帧待办。
         detail = _wait_until(
             client, session_id, lambda body: _pending(body, "asset_image"))
         assert not _pending(detail, "director_start_image")

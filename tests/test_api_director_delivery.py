@@ -173,10 +173,28 @@ def _start_stage1(client, session_id: str) -> None:
         client, session_id, started.json()["job_id"])["status"] == "succeeded"
 
 
+def _approve_stage1_gates(client, session_id: str) -> None:
+    """统一链两卡逐张批准到开场交图卡出现（#435 翻面共用推进件）。"""
+    for _round in range(4):
+        if _pending(_detail(client, session_id), "director_start_image"):
+            return
+        gate = next(
+            (kind for kind in ("mainstream_shot_review", "mainstream_prompt_review")
+             if _pending(_detail(client, session_id), kind)), None)
+        assert gate is not None, _detail(client, session_id)["action_items"]
+        approved = _resolve(
+            client, session_id,
+            _pending(_detail(client, session_id), gate)[0]["item_id"],
+            {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        _wait_idle(client, session_id)
+    raise AssertionError(
+        f"统一链两卡四轮还没到开场交图卡：{_detail(client, session_id)['action_items']}")
+
+
 def _submit_start_image(client, session_id: str) -> None:
-    review = _pending(_detail(client, session_id), "stage1_review")[0]
-    approved = _resolve(client, session_id, review["item_id"], {"decision": "approve"})
-    assert approved.status_code == 202, approved.text
+    # #435 翻面：统一链两卡先批完才出开场交图卡（旧单卡 stage1_review 已删）。
+    _approve_stage1_gates(client, session_id)
     start_todo = _pending(_detail(client, session_id), "director_start_image")[0]
     start = _upload(client, session_id, "start.png", _png(), "image/png")
     submitted = _resolve(client, session_id, start_todo["item_id"], {
@@ -184,6 +202,15 @@ def _submit_start_image(client, session_id: str) -> None:
     assert submitted.status_code == 202, submitted.text
     assert _wait_job(
         client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
+    # #430 双门：阶段 2 收尾闸挂首帧词审批卡时先批掉（切镜段），序与
+    # ``test_api_director_segments`` 同口径——交付链只量交付面，批卡是必经面。
+    detail = _wait_idle(client, session_id)
+    if _pending(detail, "director_firstframe_review"):
+        todo = _pending(detail, "director_firstframe_review")[0]
+        approved = _resolve(client, session_id, todo["item_id"],
+                            {"decision": "approve"})
+        assert approved.status_code == 202, approved.text
+        _wait_idle(client, session_id)
 
 
 def _submit_video(client, session_id: str, payload: bytes, name: str) -> None:
@@ -197,8 +224,36 @@ def _submit_video(client, session_id: str, payload: bytes, name: str) -> None:
         client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
 
 
+def _approve_frame_review(client, session_id: str, kind: str,
+                          segment_index: int) -> None:
+    """批准一张段帧词审批卡并等停（#430 双门，与 segments 文件同口径）。
+
+    段 job 产词后卡是异步挂出的：先等到卡出现再批（``_wait_idle`` 只看
+    job 不在跑、词步 job 的收尾还没把卡落盘时会抢空）——轮询等卡是到达
+    批卡的必经等待，不放松断言（卡不到即超时红）。
+    """
+    import time
+
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        if _pending(_detail(client, session_id), kind):
+            break
+        time.sleep(0.02)
+    todo = _pending(_detail(client, session_id), kind)[0]
+    assert todo["segment_index"] == segment_index, todo
+    approved = _resolve(client, session_id, todo["item_id"], {"decision": "approve"})
+    assert approved.status_code == 202, approved.text
+    assert approved.json() is None, approved.json()
+    _wait_idle(client, session_id)
+
+
 def _submit_segment_image(client, session_id: str) -> None:
+    # #430 双门序：首帧词在交开场图后已批（``_submit_start_image`` 收尾闸），
+    # 这里只走「交段图 → 尾帧词批准 → 等视频」后半（交付链与 segments 同口径去重）。
     detail = _wait_idle(client, session_id)
+    if _pending(detail, "director_firstframe_review"):
+        _approve_frame_review(client, session_id, "director_firstframe_review", 2)
+        detail = _wait_idle(client, session_id)
     todo = _pending(detail, "director_segment_image")[0]
     asset = _upload(client, session_id, "cut.png", _png(), "image/png")
     submitted = _resolve(client, session_id, todo["item_id"], {
@@ -206,6 +261,8 @@ def _submit_segment_image(client, session_id: str) -> None:
     assert submitted.status_code == 202, submitted.text
     assert _wait_job(
         client, session_id, submitted.json()["job_id"])["status"] == "succeeded"
+    _wait_idle(client, session_id)
+    _approve_frame_review(client, session_id, "director_tailframe_review", 2)
 
 
 def _run_to_all_passed(client, session_id: str, tmp_path: Path) -> dict:
@@ -217,7 +274,8 @@ def _run_to_all_passed(client, session_id: str, tmp_path: Path) -> dict:
     # 第 2 段（切镜）：先交段首图，再交**合并导出**（前 2 段累计 214）。
     _submit_segment_image(client, session_id)
     _submit_video(client, session_id, _mp4(tmp_path, 214, "s2"), "s2.mp4")
-    # 第 3 段（收尾）：单段导出 119。
+    # 第 3 段（收尾）：尾帧词须先批（#430）才等视频，再交单段导出 119。
+    _approve_frame_review(client, session_id, "director_tailframe_review", 3)
     _submit_video(client, session_id, _mp4(tmp_path, 119, "s3"), "s3.mp4")
     return _wait_idle(client, session_id)
 

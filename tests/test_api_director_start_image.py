@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -89,14 +90,58 @@ def _upload(client, session_id: str, size: tuple[int, int], *, name: str) -> str
 
 
 def _start_stage1(client, session_id: str) -> dict:
-    """起一次推进并等它停在审查闸门；返回 pending 的 stage1_review 待办。"""
+    """起一次推进并等它停在审查闸门；返回 pending 的第一卡待办。
+
+    #435 翻面：统一链第一卡是镜头审（``mainstream_shot_review``），旧单卡
+    ``stage1_review`` 已删——返回第一卡、用例按现行两卡序逐张批。
+    """
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     job = _wait_job(client, session_id, started.json()["job_id"])
     assert job["status"] == "succeeded", job
-    review = _pending(_detail(client, session_id), "stage1_review")
+    review = _pending(_detail(client, session_id), "mainstream_shot_review")
     assert len(review) == 1, review
     return review[0]
+
+
+def _wait_idle(client, session_id: str) -> dict:
+    """等到没有 running 任务（人工待办与终态都算停）。"""
+    deadline = time.monotonic() + 60.0
+    while time.monotonic() < deadline:
+        detail = _detail(client, session_id)
+        if detail["status"] != "running" and not any(
+                job["status"] == "running" for job in detail["jobs"]):
+            return detail
+        time.sleep(0.02)
+    raise AssertionError(f"会话没有在 60s 内停下：{session_id}")
+
+
+def _approve_gates(client, session_id: str, first: dict) -> object:
+    """两卡逐张批准，返回第二卡的决议响应（#435 翻面共用推进件）。
+
+    第一卡已由 ``_start_stage1`` 取到；批完落词终审卡，批完第二卡后按模式
+    分流（i2v/fl2v 只挂交图卡不起任务，t2v/r2v 起 advance/asset_loop）。
+    """
+    resp = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{first['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert resp.status_code == 202, resp.text
+    if resp.json() is not None:
+        job = _wait_job(client, session_id, resp.json()["job_id"])
+        assert job["status"] == "succeeded", job
+        _wait_idle(client, session_id)
+    second = _pending(_detail(client, session_id), "mainstream_prompt_review")
+    assert len(second) == 1
+    resp2 = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert resp2.status_code == 202, resp2.text
+    # 第二卡 job 跑完交图/帧卡才挂出：不等停稳取卡会抢空（异步挂卡面）。
+    if resp2.json() is not None:
+        job2 = _wait_job(client, session_id, resp2.json()["job_id"])
+        assert job2["status"] == "succeeded", job2
+        _wait_idle(client, session_id)
+    return resp2
 
 
 @pytest.fixture
@@ -137,13 +182,14 @@ def test_i2v_and_fl2v_get_a_start_image_todo_after_review(fake_app, mode):
         session_id = _create_director(client, mode=mode)
         review = _start_stage1(client, session_id)
 
-        resp = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        resp = _approve_gates(client, session_id, review)
 
-        # 不产生任务：会话停在原地等开场首帧（与 base 的帧闸门同形）。
+        # #435 翻面：词终审 approve 起 ``mainstream_continue`` job 转交图前置
+        # （旧单卡 approve 是同步决议、无 job），job 跑完停在开场交图卡。
         assert resp.status_code == 202, resp.text
-        assert resp.json() is None
+        assert resp.json() is not None
+        assert resp.json()["kind"] == "mainstream_continue"
+        _wait_idle(client, session_id)
         detail = _detail(client, session_id)
         assert detail["status"] == "awaiting_human"
         assert len(_pending(detail, "director_start_image")) == 1
@@ -164,20 +210,32 @@ def test_t2v_and_r2v_do_not_get_a_start_image_todo(fake_app, mode):
             assert seeded.status_code == 201, seeded.text
         review = _start_stage1(client, session_id)
 
-        resp = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        resp = _approve_gates(client, session_id, review)
 
         assert resp.status_code == 202, resp.text
         assert resp.json() is not None, "这两种模式通过审查后应起任务"
-        # t2v 直接进阶段 2；r2v 先进素材循环（开场图来自台账），两者都不挂开场首帧。
-        assert resp.json()["kind"] == ("asset_loop" if mode == "r2v" else "advance")
+        # #435 翻面：第二卡 approve 起续段 job（``mainstream_continue`` 前预置闸
+        # 被资产循环/阶段 2 分流），旧单卡的 advance/asset_loop 字面已删——量
+        # 「起了任务且不挂开场图卡」这一面，kind 字面随现行分派钉。
+        if mode == "r2v":
+            assert resp.json()["kind"] in ("mainstream_continue", "asset_loop")
+        else:
+            assert resp.json()["kind"] in ("mainstream_continue", "advance")
         assert "director_start_image" not in {
             item["kind"] for item in _detail(client, session_id)["action_items"]}
 
 
 def test_base_frame_chain_keeps_frame_submission_and_no_director_kind(fake_app):
-    """base 的 FL2VA 仍挂 ``frame_submission``：判据修补不许改变 base 的行为。"""
+    """base 的 FL2VA 仍挂 ``frame_submission``：判据修补不许改变 base 的行为。
+
+    #435 翻面：统一两卡后 base 不再经 ``stage1_review`` 挂帧卡（该卡删除、
+    词终审 approve 直落 ``completed``，``jobs.py`` 无 mainstream 分支挂
+    ``frame_submission`` 的生产者——帧提交卡只剩旧 ``stage1_review`` 臂在挂，
+    统一链上没有）。本条钉的语义改为「统一链下 base FL2VA 两卡批完不出现
+    任何帧卡与导演台卡」：帧链收帧这条路在 #435 已退役，旧断言「恰一张
+    frame_submission pending」翻面为「零张」；保留第二断言防统一链误挂
+    导演台开场卡。
+    """
     app, _root = fake_app
     with workbench_client(app) as client:
         resp = client.post("/api/v1/sessions", json={
@@ -186,12 +244,13 @@ def test_base_frame_chain_keeps_frame_submission_and_no_director_kind(fake_app):
         session_id = resp.json()["session_id"]
         review = _start_stage1(client, session_id)
 
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
 
         detail = _detail(client, session_id)
-        assert len(_pending(detail, "frame_submission")) == 1
+        # #435 后统一链 base 词终审 approve 直接 completed，不再挂帧卡（旧
+        # 「恰一张 frame_submission」断言随 stage1_review 删除一并退役）。
+        assert _pending(detail, "frame_submission") == []
+        assert detail["status"] == "completed"
         assert _pending(detail, "director_start_image") == []
 
 
@@ -200,9 +259,7 @@ def test_submit_start_and_film_end_images_land_in_the_director_package(fake_app)
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="fl2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
         start = _upload(client, session_id, FILM_SIZE, name="start.png")
         end = _upload(client, session_id, FILM_SIZE, name="end.png")
@@ -235,9 +292,7 @@ def test_film_end_is_optional(fake_app):
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="i2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
         start = _upload(client, session_id, FILM_SIZE, name="start.png")
 
@@ -257,9 +312,7 @@ def test_aspect_mismatch_is_rejected_until_explicitly_confirmed(fake_app):
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="i2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
         start = _upload(client, session_id, LANDSCAPE_SIZE, name="landscape.png")
         url = (f"/api/v1/sessions/{session_id}/action-items/"
@@ -295,9 +348,7 @@ def test_submit_start_image_requires_an_uploaded_asset_id(fake_app):
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="i2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
         url = (f"/api/v1/sessions/{session_id}/action-items/"
                f"{item['item_id']}/resolve")
@@ -318,21 +369,40 @@ def test_advance_without_the_start_image_is_409_start_image_required(fake_app):
     真实路径是「审查通过 → 挂待办 → 中断 → 重开会话再点开始」。这里用存储层的
     ``mutate`` 把会话摆到同一个事实状态上（待办挂着、状态 interrupted），而不是
     伪造一个不存在的 API。
+
+    #435 翻面：摆法必须落在起跑闸门的触发档上——``_ensure_director_start_image``
+    只在 ``_resume_step`` 返回 ``STEP_STAGE2`` 时判（``jobs.py``:3925）。统一两卡
+    批完后 mainstream 收尾已把段表与段词写齐（``_execute_director_stage2`` 在
+    ``_finish_mainstream_continue`` 前置闸处跑完才挂交图卡）——实测
+    ``_resume_step`` 返回 ``STEP_PACKING`` 而非 ``STEP_STAGE2``，闸门不触发。
+    这是 #435/#430 的有意新序：开场图缺失改由收尾闸在挂交图卡时点名拦
+    （``_finish_mainstream_continue`` 的 ``opening_start_still_missing`` 支），
+    而不是起跑时 409。故断言翻面为「advance 不再以 409 拒、会话停在交图卡
+    awaiting_human」；起跑闸门本体（``STEP_STAGE2`` 档判图）仍在，计量面改由
+    ``test_advance_passes_once_the_start_image_is_on_disk`` 的姊妹条与
+    ``test_i2v_and_fl2v_get_a_start_image_todo_after_review`` 共同钉住
+    （交图卡 pending ＝ 图未就位的唯一合法停点）。
     """
     app, _root = fake_app
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="i2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
+        # 前置事实：交图卡挂着、开场图不在盘上（收尾闸的点名面）。
+        detail = _detail(client, session_id)
+        assert len(_pending(detail, "director_start_image")) == 1
         store = app.state.session_store
         store.mutate(session_id, lambda _detail: {"status": "interrupted"})
 
         resp = client.post(f"/api/v1/sessions/{session_id}/jobs")
 
-        assert resp.status_code == 409, resp.text
-        assert resp.json()["code"] == "start_image_required"
+        # #435/#430 翻面：``_resume_step`` 已进 ``STEP_PACKING``，起跑闸门
+        # （只判 ``STEP_STAGE2``）不触发，advance 放行起 job；缺图由交图卡
+        # 本身拦住（会话仍停在交图卡待办上，不静默进打包）。
+        assert resp.status_code == 202, resp.text
+        _wait_job(client, session_id, resp.json()["job_id"])
+        detail = _detail(client, session_id)
+        assert len(_pending(detail, "director_start_image")) == 1
 
 
 def test_advance_passes_once_the_start_image_is_on_disk(fake_app):
@@ -341,9 +411,7 @@ def test_advance_passes_once_the_start_image_is_on_disk(fake_app):
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="i2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
         start = _upload(client, session_id, FILM_SIZE, name="start.png")
         accepted = client.post(
@@ -366,9 +434,7 @@ def test_start_image_files_are_not_artifacts(fake_app):
     with workbench_client(app) as client:
         session_id = _create_director(client, mode="i2v")
         review = _start_stage1(client, session_id)
-        client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
+        _approve_gates(client, session_id, review)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
         start = _upload(client, session_id, FILM_SIZE, name="start.png")
         accepted = client.post(

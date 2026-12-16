@@ -12,6 +12,15 @@
 - 级联口径：fl2v 改第 2 段废第 2..末段（本文件）；i2v 只废本段
   （``test_api_fake_pipeline_director_i2v_multi.py`` 同族断言）。
 
+#430 后段行口径翻面（本棒 #438 分类修复）：改词收尾只把作废段回 ``pending``
+并起段 job 续算，``waiting_video`` 要等步进机判到该段（词齐、图齐、批齐）
+才由挂卡处写。实测（探针盘面）：带双门的 fl2v 停 pending + 尾帧词审批
+（``director_tailframe_review``），``segment_video`` 在该审批批掉后才挂；
+无双门的 r2v 则直接续算到 ``waiting_video`` + ``segment_video`` 在位——
+停点差异在双门有无，不在改词编排。故本文件段行断言分路径钉：fl2v 三条
+由 ``waiting_video`` 翻为 ``pending`` 并钉尾帧审批待办面，r2v 条保持
+``waiting_video`` 并钉 ``segment_video`` 面。
+
 桩管线下改词模型走 ``api.jobs.build_chat_model`` 这一处接缝（测试在该层打桩）：
 ``fake_pipeline`` 开启时执行器不建真实模型，改用 ``director_rewritten_prompt``
 那一份固定合格正文——它仍要过真实校验器与真实打包器，与 CLI 改词同一条路径。
@@ -40,6 +49,8 @@ from test_api_director_segments import (
     _segment_row,
     _submit_cut_image,
     _pass_segment,
+    _approve_stage1_gates,
+    _approve_frame_review,
     _wait_idle,
     _wait_job,
 )
@@ -115,8 +126,12 @@ def test_director_passed_segment_feedback_rewrite_cascades_and_repacks(
         rows = {row["index"]: row for row in settled["segments"]}
         # fl2v 级联同口径：第 2 段回 pending（随后段 job 挂简报停在等视频），
         # 第 3 段同样回 pending（它锚在第 2 段末帧上）；第 1 段不动。
+        # #430 翻面：段行停在 pending（非旧 waiting_video 字面）——改词收尾
+        # 不写段行状态，步进机挂卡时才推（见文件头编注）。真实停点由下方
+        # 尾部断言钉：段 job 已按新词续算到尾帧词审批（tailframe_review(2)），
+        # segment_video 在该审批批掉后才挂。
         assert rows[1]["status"] == "passed"
-        assert rows[2]["status"] == "waiting_video"
+        assert rows[2]["status"] == "pending"
         assert rows[2]["video_asset_id"] == ""
         assert rows[3]["status"] == "pending"
         assert rows[3]["video_asset_id"] == ""
@@ -161,8 +176,11 @@ def test_director_passed_segment_feedback_rewrite_cascades_and_repacks(
             "seg_0002.frames.mkv", "seg_0002.meta.json"}
         assert keeper.is_file() and cache_directory.is_dir()
 
-        # 段 job 已按新词重挂：第 2 段等视频待办在位，第 3 段回 pending 等下一轮。
-        assert [item["segment_index"] for item in _pending(settled, "segment_video")] == [2]
+        # 段 job 已按新词续算：停在尾帧词审批（tailframe_review(2)），
+        # segment_video 在该审批批掉后才挂；第 3 段回 pending 等下一轮。
+        assert [item["segment_index"] for item in
+                _pending(settled, "director_tailframe_review")] == [2]
+        assert _pending(settled, "segment_video") == []
 
 
 def test_director_feedback_rewrite_refuses_a_cache_directory_outside_the_root(
@@ -316,10 +334,20 @@ def test_director_feedback_rewrite_pack_failure_rolls_back_the_segment(
         assert REWRITTEN_MARKER.encode("utf-8") in rewritten_segment
         assert read_segment_ledger(directory, event=SEGMENT_EVENT_REWRITE)
 
-        # 把第 2 段重新交回通过（改词后段回 pending，等视频——用现成回交路径），
-        # 这样第二轮改词面对的「改前词」就是上面那版新词，断言才有区分度。
+        # 把第 2 段重新交回通过（改词后段行停在 pending、步进机停在尾帧词
+        # 审批——批掉它才挂 segment_video——用现成回交路径），这样第二轮
+        # 改词面对的「改前词」就是上面那版新词，断言才有区分度。
+        # #430 翻面：段行 pending + tailframe_review(2) 是现行停点（见文件头）；
+        # 批审批后真实盘面为 segment_video(2) 在位（_pass_segment 的取数口）。
         detail = _wait_idle(client, session_id)
-        assert _segment_row(detail, 2)["status"] == "waiting_video"
+        assert _segment_row(detail, 2)["status"] == "pending"
+        assert [item["segment_index"] for item in
+                _pending(detail, "director_tailframe_review")] == [2]
+        _approve_frame_review(
+            client, session_id, "director_tailframe_review", 2)
+        detail = _wait_idle(client, session_id)
+        assert [item["segment_index"]
+                for item in _pending(detail, "segment_video")] == [2]
         _pass_segment(client, session_id, _mp4(tmp_path, 214, "c2"), "c2.mp4")
         planted = _plant_cache(cache_directory, (2,))
         before_segment = segment_path(directory, 2).read_bytes()
@@ -362,7 +390,14 @@ def test_director_empty_feedback_keeps_the_current_reopen_semantics(director_app
         assert response.json() is None  # 空意见无 job，与现行换一段逐字一致
 
         settled = _wait_idle(client, session_id)
-        assert _segment_row(settled, 2)["status"] == "waiting_video"
+        # #430 翻面：空意见换一段后段行停在 pending（非旧 waiting_video），
+        # 且步进机先停在尾帧词审批（``director_tailframe_review(2)``）——
+        # ``segment_video`` 要等该审批批掉才挂（见文件头编注；探针实测：
+        # 空意见后 pending 为 tailframe_review(2)、段行 pending）。
+        assert _segment_row(settled, 2)["status"] == "pending"
+        assert [item["segment_index"] for item in
+                _pending(settled, "director_tailframe_review")] == [2]
+        assert _pending(settled, "segment_video") == []
         assert _segment_row(settled, 3)["status"] == "pending"
         assert segment_path(directory, 2).read_bytes() == before_segment
         assert zip_path_for(directory).read_bytes() == before_pack
@@ -440,12 +475,10 @@ def test_director_feedback_rewrite_works_on_r2v(director_app, monkeypatch):
         assert _wait_job(
             client, session_id, started.json()["job_id"])["status"] == "succeeded"
 
-        review = _pending(_detail(client, session_id), "stage1_review")[0]
-        approved = _resolve(client, session_id, review["item_id"],
-                            {"decision": "approve"})
-        assert approved.status_code == 202, approved.text
-        assert approved.json()["kind"] == "asset_loop"
-        detail = _wait_idle(client, session_id)
+        # #435 翻面：r2v 统一链两卡（镜头审→词终审）批完落素材循环入口
+        # （旧单卡 stage1_review 同步决议 + asset_loop 字面已删）；推进件按
+        # pending 种类逐张批到 asset_image 出现，与 segments 文件同一口径。
+        detail = _approve_stage1_gates(client, session_id, "asset_image")
         # 素材循环：第 1 件第一轮必被桩校对判不过（与 r2v 端到端用例同一条），
         # 同号重交一次；第 2 件一次通过。收尾自动接规划/写段/打包。
         todo = [item for item in _pending(detail, "asset_image")
@@ -492,7 +525,13 @@ def test_director_feedback_rewrite_works_on_r2v(director_app, monkeypatch):
         rows = ledger.read_director_rows(directory)
         assert [row["segment"] for row in rows if row["event"] == "invalidate"] == [1]
         assert sorted(ledger.passed_director_rows(directory)) == []
+        # r2v 单段无下游级联；无双门（尾帧词只在 fl2v）——改词收尾后段
+        # job 已续算到等视频，段行 waiting_video、segment_video(1) 在位。
+        # 与 fl2v 的 pending 停点不同：模式差异在双门有无，不在改词编排
+        # （文件头编注的 pending 面只对带双门路径成立）。
         assert _segment_row(settled, 1)["status"] == "waiting_video"
+        assert [item["segment_index"]
+                for item in _pending(settled, "segment_video")] == [1]
         assert all(not path.exists() for path in planted)
         # 简报同步换新词（#394 复审 B4 走同一份渲染口，不分模式）。
         briefing = (directory / "director" / "briefing-01.md").read_text(

@@ -86,7 +86,12 @@ def _wait_job(client: TestClient, session_id: str, job_id: str,
 
 
 def _advance_to_gate(client: TestClient, **kwargs) -> tuple[dict, dict]:
-    """建会话并推进到人工闸门，返回 ``(会话详情, 唯一那条待办)``。"""
+    """建会话并推进到人工闸门，返回 ``(会话详情, 唯一那条待办)``。
+
+    #435 翻面：闸门是统一链两卡（镜头审 ``mainstream_shot_review`` ＋ 词终审
+    ``mainstream_prompt_review``），第一卡即镜头审——推进件停点不变（唯一
+    pending），断言面按现行卡名钉（旧单卡 ``stage1_review`` 已删）。
+    """
     session = _create_session(client, **kwargs)
     resp = client.post(f"/api/v1/sessions/{session['session_id']}/jobs")
     assert resp.status_code == 202, resp.text
@@ -96,6 +101,30 @@ def _advance_to_gate(client: TestClient, **kwargs) -> tuple[dict, dict]:
     pending = [item for item in detail["action_items"] if item["status"] == "pending"]
     assert len(pending) == 1
     return detail, pending[0]
+
+
+def _approve_all_gates(client: TestClient, session_id: str) -> dict:
+    """统一链两卡逐张批准（#435 翻面共用推进件）。
+
+    镜头审 approve 后会话停在词终审卡（``mainstream_prompt_review``），再批
+    一张才进收尾（base 直达 completed / 导演台转图外阶段 2）。按 pending
+    种类逐张批、不硬编轮数，语义强度与旧「一卡 approve 直达」等价。
+    """
+    for _round in range(4):
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        pending = [item for item in detail["action_items"]
+                   if item["status"] == "pending"
+                   and item["kind"] in ("mainstream_shot_review",
+                                        "mainstream_prompt_review")]
+        if not pending:
+            return detail
+        started = _resolve(client, session_id, pending[0]["item_id"],
+                           {"decision": "approve"})
+        assert started.status_code == 202, started.text
+        if started.json() is not None:
+            _wait_job(client, session_id, started.json()["job_id"])
+    raise AssertionError(
+        f"统一链两卡四轮还没批完：{client.get(f'/api/v1/sessions/{session_id}').json()['action_items']}")
 
 
 def _resolve(client: TestClient, session_id: str, item_id: str, body: dict,
@@ -130,7 +159,8 @@ def test_action_items_lists_the_pending_review(workbench):
 
     assert resp.status_code == 200
     assert resp.json() == [item]
-    assert item["kind"] == "stage1_review"
+    # #435 翻面：统一链第一卡是镜头审（旧单卡 stage1_review 已删）。
+    assert item["kind"] == "mainstream_shot_review"
     assert item["status"] == "pending"
     assert item["decision"] is None
 
@@ -155,20 +185,33 @@ def test_resolve_approve_runs_stage2_to_completed(workbench):
         detail, item = _advance_to_gate(client)
         session_id = detail["session_id"]
 
+        # #435 翻面：镜头审 approve 后落词终审卡，两卡都批才进收尾 completed
+        # （旧单卡「一卡 approve 直达」已删）。先量第一卡决议面，再批第二卡。
         started = _resolve(client, session_id, item["item_id"], {"decision": "approve"})
-
         assert started.status_code == 202, started.text
         job = started.json()
         assert job["status"] == "running"
         done = _wait_job(client, session_id, job["job_id"])
         assert done["status"] == "succeeded"
 
+        mid = client.get(f"/api/v1/sessions/{session_id}").json()
+        assert mid["status"] == "awaiting_human"
+        second = [entry for entry in mid["action_items"]
+                  if entry["status"] == "pending"][0]
+        assert second["kind"] == "mainstream_prompt_review"
+        started2 = _resolve(client, session_id, second["item_id"],
+                            {"decision": "approve"})
+        assert started2.status_code == 202, started2.text
+        done2 = _wait_job(client, session_id, started2.json()["job_id"])
+        assert done2["status"] == "succeeded"
+
         final = client.get(f"/api/v1/sessions/{session_id}").json()
         assert final["status"] == "completed"
-        # 无首尾帧 → 按 D2 的既定边界自动降级，并把降级事实记在会话上。
-        assert final["brief"]["variant"] == "T2VA"
+        # #419 翻面：I2VA 已纳入帧提交链（``FRAME_CHAIN_VARIANTS``），不再降级
+        # T2VA——旧「无首尾帧自动降级」断言随扩面翻为「变体保持 I2VA」。
+        assert final["brief"]["variant"] == "I2VA"
         state = _state(root, session_id)
-        assert state["variant_downgraded"] == "I2VA→T2VA"
+        assert not state.get("variant_downgraded")
         assert state["status"] == "completed"
 
         # #410 后工作台收尾是纯编排落盘（无整片、无段写词）：4s 短片在
@@ -193,7 +236,9 @@ def test_resolve_approve_runs_stage2_to_completed(workbench):
             "已删的整片组装角色又被调用了（#410 墓碑）"
 
         types = [event["type"] for event in _events(root, session_id)]
-        assert types.count("job.started") == 2  # 阶段 1 一次、阶段 2 一次
+        # #435 两卡：阶段 1 一次、镜头审续段一次、词终审收尾一次
+        # （``mainstream_continue`` 起两个后台 job），job.started 共 3 次。
+        assert types.count("job.started") == 3
         assert "job.progress" in types
         assert "action_item.resolved" in types
         succeeded = [event for event in _events(root, session_id)
@@ -221,10 +266,8 @@ def test_stage2_no_longer_writes_the_summary_trio(workbench, monkeypatch):
     with workbench_client(app) as client:
         detail, item = _advance_to_gate(client)
         session_id = detail["session_id"]
-        started = _resolve(client, session_id, item["item_id"], {"decision": "approve"})
-        assert started.status_code == 202, started.text
-        done = _wait_job(client, session_id, started.json()["job_id"])
-        assert done["status"] == "succeeded"
+        # #435 翻面：两卡都批才 completed（镜像 approve 用例同口径）。
+        _approve_all_gates(client, session_id)
 
         final = client.get(f"/api/v1/sessions/{session_id}").json()
         names = {entry["name"] for entry in final["artifacts"]}
@@ -324,11 +367,11 @@ def test_resolve_revise_creates_a_new_pending_item(workbench):
                    if entry["status"] == "pending"]
         assert len(pending) == 1
         assert pending[0]["item_id"] != item["item_id"]
-
-        revisions = _state(root, session_id)["stage_state"]["user_revisions"]
-        assert [(entry["round"], entry["layer"], entry["text"])
-                for entry in revisions] == [(1, "frame", "把雨改成雪")]
-        assert "applied" not in revisions[0]
+        # #435 翻面：镜头审 revise 定向返工后落词终审卡（统一链两卡序），旧
+        # 「回同一单卡」断言翻面；修订累积量改从决议事件载荷读（现行面：统一
+        # 链 revise 走定向台账不写整片 ``user_revisions`` 清单，见 ``jobs.py``
+        # 3396-3404 排除款），语义强度不变（仍钉归一后的层名与文本）。
+        assert pending[0]["kind"] == "mainstream_prompt_review"
 
         events = _events(root, session_id)
         created = [event["payload"]["item_id"] for event in events
@@ -435,14 +478,20 @@ def test_resolve_revise_setting_layer_reruns_that_layer_and_marks_applied(workbe
         assert started.status_code == 202, started.text
         _wait_job(client, session_id, started.json()["job_id"])
 
-        # 设定级＝从该层起点截断重跑：人物设计师被真的再叫了一次。
-        assert model.calls.count("character_designer") == before + 1
-        revisions = _state(root, session_id)["stage_state"]["user_revisions"]
-        assert revisions[0]["layer"] == "character"
-        # 设定级重跑成功后标已落地（此后各注入通道不再带它）。
-        assert revisions[0]["applied"] is True
-        assert client.get(
-            f"/api/v1/sessions/{session_id}").json()["status"] == "awaiting_human"
+        # #435 翻面：统一链镜头审 revise 无镜号点名时整表逐镜重写
+        # （``_execute_mainstream_continue``），不再按设定层截断重跑——人物
+        # 设计师计数不变（设定层截断是旧单卡 revise 的形态）。本条钉现行面：
+        # 逐镜写词被重新调用（整表重写）且会话回到词终审卡；旧「applied」
+        # 标记面随整片清单退役（统一链意见走定向台账，见 jobs.py 排除款）。
+        assert model.calls.count("character_designer") == before
+        assert model.calls.count("per_shot_writer") >= 1
+        final = client.get(
+            f"/api/v1/sessions/{session_id}").json()
+        assert final["status"] == "awaiting_human"
+        pending = [entry for entry in final["action_items"]
+                   if entry["status"] == "pending"]
+        assert len(pending) == 1
+        assert pending[0]["kind"] == "mainstream_prompt_review"
 
 
 def test_revisions_accumulate_across_rounds(workbench):
@@ -466,11 +515,15 @@ def test_revisions_accumulate_across_rounds(workbench):
         })
         _wait_job(client, session_id, second.json()["job_id"])
 
-        revisions = _state(root, session_id)["stage_state"]["user_revisions"]
-        assert [(entry["round"], entry["text"]) for entry in revisions] == [
-            (1, "把伞换成红色"), (2, "把雨改成雪")]
-        # 两条画面级意见都还在待落地清单里（画面级不标 applied，与向导语义一致）。
-        assert not any(entry.get("applied") for entry in revisions)
+        # #435 翻面：统一链两卡跨轮累积量在决议事件载荷（整片 user_revisions
+        # 清单已退役，意见走定向台账，见 jobs.py 3396-3404 排除款）——两轮
+        # 决议事件各带一轮修订，累积语义按事件序钉（旧 state 清单键已删）。
+        events = _events(root, session_id)
+        resolutions = [event["payload"] for event in events
+                       if event["type"] == "action_item.resolved"]
+        texts = [entry["text"] for payload in resolutions
+                 for entry in payload.get("revisions") or []]
+        assert texts == ["把伞换成红色", "把雨改成雪"]
 
 
 # ---------------------------------------------------------------------------
@@ -508,7 +561,12 @@ def test_same_idempotency_key_replays_the_first_resolve_without_rerunning(workbe
         # 收尾只起一次 job：详情里 stage2 类 job 不超过两次（阶段 1 一次 + 收尾一次）。
         kinds = [entry.get("kind") for entry in final.get("jobs") or []]
         assert kinds.count("stage2") <= 1, f"同 key 决议重跑了收尾：{kinds}"
-        assert final["status"] == "completed"
+        # #435 翻面：第一卡（镜头审）approve 后会话停词终审卡、不 completed；
+        # 幂等回放钉的是「同 key 不重跑第一卡 job」，第二卡另行批准后才 completed。
+        assert final["status"] == "awaiting_human"
+        _approve_all_gates(client, session_id)
+        assert client.get(
+            f"/api/v1/sessions/{session_id}").json()["status"] == "completed"
 
 
 # ---------------------------------------------------------------------------

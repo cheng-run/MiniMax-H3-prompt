@@ -166,8 +166,13 @@ class Harness:
 
     def start_stage1(self) -> dict:
         self.advance()
+        # #435 翻面：闸门两路并存——ref 台账路仍挂 ``stage1_review``，统一链
+        # （base 等）挂 ``mainstream_shot_review``。等待条件认任一闸门卡，
+        # 不硬编单卡（旧单卡已删，写死它会让统一链会话永远等不到）。
         return self.wait_until(
-            lambda body: any(item["kind"] == "stage1_review"
+            lambda body: any(item["kind"] in ("stage1_review",
+                                              "mainstream_shot_review",
+                                              "mainstream_prompt_review")
                              and item["status"] == "pending"
                              for item in body["action_items"]))
 
@@ -177,6 +182,33 @@ class Harness:
             f"/api/v1/sessions/{self.session_id}/action-items/{item['item_id']}/resolve",
             json={"decision": "approve"})
         assert resp.status_code == 202, resp.text
+
+    def approve_all_gates(self) -> None:
+        """统一链两卡逐张批准（#435 翻面共用推进件，base 等非台账路）。"""
+        for _round in range(4):
+            gate = next(
+                (kind for kind in ("mainstream_shot_review",
+                                   "mainstream_prompt_review")
+                 if self.pending(kind)), None)
+            if gate is None:
+                return
+            item = self.pending(gate)[0]
+            resp = self.client.post(
+                f"/api/v1/sessions/{self.session_id}/action-items/{item['item_id']}/resolve",
+                json={"decision": "approve"})
+            assert resp.status_code == 202, resp.text
+            if resp.json() is not None:
+                _job = resp.json()["job_id"]
+                deadline = time.monotonic() + 60.0
+                while time.monotonic() < deadline:
+                    body = self.client.get(
+                        f"/api/v1/sessions/{self.session_id}/jobs/{_job}").json()
+                    if body["status"] != "running":
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError(f"approve job 没有在 60s 内结束：{_job}")
+        raise AssertionError("统一链两卡四轮还没批完")
 
     def submit_image(self, item: dict, asset_id: str):
         return self.client.post(
@@ -421,6 +453,14 @@ def test_base_session_approval_still_goes_straight_to_stage2(harness, monkeypatc
     断言翻面为墓碑：video-prompt.md 绝不登记，status 直达 completed 即是
     「直接进收尾」的物证（不经素材循环的任何待办）。"""
     pass  # 桩已删：base 收尾是确定性编排，没有可挂的调用面
+    # B 类桩面：统一链镜头审 approve 后续段走真实逐镜节点（create_agent），
+    # harness 的直调桩只支持 invoke、撑不起 agent 装配——本条换确定性模型
+    # （节点装配面完整），run_stage1 仍是夹具固定桩，量的是「两卡批完直达
+    # completed、不经素材循环」。
+    from workbench_deterministic import DeterministicChatModel
+
+    monkeypatch.setattr(model_factory, "build_chat_model",
+                        lambda: DeterministicChatModel())
     resp = harness.client.post("/api/v1/sessions", json={
         "mode": "base", "variant": "T2VA", "duration": 4.0,
         "style": "写实", "language": "Chinese", "plot": "雨夜旧信"})
@@ -428,7 +468,8 @@ def test_base_session_approval_still_goes_straight_to_stage2(harness, monkeypatc
     harness.session_id = resp.json()["session_id"]
 
     harness.start_stage1()
-    harness.approve_stage1()
+    # #435 翻面：base 走统一链两卡，两张都批才 completed（旧单卡直达已删）。
+    harness.approve_all_gates()
     body = harness.wait_until(lambda snapshot: snapshot["status"] == "completed")
 
     assert [item for item in body["action_items"] if item["kind"] == "asset_image"] == []

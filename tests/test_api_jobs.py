@@ -95,9 +95,14 @@ def test_advance_runs_real_stage1_to_the_human_gate(workbench):
         assert done["finished_at"]
         detail = client.get(f"/api/v1/sessions/{session['session_id']}").json()
         assert detail["status"] == "awaiting_human"
+        # #435 翻面：阶段 1 闸门由旧单卡 ``stage1_review`` 改统一链第一卡
+        # （镜头审，见 ``jobs.py`` ``_mainstream_checkpoint_kind``）——恰一张
+        # pending 不变，卡名随口径换；旧卡名在 base 统一链上零出现。
         pending = [item for item in detail["action_items"]
-                   if item["kind"] == "stage1_review" and item["status"] == "pending"]
+                   if item["kind"] == "mainstream_shot_review" and item["status"] == "pending"]
         assert len(pending) == 1
+        assert not any(item["kind"] == "stage1_review"
+                       for item in detail["action_items"])
         assert detail["current_job"] is None
 
         # 调用的角色是「节点真被执行过」的物证：不是跳过，也不是假管线。
@@ -356,6 +361,10 @@ def test_advance_after_stage2_interruption_runs_stage2_not_stage1(workbench):
         path = root / Path(sid) / SESSION_FILENAME
         raw = json.loads(path.read_text(encoding="utf-8"))
         # 模拟「approve 之后、阶段 2 途中被强杀」：待办已决议、会话 interrupted。
+        # #435 翻面（本棒 #438）：中断点在镜头审之后、词终审之前——只决议
+        # 第一卡就强杀，续跑须补第二卡（落词终审），不重开镜头审；再批第二卡
+        # 才到 completed。旧形「一张 stage1_review 全决议」在统一链上不存在
+        # （``_resume_step`` 两卡判据：4236-4258），照旧摆法必落回第一卡等审。
         for entry in raw["action_items"]:
             entry["status"] = "resolved"
             entry["decision"] = "approve"
@@ -366,6 +375,18 @@ def test_advance_after_stage2_interruption_runs_stage2_not_stage1(workbench):
         done = _wait_job(client, sid, resumed["job_id"])
 
         assert done["status"] == "succeeded"
+        detail = client.get(f"/api/v1/sessions/{sid}").json()
+        # 第一次续跑只补到词终审（不重开镜头审、不跳卡直达完成）。
+        assert detail["status"] == "awaiting_human", "中断续跑不该跳过第二卡"
+        pending = [item for item in detail["action_items"]
+                   if item["status"] == "pending"]
+        assert [item["kind"] for item in pending] == ["mainstream_prompt_review"]
+        approved2 = client.post(
+            f"/api/v1/sessions/{sid}/action-items/{pending[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert approved2.status_code == 202, approved2.text
+        if approved2.json() is not None:
+            _wait_job(client, sid, approved2.json()["job_id"])
         detail = client.get(f"/api/v1/sessions/{sid}").json()
         assert detail["status"] == "completed", "中断在阶段 2 的 advance 不该回到人工闸门"
         # 整片 video-prompt.md 已于 #410 全删（工作台收尾零新文件）：本条要钉的

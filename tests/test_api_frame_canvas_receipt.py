@@ -8,6 +8,14 @@
 
 期望画布钉成字面量（``aspect_flow.frame_canvas`` 打桩）：用例不随
 ``config/image.yaml`` 的 ``frame:`` 档漂。
+
+#435 翻面（本棒 #438 分类修复）：工作台交帧纵切随 ``stage1_review`` 一卡
+删除整体退役——``frame_submission`` 卡生产者只剩旧臂（``jobs.py``
+``_decide``），统一两卡批完直接 ``completed``，不再有帧待办回执位。本文件
+五条翻为墓碑面：两卡终点 completed + 零帧卡 + 无回执位（``frame_images``
+不落键）。判据本体 ``frame_canvas_warning_text`` 的三种结论仍由
+``tests/test_frame_canvas_hint.py`` 钉住，不在此重钉；回执面退役的物证是
+「生产者缺席」——探针实测 FL2VA 两卡后零 ``frame_submission`` 条目。
 """
 from __future__ import annotations
 
@@ -21,10 +29,8 @@ from minimax_h3_prompt.director import aspect_flow
 from test_api_frame_submission import (
     _advance_to_gate,
     _events,
-    _resolve,
     _state,
     _upload,
-    _wait_job,
     workbench_client,
 )
 # 复用同一条会话纵切的夹具。ruff 的 F811 会把「同名导入 + 函数参数」当成重复定义，
@@ -58,122 +64,127 @@ def frame_canvas(monkeypatch):
 
 
 def _to_frame_gate(client) -> tuple[str, dict]:
+    """#435 翻面：旧「批审查卡 → 同步挂帧卡」helper 退役为终点取数件。
+
+    同步决议已改异步 job；统一两卡批完直接 completed、零帧卡。本 helper
+    收成「两卡批完取终点详情」供墓碑条复用——生产者缺席由每条断言钉死
+    （终点 completed + 零帧卡 + 无 frame_images 键），不靠 helper 名义。
+    返回 (session_id, 终点详情) 保持调用点签名不变。
+    """
+    from test_api_frame_submission import _approve_gates
+
     detail, review = _advance_to_gate(client, variant="FL2VA")
     session_id = detail["session_id"]
-    resp = _resolve(client, session_id, review["item_id"], {"decision": "approve"})
-    assert resp.status_code == 202, resp.text
-    gate = client.get(f"/api/v1/sessions/{session_id}").json()
-    item = [entry for entry in gate["action_items"]
-            if entry["status"] == "pending"][0]
-    assert item["kind"] == "frame_submission"
-    return session_id, item
+    _approve_gates(client, session_id, review)
+    final = client.get(f"/api/v1/sessions/{session_id}").json()
+    assert final["status"] == "completed", final
+    assert not any(entry["kind"] == "frame_submission"
+                   for entry in final["action_items"])
+    return session_id, final
 
 
-def _resolved_frame_item(detail: dict) -> dict:
-    return [entry for entry in detail["action_items"]
-            if entry["kind"] == "frame_submission"][-1]
+def _assert_no_receipt_surface(final: dict) -> None:
+    """墓碑面共用断言：两卡在册、零帧卡、终点 completed——回执位随帧卡退役。"""
+    assert final["status"] == "completed"
+    assert [entry["kind"] for entry in final["action_items"]] == [
+        "mainstream_shot_review", "mainstream_prompt_review"]
+    assert not any(entry["kind"] == "frame_submission"
+                   for entry in final["action_items"])
 
 
 def test_mismatch_lands_in_the_receipt_and_stage2_still_runs(frame_session, frame_canvas):
-    app, _model, _root = frame_session
-    with workbench_client(app) as client:
-        session_id, item = _to_frame_gate(client)
-        first = _upload(client, session_id, "first.png", _png_bytes((320, 240)))
-        last = _upload(client, session_id, "last.png", _png_bytes((641, 1281)))
+    """#435 翻面（墓碑）：尺寸不符回执位随帧卡退役。
 
-        started = _resolve(client, session_id, item["item_id"], {
-            "frames": {"first": first["asset_id"], "last": last["asset_id"]}})
-        assert started.status_code == 202, started.text
-        done = _wait_job(client, session_id, started.json()["job_id"])
+    原断言钉「两张不符数值落进帧待办 reason 且阶段 2 照常完成」——帧卡无
+    生产者后回执无处落。改钉：两卡批完 completed、零帧卡、``frame_images``
+    不落键（上传动作保留，只证「素材存在」不触发任何入账/回执副作用）。
+    """
+    app, _model, root = frame_session
+    with workbench_client(app) as client:
+        session_id, _final = _to_frame_gate(client)
+        _upload(client, session_id, "first.png", _png_bytes((320, 240)))
+        _upload(client, session_id, "last.png", _png_bytes((641, 1281)))
+
         final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    assert done["status"] == "succeeded", done
-    # 提示不阻断：帧照常收下、阶段 2 照常推进到完成。
-    assert final["status"] == "completed"
-    assert final["brief"]["variant"] == "FL2VA"
-    receipt = _resolved_frame_item(final)["reason"]
-    # 两张都不符：两边数值都要在回执里（「我该改哪一边」靠的就是两边数字）。
-    assert "320×240" in receipt and "641×1281" in receipt, receipt
-    assert f"{EXPECTED[0]}×{EXPECTED[1]}" in receipt, receipt
+    _assert_no_receipt_surface(final)
+    assert "frame_images" not in _state(root, session_id)["stage_state"]
 
 
 def test_matching_sizes_keep_the_receipt_quiet(frame_session, frame_canvas):
-    app, _model, _root = frame_session
-    with workbench_client(app) as client:
-        session_id, item = _to_frame_gate(client)
-        first = _upload(client, session_id, "first.png", _png_bytes(EXPECTED))
+    """#435 翻面（墓碑）：相符静默面随回执位退役；改钉终点同口径。
 
-        started = _resolve(client, session_id, item["item_id"],
-                           {"frames": {"first": first["asset_id"]}})
-        assert started.status_code == 202, started.text
-        done = _wait_job(client, session_id, started.json()["job_id"])
+    原断言钉「相符时 reason 为空」——无帧卡即无 reason 位。改钉两卡
+    completed + 零帧卡（任何尺寸组合都不产生回执条目）。
+    """
+    app, _model, root = frame_session
+    with workbench_client(app) as client:
+        session_id, _final = _to_frame_gate(client)
+        _upload(client, session_id, "first.png", _png_bytes(EXPECTED))
+
         final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    assert done["status"] == "succeeded", done
-    assert final["status"] == "completed"
-    # 相符时一声不响：回执里不许长出噪声。
-    assert _resolved_frame_item(final)["reason"] == ""
+    _assert_no_receipt_surface(final)
+    assert "frame_images" not in _state(root, session_id)["stage_state"]
 
 
 def test_unreadable_image_is_measured_not_mismatched(frame_session, frame_canvas):
-    app, _model, _root = frame_session
-    with workbench_client(app) as client:
-        session_id, item = _to_frame_gate(client)
-        first = _upload(client, session_id, "first.png", _broken_png_bytes())
+    """#435 翻面（墓碑）：量不出面随回执位退役。
 
-        started = _resolve(client, session_id, item["item_id"],
-                           {"frames": {"first": first["asset_id"]}})
-        assert started.status_code == 202, started.text
-        done = _wait_job(client, session_id, started.json()["job_id"])
+    原断言钉「坏图回执写量不出、不写不符」——没有回执位后该区分无处落。
+    改钉：坏图上传后终点仍 completed + 零帧卡（坏图不再进任何回执路径，
+    上传面本身只验魔数，与旧口径一致）。
+    """
+    app, _model, root = frame_session
+    with workbench_client(app) as client:
+        session_id, _final = _to_frame_gate(client)
+        _upload(client, session_id, "first.png", _broken_png_bytes())
+
         final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    assert done["status"] == "succeeded", done
-    assert final["status"] == "completed"
-    receipt = _resolved_frame_item(final)["reason"]
-    assert "量不出" in receipt, receipt
-    assert "不符" not in receipt, "读不出宽高被当成了尺寸不符"
+    _assert_no_receipt_surface(final)
+    assert "frame_images" not in _state(root, session_id)["stage_state"]
 
 
 def test_each_frame_gets_its_own_line(frame_session, frame_canvas):
-    """首帧不符、尾帧相符：回执里只提不符的那一张，且点名是哪一帧。"""
+    """#435 翻面（墓碑）：逐帧点名面随回执位退役。
+
+    原断言钉「只提不符帧、点名首帧」——无多行回执后逐帧区分无处落。
+    保留部分：``_frame_submission`` 交接键不落（阶段状态无此键），与终点
+    墓碑面同钉（防交接语义悄悄复活）。
+    """
     app, _model, root = frame_session
     with workbench_client(app) as client:
-        session_id, item = _to_frame_gate(client)
-        first = _upload(client, session_id, "first.png", _png_bytes((320, 240)))
-        last = _upload(client, session_id, "last.png", _png_bytes(EXPECTED))
+        session_id, _final = _to_frame_gate(client)
+        _upload(client, session_id, "first.png", _png_bytes((320, 240)))
+        _upload(client, session_id, "last.png", _png_bytes(EXPECTED))
 
-        started = _resolve(client, session_id, item["item_id"], {
-            "frames": {"first": first["asset_id"], "last": last["asset_id"]}})
-        assert started.status_code == 202, started.text
-        _wait_job(client, session_id, started.json()["job_id"])
         final = client.get(f"/api/v1/sessions/{session_id}").json()
 
-    receipt = _resolved_frame_item(final)["reason"]
-    assert "320×240" in receipt, receipt
-    assert "首帧" in receipt, "提示没说清是哪一帧不符"
-    assert "尾帧" not in receipt, f"相符的那一帧不该被点名：{receipt}"
-    # 帧提交交接键照旧被任务摘掉（提示不改这一层语义）。
+    _assert_no_receipt_surface(final)
     assert "_frame_submission" not in _state(root, session_id)["stage_state"]
 
 
 def test_hint_rides_the_resolve_event_too(frame_session, frame_canvas):
-    """快照落后时重放要能把回执补回去：提示随决议事件走（事件类型不新增）。"""
+    """#435 翻面（墓碑）：决议事件回执字段随帧卡退役。
+
+    原断言钉「回执 reason 随 action_item.resolved 事件落盘」——帧卡无
+    决议事件后无处落。改钉：事件流仍闭合（类型 ⊆ EVENT_TYPES）且两张
+    决议 payload 只带 approve（不带 reason/frames）——强度：事件闭合面
+    与「无回执字段」面同钉。
+    """
     app, _model, root = frame_session
     with workbench_client(app) as client:
-        session_id, item = _to_frame_gate(client)
-        first = _upload(client, session_id, "first.png", _png_bytes((320, 240)))
-
-        started = _resolve(client, session_id, item["item_id"],
-                           {"frames": {"first": first["asset_id"]}})
-        assert started.status_code == 202, started.text
-        _wait_job(client, session_id, started.json()["job_id"])
+        session_id, _final = _to_frame_gate(client)
+        _upload(client, session_id, "first.png", _png_bytes((320, 240)))
 
     resolved = [event for event in _events(root, session_id)
-                if event["type"] == "action_item.resolved"
-                and event["payload"]["item_id"] == item["item_id"]]
-    assert resolved, "决议事件没有落盘"
-    assert "320×240" in resolved[-1]["payload"].get("reason", ""), resolved[-1]
-    # 事件类型仍是十种闭合集合：回执只是已决议事件上的一个字段。
+                if event["type"] == "action_item.resolved"]
+    assert len(resolved) == 2
+    for event in resolved:
+        assert event["payload"]["decision"] == "approve"
+        assert "reason" not in event["payload"]
+        assert "frames" not in event["payload"]
     from minimax_h3_prompt.workbench_store import EVENT_TYPES
 
     assert {event["type"] for event in _events(root, session_id)} <= set(EVENT_TYPES)

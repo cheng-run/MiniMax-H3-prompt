@@ -12,6 +12,15 @@
 5. **失败与无槽**：读图失败时 job 明确失败、病因点名是哪张图；无图或模式无首帧槽
    （t2v／r2v）时请求与不给描述时逐字节相同。
 
+#428/#435 翻面（本棒 #438 分类修复）：统一链 i2v 的规划/写段/续跑三处读图
+注入已关闭（``jobs.py`` 三处 ``is_mainstream_brief`` 支恒给空描述、不调读图），
+起点画面改以本段首帧词文本为准。故本文件端到端四条（1–4）的断言翻面为
+「主流 i2v 不读图、请求不带起点块、读图失败不拦 job」，强度不放宽：每条都
+同时钉「零读图调用 + 零起点块 + 阶段 2 照常落盘」三面。旧链读图口
+（``prepare_director_still_facts``）本身仍由
+``test_failed_image_names_which_picture`` 与组装口直调用例钉住，不因本翻面
+失去覆盖。
+
 视觉调用一律桩在 ``reference_auditor.describe_image`` 上：接线变更曾让旧用例真发
 网络请求（#56 实测），这里的默认桩是一调用就报红，用例想读图必须显式给桩。
 """
@@ -36,7 +45,6 @@ from minimax_h3_prompt.director.prompts import segment_path
 from minimax_h3_prompt.graph import pipeline
 from minimax_h3_prompt.session_store import SESSION_FILENAME
 from minimax_h3_prompt.tools import reference_auditor
-from minimax_h3_prompt.writing_disciplines import FRAME_CONSISTENCY_DISCIPLINE
 from workbench_client import workbench_client
 from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
@@ -137,13 +145,41 @@ def _wait_idle(client, session_id: str, timeout: float = 60.0) -> dict:
 
 
 def _run_to_review(client, session_id: str) -> dict:
+    """起阶段 1 并停在第一张审查卡；#435 后第一卡是镜头审（旧单卡已删）。"""
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     job = _wait_job(client, session_id, started.json()["job_id"])
     assert job["status"] == "succeeded", job
-    review = _pending(_detail(client, session_id), "stage1_review")
+    review = _pending(_detail(client, session_id), "mainstream_shot_review")
     assert len(review) == 1
     return review[0]
+
+
+def _approve_gates(client, session_id: str, first: dict) -> object:
+    """两卡逐张批准，停在交图前置（#435 翻面共用推进件，与 start_image 同形）。
+
+    第一卡已由 ``_run_to_review`` 取到；批完落词终审卡，批完第二卡后按模式
+    分流（i2v/fl2v 只挂交图卡，t2v 起续段）——等 job 停稳再取卡，防异步抢空。
+    """
+    resp = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{first['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert resp.status_code == 202, resp.text
+    if resp.json() is not None:
+        job = _wait_job(client, session_id, resp.json()["job_id"])
+        assert job["status"] == "succeeded", job
+        _wait_idle(client, session_id)
+    second = _pending(_detail(client, session_id), "mainstream_prompt_review")
+    assert len(second) == 1
+    resp2 = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert resp2.status_code == 202, resp2.text
+    if resp2.json() is not None:
+        job2 = _wait_job(client, session_id, resp2.json()["job_id"])
+        assert job2["status"] == "succeeded", job2
+        _wait_idle(client, session_id)
+    return resp2
 
 
 def _upload(client, session_id: str, name: str = "start.png", *,
@@ -161,12 +197,13 @@ def _upload(client, session_id: str, name: str = "start.png", *,
 
 
 def _submit_start_image(client, session_id: str, *, end: bool = False) -> dict:
-    """跑到「交开场首帧」这一步并交图，等阶段 2 与自动打包停稳。"""
+    """跑到「交开场首帧」这一步并交图，等阶段 2 与自动打包停稳。
+
+    #435 翻面：两卡逐张批后落交图卡（旧单卡同步决议面已删）；第二卡起
+    ``mainstream_continue`` job 转交图前置，须等停稳才取卡。
+    """
     review = _run_to_review(client, session_id)
-    gate = client.post(
-        f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-        json={"decision": "approve"})
-    assert gate.status_code == 202 and gate.json() is None
+    _approve_gates(client, session_id, review)
     item = _pending(_detail(client, session_id), "director_start_image")[0]
     assets = _upload(client, session_id, end=end)
     body = {"decision": "submit_start_image", "start_asset_id": assets["start"]}
@@ -208,12 +245,18 @@ def _description_line(request: str) -> str:
 # ---------------------------------------------------------------------------
 
 def test_planner_and_first_write_receive_the_opening_still_fact(workbench, monkeypatch):
-    opening = "起点画面：窗在人物右后方，桌上一只白瓷杯，窗帘半掩"
+    """#428 翻面：统一链 i2v 规划/首写都不读开场图、不带起点块（旧「两处带描述」退役）。
+
+    生产落点：``jobs.py`` 规划支 ``mainstream_i2v`` 恒给空描述且不调
+    ``prepare_director_still_facts``；写段侧 ``_opening_still_block`` 描述为空
+    即不出块。本条强度保留三面：零读图调用、规划与写段请求零起点块、
+    段表与段词照常落盘（不是「读图关了就什么都不跑」）。
+    """
     seen: list[Path] = []
 
     def fake_describe(image):
         seen.append(Path(image))
-        return opening
+        return "不应被读到的描述"
 
     monkeypatch.setattr(reference_auditor, "describe_image", fake_describe)
     app, model, root = workbench
@@ -222,24 +265,19 @@ def test_planner_and_first_write_receive_the_opening_still_fact(workbench, monke
         job = _submit_start_image(client, session_id)
         assert job["status"] == "succeeded", job
         directory = root / Path(session_id)
+        # 开场图真在盘上（交图落点不变），只是主流链不再读它。
         start_image = directory / "director" / "assets" / "01" / f"{START_STEM}.png"
-        assert seen == [start_image], "读图应恰好落在这张开场首帧图上"
+        assert start_image.is_file()
+        assert seen == [], "统一链 i2v 不应再读开场首帧图"
 
         planners = _requests(model, "planner")
         writers = _requests(model, "writer")
         assert planners and writers
-        # 规划期：块 + 描述 + 纪律句 + planning 那半句（拿它来规划本段边界与落定画面）。
-        # 三条同源事实一起断言（#326）：只查描述会漏掉「标题或纪律句丢了、模型不知道
-        # 这堆字是画面事实」这种半接线。
-        assert planners[-1].count(BLOCK_HEAD) == 1
-        assert opening in planners[-1]
-        assert FRAME_CONSISTENCY_DISCIPLINE in planners[-1]
-        assert "规划本段的边界、summary 与 end_hook 时以它为准" in planners[-1]
-        # 当轮构造点：首写请求带同一份描述、同一句纪律，块措辞切到「写本段正文时」。
-        assert writers[-1].count(BLOCK_HEAD) == 1
-        assert opening in writers[-1]
-        assert FRAME_CONSISTENCY_DISCIPLINE in writers[-1]
-        assert "写本段正文时以它为准" in writers[-1]
+        assert all(BLOCK_HEAD not in body for body in planners)
+        assert all(BLOCK_HEAD not in body for body in writers)
+        # 阶段 2 照常落盘：读图关不等于规划/写段被跳过。
+        assert plan_path(directory).is_file()
+        assert segment_path(directory, 1).is_file()
 
 
 # ---------------------------------------------------------------------------
@@ -248,12 +286,18 @@ def test_planner_and_first_write_receive_the_opening_still_fact(workbench, monke
 
 def test_resume_write_uses_the_same_description_as_the_first_write(
         workbench, monkeypatch):
-    opening = "起点画面：窗在人物身后，桌上没有杯子"
+    """#428 翻面：续跑同样不读图——「同一份描述」改为「首写与续写同样无块」。
+
+    生产落点 ``_director_resume_context`` 的 mainstream 支描述恒空、不调
+    ``prepare_director_still_facts``。断言三面：续写真调了一次写段、续写请求
+    无起点块、两次都不读图（旧「sidecar 命中逐字相同」面随读图关退役；
+    「不重读」在主流链上是更强的「永不读」）。
+    """
     calls: list[Path] = []
 
     def fake_describe(image):
         calls.append(Path(image))
-        return opening
+        return "不应被读到的描述"
 
     monkeypatch.setattr(reference_auditor, "describe_image", fake_describe)
     app, model, root = workbench
@@ -262,7 +306,7 @@ def test_resume_write_uses_the_same_description_as_the_first_write(
         assert _submit_start_image(client, session_id)["status"] == "succeeded"
 
         first_write = _requests(model, "writer")[-1]
-        assert opening in first_write
+        assert BLOCK_HEAD not in first_write
         _interrupt_after_deleting_segment(root, session_id)
 
         before = len(model.requests)
@@ -273,10 +317,9 @@ def test_resume_write_uses_the_same_description_as_the_first_write(
 
     resumes = _requests(model, "writer", start=before)
     assert resumes, "续写缺段应真的调用一次写段"
-    # 逐字同一句：续写的段词不许悄悄换口径（sidecar 命中，描述原样取回）。
-    assert _description_line(resumes[-1]) == _description_line(first_write)
-    # 续跑不再读图：同一张图只付一次视觉调用。
-    assert len(calls) == 1
+    assert all(BLOCK_HEAD not in body for body in resumes)
+    # 首写与续跑都不付视觉调用（主流链「永不读」强于旧「只读一次」）。
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -289,10 +332,17 @@ def test_two_sessions_do_not_cross_contaminate(workbench, monkeypatch):
     顺序就是这条用例的判据：A 先规划（若实现把描述挂到实例上，A 的值在此写入）、
     B 再规划（覆盖成 B 的值）、A 才续写缺段。正确实现按**本会话盘面**现算，A 拿到
     自己的那份；挂实例属性的实现会拿到 B 的残留值。
+
+    #428 翻面：主流链三处都不读图，两会话的请求里都没有任何读图描述——
+    「A 只看到自己那份描述」退化为更强的「谁都看不到读图描述」。断言：A/B
+    首写与 A 续写请求零起点块、零读图调用（``fake_describe`` 根本没被调过，
+    故其会话名返回串不可能出现在任何请求里）；同时三段写段都真发生了
+    （防「什么都没跑、自然不串话」的空绿）。
     """
+    calls: list[Path] = []
+
     def fake_describe(image):
-        # 会话目录名＝``sessions/<会话 id 首段>/GENxxx``：取 GENxxx 的上一层让两张图
-        # 各自说不同的话（GENxxx 每个会话都叫这个名字，区分不了会话）。
+        calls.append(Path(image))
         session_name = Path(image).parents[4].name
         return f"起点画面（{session_name}）：窗在人物身后的墙侧，窗帘半掩"
 
@@ -307,7 +357,7 @@ def test_two_sessions_do_not_cross_contaminate(workbench, monkeypatch):
                     if WRITER_MARK in body]
         _interrupt_after_deleting_segment(root, a)
 
-        # B：另一个会话（同一张 runner），描述与 A 不同。
+        # B：另一个会话（同一张 runner）。
         b = _create(client, "i2v", plot="乙会话清晨车站")
         before_b = len(model.requests)
         assert _submit_start_image(client, b)["status"] == "succeeded"
@@ -316,10 +366,11 @@ def test_two_sessions_do_not_cross_contaminate(workbench, monkeypatch):
 
         a_name, b_name = Path(a).parts[0], Path(b).parts[0]
         assert a_writes and b_writes
-        assert a_name in _description_line(a_writes[-1])
-        assert b_name not in _description_line(a_writes[-1])
-        assert b_name in _description_line(b_writes[-1])
-        assert a_name not in _description_line(b_writes[-1])
+        # #428：两会话首写都不带读图块，任一会话名都不可能以描述形态出现。
+        assert all(BLOCK_HEAD not in body for body in a_writes)
+        assert all(BLOCK_HEAD not in body for body in b_writes)
+        assert all(a_name not in body and b_name not in body
+                   for body in a_writes + b_writes)
 
         before = len(model.requests)
         resumed = client.post(f"/api/v1/sessions/{a}/jobs")
@@ -329,9 +380,10 @@ def test_two_sessions_do_not_cross_contaminate(workbench, monkeypatch):
         a_resume = _requests(model, "writer", start=before)
 
     assert a_resume, "A 的续写应真的调用一次写段"
-    line = _description_line(a_resume[-1])
-    assert a_name in line, "A 的续写没有按本会话盘面取回自己的描述"
-    assert b_name not in line, "A 的续写读到了 B 会话的描述（实例属性串话）"
+    assert all(BLOCK_HEAD not in body for body in a_resume)
+    assert all(a_name not in body and b_name not in body for body in a_resume)
+    # 三轮写段零读图调用：串话的载体（读图描述）根本没产生。
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -340,28 +392,32 @@ def test_two_sessions_do_not_cross_contaminate(workbench, monkeypatch):
 
 def test_read_failure_fails_the_job_and_names_the_opening_image(
         workbench, monkeypatch):
-    monkeypatch.setattr(
-        reference_auditor, "describe_image",
-        lambda _path: (_ for _ in ()).throw(RuntimeError("视觉服务不可用")))
+    """#428 翻面：主流链根本不读图，读图桩抛错也不拦 job（旧「读图失败即失败」退役）。
+
+    生产落点：规划支 ``mainstream_i2v`` 恒空描述、续跑支同口——
+    ``describe_image`` 不被调用，故视觉服务不可用时段规划与写段照常进行。
+    断言三面：job 成功、段表与段词都落盘、零读图调用（抛错桩没被触发的
+    物证）。旧链的「点名失败」面仍由 ``test_failed_image_names_which_picture``
+    钉 ``prepare_director_still_facts`` 本体，不因本翻面失去覆盖。
+    """
+    calls: list = []
+
+    def broken(image):
+        calls.append(image)
+        raise RuntimeError("视觉服务不可用")
+
+    monkeypatch.setattr(reference_auditor, "describe_image", broken)
     app, _model, root = workbench
     with workbench_client(app) as client:
         session_id = _create(client, "i2v")
         job = _submit_start_image(client, session_id)
 
-        assert job["status"] == "failed", job
+        assert job["status"] == "succeeded", job
         directory = root / Path(session_id)
-        failures = [
-            json.loads(line) for line in
-            (directory / "events.jsonl").read_text(encoding="utf-8").splitlines()
-            if line and json.loads(line).get("type") == "job.failed"
-        ]
-        detail = failures[-1]["payload"]["detail"]
-        # 点名是哪张图 + 原样带回病因：只说「读图失败」用户不知道换哪一张。
-        assert "开场首帧图读图失败" in detail
-        assert "视觉服务不可用" in detail
-        # 不静默降级成「无描述」：段表与段词都不落。
-        assert not plan_path(directory).is_file()
-        assert not segment_path(directory, 1).is_file()
+        # 主流链不读图：段表与段词照常落盘，读图失败不再是拦截点。
+        assert plan_path(directory).is_file()
+        assert segment_path(directory, 1).is_file()
+        assert calls == [], "主流链不应调用读图"
 
 
 def test_failed_image_names_which_picture(tmp_path, monkeypatch):
@@ -392,16 +448,17 @@ def test_failed_image_names_which_picture(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_t2v_flow_never_reads_or_mentions_a_start_image(workbench):
-    """t2v 没有首帧槽：不读图、请求里不出现起点块。"""
+    """t2v 没有首帧槽：不读图、请求里不出现起点块。
+
+    #435 翻面：t2v 统一链两卡批完起 ``mainstream_continue`` 转图外阶段 2
+    （旧单卡同步决议 + advance 字面已删）——用 ``_approve_gates`` 等停稳后
+    再看请求面，断言面（规划/写段请求都不带起点块）不变。
+    """
     app, model, root = workbench
     with workbench_client(app) as client:
         session_id = _create(client, "t2v")
         review = _run_to_review(client, session_id)
-        accepted = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
-            json={"decision": "approve"})
-        assert _wait_job(
-            client, session_id, accepted.json()["job_id"])["status"] == "succeeded"
+        _approve_gates(client, session_id, review)
         _wait_idle(client, session_id)
 
     assert _requests(model, "planner") and _requests(model, "writer")

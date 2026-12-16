@@ -129,7 +129,8 @@ def _run_to_review(client, session_id: str) -> dict:
     assert started.status_code == 202, started.text
     job = _wait_job(client, session_id, started.json()["job_id"])
     assert job["status"] == "succeeded", job
-    review = _pending(_detail(client, session_id), "stage1_review")
+    # #435 翻面：统一链第一卡是镜头审（旧单卡 stage1_review 已删）。
+    review = _pending(_detail(client, session_id), "mainstream_shot_review")
     assert len(review) == 1
     return review[0]
 
@@ -146,10 +147,22 @@ def _plan_and_write(client, session_id: str, item: dict) -> dict:
         json={"decision": "approve"})
     assert approved.status_code == 202, approved.text
     job = approved.json()
-    assert job is not None, "t2v 通过审查应直接起阶段 2 任务"
+    assert job is not None, "镜头审通过应起续段任务"
     body = _wait_job(client, session_id, job["job_id"])
     assert body["status"] == "succeeded", body
-    # 阶段 2 收尾会自动接上打包 job（#263）：等它停稳，断言才看得到最终状态。
+    # #435 翻面：词终审卡（第二卡）批完才转图外阶段 2 规划写段（导演台 t2v，
+    # 见 ``_execute_mainstream_continue`` post approve 支），旧单卡「一卡直达
+    # 阶段 2」已删。批完后阶段 2 收尾会自动接上打包 job（#263）：等停稳。
+    _wait_idle(client, session_id)
+    second = _pending(_detail(client, session_id), "mainstream_prompt_review")
+    assert len(second) == 1
+    approved2 = client.post(
+        f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+        json={"decision": "approve"})
+    assert approved2.status_code == 202, approved2.text
+    if approved2.json() is not None:
+        body2 = _wait_job(client, session_id, approved2.json()["job_id"])
+        assert body2["status"] == "succeeded", body2
     return _wait_idle(client, session_id)
 
 
@@ -289,7 +302,18 @@ def test_planner_failure_fails_the_job_and_names_the_reason(workbench):
             json={"decision": "approve"})
         assert approved.status_code == 202, approved.text
         body = _wait_job(client, session_id, approved.json()["job_id"])
-        assert body["status"] == "failed"
+        assert body["status"] == "succeeded", body
+        # #435 翻面：词终审批完才转图外规划，规划失败在该 job——量失败面须先批
+        # 第二卡（旧单卡「一卡 approve 直达规划失败」已删）。
+        _wait_idle(client, session_id)
+        second = _pending(_detail(client, session_id), "mainstream_prompt_review")
+        assert len(second) == 1
+        approved2 = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert approved2.status_code == 202, approved2.text
+        body2 = _wait_job(client, session_id, approved2.json()["job_id"])
+        assert body2["status"] == "failed", body2
 
         directory = root / Path(session_id)
         failures = [
@@ -377,8 +401,26 @@ def test_start_image_submit_enters_planning_instead_of_revising_stage1(
         gate = client.post(
             f"/api/v1/sessions/{session_id}/action-items/{review['item_id']}/resolve",
             json={"decision": "approve"})
-        # i2v 通过审查只挂开场首帧待办，不起任务。
-        assert gate.status_code == 202 and gate.json() is None
+        # #435 翻面：镜头审 approve 后落词终审卡，两卡都批才出开场交图卡
+        # （旧单卡「一审即交图」已删）；i2v 两卡批完只挂交图待办、不起任务。
+        assert gate.status_code == 202, gate.text
+        assert gate.json() is not None
+        assert _wait_job(
+            client, session_id, gate.json()["job_id"])["status"] == "succeeded"
+        _wait_idle(client, session_id)
+        second = _pending(_detail(client, session_id),
+                          "mainstream_prompt_review")
+        assert len(second) == 1
+        gate2 = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{second[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        # 词终审 approve 起续段 job 转图外规划前置（交图卡在收尾闸挂出）：
+        # 等 job 停稳再取交图卡，不假设同步决议（旧单卡 approve 是同步的）。
+        assert gate2.status_code == 202, gate2.text
+        assert gate2.json() is not None
+        assert _wait_job(
+            client, session_id, gate2.json()["job_id"])["status"] == "succeeded"
+        _wait_idle(client, session_id)
         item = _pending(_detail(client, session_id), "director_start_image")[0]
 
         upload = client.post(
@@ -402,7 +444,11 @@ def test_start_image_submit_enters_planning_instead_of_revising_stage1(
         # 阶段 2 之后自动接打包（#263）：等它停稳再看快照。
         detail = _wait_idle(client, session_id)
         # 交完首帧后没有新挂的审查待办：走的是导演台规划，不是修订重跑阶段 1。
+        # #435 翻面：两卡都已决议（resolved），「无新审查待办」按现行卡名钉：
+        # pending 的统一链卡为空、旧单卡名不存在。
         assert _pending(detail, "stage1_review") == []
+        assert _pending(detail, "mainstream_shot_review") == []
+        assert _pending(detail, "mainstream_prompt_review") == []
         assert detail["segments"][0]["give_images"] == ["first"]
         assert "director_planner" in model.calls
 
@@ -456,7 +502,21 @@ def test_film_end_description_does_not_leak_across_sessions(workbench, monkeypat
         gate = client.post(
             f"/api/v1/sessions/{a}/action-items/{review['item_id']}/resolve",
             json={"decision": "approve"})
-        assert gate.status_code == 202 and gate.json() is None
+        # #435 翻面：A、B 两会话都先批镜头审、再批词终审才出开场交图卡
+        # （旧单卡「一审即交图」已删）；本条量的是跨会话不串扰，两卡序是必经面。
+        assert gate.status_code == 202, gate.text
+        assert gate.json() is not None
+        assert _wait_job(client, a, gate.json()["job_id"])["status"] == "succeeded"
+        _wait_idle(client, a)
+        second_a = _pending(_detail(client, a), "mainstream_prompt_review")
+        assert len(second_a) == 1
+        gate_a2 = client.post(
+            f"/api/v1/sessions/{a}/action-items/{second_a[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert gate_a2.status_code == 202, gate_a2.text
+        assert gate_a2.json() is not None
+        assert _wait_job(client, a, gate_a2.json()["job_id"])["status"] == "succeeded"
+        _wait_idle(client, a)
         item = _pending(_detail(client, a), "director_start_image")[0]
         start = client.post(
             f"/api/v1/sessions/{a}/assets",
@@ -476,9 +536,22 @@ def test_film_end_description_does_not_leak_across_sessions(workbench, monkeypat
         # B：i2v 没有尾帧，跑到写段完成后**删掉段词**，制造「续写缺段」。
         b = _create(client, "i2v")
         review = _run_to_review(client, b)
-        client.post(
+        gate_b = client.post(
             f"/api/v1/sessions/{b}/action-items/{review['item_id']}/resolve",
             json={"decision": "approve"})
+        assert gate_b.status_code == 202, gate_b.text
+        assert gate_b.json() is not None
+        assert _wait_job(client, b, gate_b.json()["job_id"])["status"] == "succeeded"
+        _wait_idle(client, b)
+        second_b = _pending(_detail(client, b), "mainstream_prompt_review")
+        assert len(second_b) == 1
+        gate_b2 = client.post(
+            f"/api/v1/sessions/{b}/action-items/{second_b[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert gate_b2.status_code == 202, gate_b2.text
+        assert gate_b2.json() is not None
+        assert _wait_job(client, b, gate_b2.json()["job_id"])["status"] == "succeeded"
+        _wait_idle(client, b)
         item = _pending(_detail(client, b), "director_start_image")[0]
         start = client.post(
             f"/api/v1/sessions/{b}/assets",
@@ -638,8 +711,13 @@ def test_director_resume_context_leaves_the_two_slots_empty_from_disk_facts(tmp_
     from minimax_h3_prompt.api.jobs import JobRunner
 
     runner = SimpleNamespace(fake_pipeline=False, _director_ref_context=lambda *args, **kwargs: ((), None))
+    # B 类桩面：续跑重建入口现读 ``session.brief`` 判主流（#435），桩会话补
+    # brief 最小面（mode=director 走主流支），断言面（两槽位空串）不变。
     context = JobRunner._director_resume_context(
-        runner, tmp_path, SimpleNamespace(stage_state={}), "t2v", "[Shot 1] ...")
+        runner, tmp_path,
+        SimpleNamespace(stage_state={},
+                        brief=SimpleNamespace(mode="director", duration=4.0)),
+        "t2v", "[Shot 1] ...")
 
     assert context.shot_table == "[Shot 1] ..."
     assert context.revision_context == ""
@@ -666,7 +744,10 @@ def test_director_write_context_renders_visual_decision_from_this_sessions_state
         "visual_design": "画面细化：她背对镜头，身后侧旧木格长窗。",
         "shot_table": shot_table,
     }
-    session = SimpleNamespace(brief=SimpleNamespace(duration=4.0), stage_state=state)
+    # B 类桩面：规划与续跑入口现读 ``brief.mode`` 判主流（#435），桩 brief 补
+    # mode 最小面，断言面（两出口渲染逐字相同）不变。
+    session = SimpleNamespace(
+        brief=SimpleNamespace(mode="director", duration=4.0), stage_state=state)
     runner = SimpleNamespace(
         fake_pipeline=True,
         _emit_progress=lambda *args, **kwargs: None,
@@ -718,7 +799,9 @@ def test_director_write_context_renders_revision_context_from_this_sessions_stat
 
     shot_table = "[Shot 1] 雨夜便利店……"
     state = {"shot_table": shot_table, "user_revisions": list(_REVISION_ENTRIES)}
-    session = SimpleNamespace(brief=SimpleNamespace(duration=4.0), stage_state=state)
+    # B 类桩面：同上，桩 brief 补 mode 最小面（#435 主流判据读它）。
+    session = SimpleNamespace(
+        brief=SimpleNamespace(mode="director", duration=4.0), stage_state=state)
     runner = SimpleNamespace(
         fake_pipeline=True,
         _emit_progress=lambda *args, **kwargs: None,

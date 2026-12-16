@@ -1019,8 +1019,15 @@ def test_cascade_then_the_tailframe_prompt_is_written_again(tmp_path, monkeypatc
         "### 变换指令\n旧词：不该被沿用。\n\n"
         "### 保留项声明\n旧。\n\n### 锁死清单\n- 旧\n", encoding="utf-8")
 
+    # #430 尾帧词停步翻面后的桩面修正：``fresh`` 须过 ``validate_tailframe_prompt``
+    # 的结构校验（绑定参考图 ＋ A→B 位移 ＋ 锁死条目逐字摘自正文），否则
+    # ``write_tailframe_prompt`` 有界重写耗尽即抛错停步、续接返回 1——改前是
+    # 「交回原文」形态，桩文不必达标。现桩文三样齐备（``以这张输入图为参考`` 命中
+    # 绑定正则、``身后``/``正前方`` 命中位移两端、清单两条逐字出现于保留项），
+    # 判据本身不动；断言仍钉「级联删旧词后按新起点重写」。
     fresh = (
-        "### 变换指令\n把画面推到雨幕后的门框。\n\n"
+        "### 变换指令\n以这张输入图为参考，把镜头推到雨幕后门框的正前方，"
+        "雨幕后的门框留在身后。\n\n"
         "### 保留项声明\n雨衣的灰色、招牌的橙光。\n\n"
         "### 锁死清单\n- 雨衣的灰色\n- 招牌的橙光\n"
     )
@@ -1054,7 +1061,7 @@ def test_cascade_then_the_tailframe_prompt_is_written_again(tmp_path, monkeypatc
 
     text = stale.read_text(encoding="utf-8")
     assert "旧词" not in text, "级联之后不许沿用陈旧的尾帧词"
-    assert "雨幕后的门框" in text, "要按新起点画面重写"
+    assert "雨幕后门框的正前方" in text, "要按新起点画面重写"
     assert seen_images and seen_images[0].name == "frame-01-last.png", \
         "旧末帧图已被删，起点画面必须重新导出"
     assert "tailframe-02.md" in capsys.readouterr().out

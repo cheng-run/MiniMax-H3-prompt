@@ -152,15 +152,28 @@ def _create(client, *, duration: float) -> str:
 
 
 def _to_stage2(client, session_id: str, *, start_image: bytes) -> dict:
-    """阶段 1 → 审查通过 → 开场首帧交图 → 等阶段 2 停稳。"""
+    """阶段 1 → 审查通过 → 开场首帧交图 → 等阶段 2 停稳。
+
+    #435 翻面（本棒 #438）：导演台 i2v 阶段 1 闸门改统一两卡（镜头审→词终审），
+    旧 ``stage1_review`` 单卡同步决议（返回 None）已删——两卡逐张批（异步
+    ``mainstream_continue`` job），批完第二卡才转阶段 2 并挂开场交图卡。
+    """
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
     assert _wait_job(client, session_id, started.json()["job_id"])["status"] == "succeeded"
 
     detail = _wait_until(
-        client, session_id, lambda body: _pending(body, "stage1_review"))
-    review = _pending(detail, "stage1_review")[0]
-    assert _resolve(client, session_id, review["item_id"], {"decision": "approve"}) is None
+        client, session_id,
+        lambda body: _pending(body, "mainstream_shot_review"))
+    review = _pending(detail, "mainstream_shot_review")[0]
+    assert _resolve(client, session_id, review["item_id"],
+                    {"decision": "approve"}) is not None
+    detail = _wait_until(
+        client, session_id,
+        lambda body: _pending(body, "mainstream_prompt_review"))
+    review2 = _pending(detail, "mainstream_prompt_review")[0]
+    assert _resolve(client, session_id, review2["item_id"],
+                    {"decision": "approve"}) is not None
 
     detail = _wait_until(
         client, session_id, lambda body: _pending(body, "director_start_image"))
@@ -252,15 +265,21 @@ def test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment(
             row for row in detail["action_items"]
             if row["item_id"] == images[0]["item_id"])
         assert resolved_image["reason"] == "", "画幅相符却写了警告"
-        # #379 复审 B：写第 2 段的请求含「本段自己的读图描述」与「累积修订」。
+        # #428 翻面（本棒 #438）：统一链 i2v 读图已关，硬切段起点文本以本段
+        # 已批准的首帧词正文为准（不再是段首帧图的读图描述）；累积修订仍同在。
         requests = [
             request for model in created_models for request in model.requests]
         seg2_request = next(
             (request for request in requests
              if "本段编号：Segment 2/" in request), None)
         assert seg2_request is not None, "第 2 段没有经过真实写段请求"
-        assert "第 2 段首帧图（桩管线）" in seg2_request, \
-            "第 2 段写段请求没带本段自己的读图描述"
+        firstframe_text = firstframe_path(directory, 2).read_text(
+            encoding="utf-8").strip()
+        assert firstframe_text in seg2_request, \
+            "硬切段写段请求没带本段已批准的首帧词正文"
+        assert fake_pipeline.director_firstframe_still_description(
+            plan.segments[1]) not in seg2_request, \
+            "主流链读图已关：写段请求不该再注入段首帧图读图描述"
         assert "把窗外的雨改成雪" in seg2_request, \
             "第 2 段写段请求没带阶段 1 累积修订"
         assert (directory / "director" / "assets" / "02" / "start.png").is_file()

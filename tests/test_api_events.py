@@ -209,13 +209,27 @@ def test_stage1_job_emits_the_documented_events(workbench):
 
     progress = [event for event in events if event["type"] == "job.progress"]
     assert {event["payload"]["stage"] for event in progress} == {"stage1"}
-    assert {event["payload"]["status"] for event in progress} == {"started", "done"}
+    # #435 翻面（本棒 #438）：统一链检查点停顿新增 ``waiting_checkpoint`` 状态
+    # （``jobs.py`` 桩/真实同形发停顿事件），条件节点另发 ``skipped``——状态集
+    # 随 #407 检查点面扩为四态，``started``/``done`` 仍须在册（成对判据在下）。
+    assert {event["payload"]["status"] for event in progress} == {
+        "started", "done", "waiting_checkpoint", "skipped"}
     started_nodes = [event["payload"]["node"] for event in progress
                      if event["payload"]["status"] == "started"]
     done_nodes = [event["payload"]["node"] for event in progress
                   if event["payload"]["status"] == "done"]
+    skipped_nodes = [event["payload"]["node"] for event in progress
+                     if event["payload"]["status"] == "skipped"]
     # 节点级开始/结束成对出现：链上每个节点一次 started、一次 done。
-    assert started_nodes == done_nodes
+    # #435 翻面（本棒 #438）：条件节点（资产图词/帧词）在这条路线上无产出时
+    # 只发 ``skipped`` 不发 started/done（``jobs.py`` 条件节点收尾口径）——
+    # 成对判据改为「started 序列 = done 序列 + skipped 节点按链序穿插」：
+    # 去掉 skipped 后两序须逐位相同，且每个 skipped 节点的 started 在册、
+    # done 不在册（防「跳过节点偷偷长出 done」或「done 节点被误标跳过」）。
+    assert [node for node in started_nodes if node not in skipped_nodes] == done_nodes
+    assert skipped_nodes, "条件节点跳过面没有出现（skipped 状态成空断言）"
+    assert all(node in started_nodes and node not in done_nodes
+               for node in skipped_nodes)
     assert "producer" in started_nodes and "fl2va_frame_prompts" in started_nodes
     # elapsed_ms 是可选的：没有产出的节点（基础路线的 parallel_image_prompts）不回调，
     # 只能靠「图前进」收尾，没有起点可算耗时；有它的必须是非负整数。
@@ -229,8 +243,9 @@ def test_stage1_job_emits_the_documented_events(workbench):
 
     created = next(event for event in events if event["type"] == "action_item.created")
     pending = [item for item in detail["action_items"] if item["status"] == "pending"]
+    # #435 翻面：首挂待办是统一链第一卡（镜头审），旧 ``stage1_review`` 已删。
     assert created["payload"] == {"item_id": pending[0]["item_id"],
-                                  "kind": "stage1_review"}
+                                  "kind": "mainstream_shot_review"}
     # 事件流与快照可对账（D2-AC11）：最后一条事件的号就是快照的 last_event_seq。
     assert detail["last_event_seq"] == events[-1]["seq"]
 

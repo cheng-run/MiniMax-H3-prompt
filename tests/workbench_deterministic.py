@@ -63,7 +63,12 @@ DEFAULT_REPLIES: dict[str, str] = {
     "art_director": "美术统筹正文：冷蓝主调，霓虹点缀。",
     "storyboard": (
         "分镜镜头表：\n"
-        "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella.\n"
+        # Shot 1 加动作词（B 类桩面修正）：QC 新门逐镜要求动作词（missing_action
+        # 阻断 approve），原桩行「under a black umbrella」纯静态，第一卡直接
+        # 422 qc_blocked。``crossing`` 已在动作词表内（``qc_gates._ACTION_WORDS``），
+        # 与 per_shot_writer 同一口径，只补桩面不改产品判据。
+        "[Shot 1] At 00:00.000, a medium shot of the woman crossing the rainy "
+        "street under a black umbrella.\n"
         "[Shot 2] At 00:02.000, a closer shot as she walks through the puddle."
     ),
     "cinematographer": "画面细化：每镜中景，手持跟随。",

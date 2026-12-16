@@ -197,9 +197,13 @@ def test_frame_chain_variant_requires_a_frame_submission_gate(variant):
     assert m.needs_frame_submission(variant)
 
 
-@pytest.mark.parametrize("variant", ["T2VA", "I2VA", "L2VA", "", "FL2V", " FL2VA "])
+@pytest.mark.parametrize("variant", ["T2VA", "L2VA", "", "FL2V", " FL2VA "])
 def test_other_variants_go_straight_to_stage2(variant):
-    """非帧链不凭空多出一道待办；拼写错误也不该被当成帧链。"""
+    """非帧链不凭空多出一道待办；拼写错误也不该被当成帧链。
+
+    I2VA 不在此列（#419 选链扩三档后 FRAME_CHAIN_VARIANTS 已含 I2VA，与 FL2VA
+    同样要先收帧）——本条原含 I2VA 的断言随 #419 翻面，改到帧链词表用例钉住。
+    """
     assert not m.needs_frame_submission(variant)
 
 
