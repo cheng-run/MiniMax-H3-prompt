@@ -761,6 +761,38 @@ def _find_job(jobs: Any, job_id: str) -> JobSummary | None:
     return None
 
 
+def _invalidate_downstream_shots(
+    reports: dict[str, Any], *, from_shot: int,
+) -> dict[str, Any]:
+    """单段重跑的下游失效半径（#420 / spec #414 base 首帧章）：本段之后
+    全部段回待写词状态。
+
+    「待写词状态」的盘面事实是 POST 报告里该段的行结论——``pass`` 表示
+    已通过待终审。失效只把半径内段的结论回退到 ``revise``（待重写待裁定），
+    **不删已落盘的逐镜词文本**：词文本是用户已看过的产物，静默删掉等于
+    让「改词」变成「删词」，且与「不得级联改他段已落盘词文本」的硬要求
+    相悖；状态回退后终审卡重新挂起，用户仍能看到旧词并决定重掷或保留。
+    本段本身（from_shot）不在半径内——它刚被重写，结论随后由 POST 复算
+    给出「revise」本就落在待裁定侧。
+    """
+    post = reports.get("post") if isinstance(reports, dict) else None
+    if not isinstance(post, dict):
+        return reports
+    rows = post.get("rows")
+    if not isinstance(rows, list):
+        return reports
+    new_rows = []
+    for row in rows:
+        if not isinstance(row, dict):
+            new_rows.append(row)
+            continue
+        number = int(row.get("number") or 0)
+        if number > from_shot:
+            row = {**row, "verdict": "revise"}
+        new_rows.append(row)
+    return {**reports, "post": {**post, "rows": new_rows}}
+
+
 def _stage_state_without_rewrite_feedback(detail: Any, number: int) -> dict[str, Any]:
     """摘掉某段改词意见后的 stage_state 快照（#397 / 复审 S1）。
 
@@ -6850,17 +6882,31 @@ class JobRunner:
                     state.get("per_shot_prompts") or [], targets,
                     feedback_by_shot)
                 from ..film_lock import FilmLockCard
-                from ..qc_gates import evaluate_post, evaluate_sequence
+                from ..qc_gates import (
+                    entry_shape_inputs, evaluate_post, evaluate_sequence)
 
                 card = FilmLockCard.from_state(state)
                 reports = dict(state.get("qc_reports") or {})
                 table_text = str(state.get("mainstream_shot_table") or "")
                 prompts = list(state.get("per_shot_prompts") or [])
+                # 续段复算走同一派生口（#420）：返工改词后条目形态可能变，
+                # 形状现推而不是沿用首轮入参——沿用一份旧入参就是第二份口径。
+                shape, duration_s = entry_shape_inputs(
+                    prompts, table_text,
+                    total_duration_s=float(session.brief.duration))
                 reports["post"] = evaluate_post(
                     table_text, prompts,
-                    lock_clauses=tuple(card.appearance)).to_dict()
+                    lock_clauses=tuple(card.appearance),
+                    entry_shape=shape, segment_duration_s=duration_s).to_dict()
                 reports["sequence"] = evaluate_sequence(
                     table_text, prompts).to_dict()
+                # 单段重跑失效半径（#420）：POST 复算后把本段之后段的结论
+                # 回退到待写词（revise）——词文本不删（见 helper 注）、终审卡
+                # 按复算报告重新挂起。半径只认最小被改段号：多点名时以最上游
+                # 为准（下游的下游也已失效，取最小覆盖全样）。
+                if targets:
+                    reports = _invalidate_downstream_shots(
+                        reports, from_shot=min(int(t) for t in targets))
                 state["qc_reports"] = reports
             self._write_stage1_artifacts(session_id, job_id, state)
             self._emit_progress(session_id, job_id, node, "done",
@@ -6879,7 +6925,8 @@ class JobRunner:
         agents = build_role_agents(
             model, brief.refs, brief.mode, brief.duration, brief.variant)
         from ..film_lock import FilmLockCard
-        from ..qc_gates import evaluate_post, evaluate_sequence
+        from ..qc_gates import (
+            entry_shape_inputs, evaluate_post, evaluate_sequence)
 
         # 图节点要 TypedDict 形态（state["brief"] 直读）：这一份快照只是喂节点
         # 函数的入参、从不写盘，cast 成本地签名要的形态即可（返回的 state
@@ -6937,13 +6984,24 @@ class JobRunner:
             from ..graph.nodes import _qc_semantic_scores
 
             sem_scores, sem_blocking = _qc_semantic_scores(agents, graph_state)
+            # 真实续段与图节点同一派生口（#420）：形状与时长现推，节点层不拼
+            # 第二份 mode 口径。
+            shape, duration_s = entry_shape_inputs(
+                list(state["per_shot_prompts"]), table_text,
+                total_duration_s=float(brief.duration))
             reports["post"] = evaluate_post(
                 table_text, list(state["per_shot_prompts"]),
                 lock_clauses=tuple(card.appearance),
                 semantic_scores=sem_scores,
-                semantic_blocking=sem_blocking).to_dict()
+                semantic_blocking=sem_blocking,
+                entry_shape=shape, segment_duration_s=duration_s).to_dict()
             reports["sequence"] = evaluate_sequence(
                 table_text, list(state["per_shot_prompts"])).to_dict()
+            # 下游失效半径（#420，与桩路径同一 helper）:本段之后段结论回
+            # 待写词状态（revise），已落盘词文本逐字保留。
+            if targets:
+                reports = _invalidate_downstream_shots(
+                    reports, from_shot=min(int(t) for t in targets))
             state["qc_reports"] = reports
         # 续段意见只是本轮入参：不进持久化白名单，收尾前摘掉（与设定级修订同纪律）。
         state.pop("_progress", None)

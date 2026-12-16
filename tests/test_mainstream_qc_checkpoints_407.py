@@ -331,3 +331,86 @@ def test_fake_pipeline_stops_then_rewrites_only_named_shot(workbench, monkeypatc
     assert {"shots/shot-01.md", "shots/shot-02.md"} <= names_after
     assert before_one == after_one
     assert after_two != before_two and "伞收慢一点" in after_two
+
+
+# ---------------------------------------------------------------------------
+# #420 单段重跑两档：带意见改词（本段换词）与原词重掷（无意见重写），
+# 下游失效半径（本段之后全部段回待写词状态、词文本不级联改动）。
+# ---------------------------------------------------------------------------
+
+def test_single_segment_rerun_with_feedback_invalidates_downstream_only(
+        workbench, monkeypatch):
+    """带意见改词：点名第 1 镜——第 1 镜按意见重写、第 2 镜词文本逐字不变，
+    第 2 镜的 POST 结论回到待写词（revise）。半径若扩到删词文本或漏回状态，
+    两面断言缺一即红（#420 失效半径验收面）。"""
+    monkeypatch.setenv(ENV, "1")
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        before_two = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-02.md/content").text
+
+        revised = _resolve(
+            client, session_id, "mainstream_prompt_review",
+            decision="revise",
+            revisions=[{"layer": "frame", "text": "第 1 镜：开场先给空镜再切入人物"}])
+        assert revised.status_code == 202, revised.text
+        _wait_job(client, session_id, revised.json()["job_id"])
+        after_one = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-01.md/content").text
+        after_two = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-02.md/content").text
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        state_path = Path(root, session_id, SESSION_FILENAME)
+        disk = state_path.read_text(encoding="utf-8")
+
+    assert "开场先给空镜" in after_one  # 带意见档：本段词面真换
+    assert after_two == before_two  # 半径外文本零改动（不得级联改他段词）
+    # 下游段结论回到待写词状态（盘面 POST 报告行 verdict=revise）
+    assert '"number": 2' in disk and '"verdict": "revise"' in disk
+    kinds = [i["kind"] for i in detail["action_items"] if i["status"] == "pending"]
+    assert kinds == ["mainstream_prompt_review"]
+
+
+def test_single_segment_rerun_without_feedback_redraws_only_named(
+        workbench, monkeypatch):
+    """原词重掷档：revise 只点名第 2 镜、不带任何改词意见——意见为空不等于
+    整表重写，只重掷被点名镜（#420 两档分界：带意见改词 vs 原词重掷同走
+    定向口，区别只在意见文本是否进请求）。
+
+    点名口径沿用既有 #407（意见文本里的「第 N 镜」认领段号，不新造 shots
+    字段）：文本只点名、无具体意见时桩标记为「按意见重掷」字样。"""
+    monkeypatch.setenv(ENV, "1")
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        before_one = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-01.md/content").text
+
+        revised = _resolve(
+            client, session_id, "mainstream_prompt_review",
+            decision="revise",
+            revisions=[{"layer": "frame", "text": "第 2 镜"}])
+        assert revised.status_code == 202, revised.text
+        _wait_job(client, session_id, revised.json()["job_id"])
+        after_one = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-01.md/content").text
+        after_two = client.get(
+            f"/api/v1/artifacts/{session_id}/shots/shot-02.md/content").text
+
+    assert after_one == before_one
+    # 无具体意见时桩只落「返工：」点名标记（不带改词正文）——带意见档的
+    # 「开场先给空镜」在此不存在，两档以意见文本是否进词面分界。
+    assert "（返工：第 2 镜）" in after_two

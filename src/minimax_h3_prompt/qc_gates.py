@@ -15,11 +15,14 @@
 模型：节点（``graph.nodes``）与桩管线（``api.fake_pipeline``）都调这里的
 纯函数，同一份判据不会因为换了调用方分家。
 
-条目形状分流（#424 / spec #414 ref 章）：POST 门的「长度下界」与「锁定句
-查面」按条目形态分流——单镜条目（shot，#407 既有行为）查整条、长度用固定
-下限；六段式段条目（ref_segment）长度按段档、锁定句只查定义节。形态是
-``ENTRY_SHAPES`` 的两值减一声明，ref 路线还没有入主干（#424 判定层适配先
-落）：真正的接线点在调用方（节点层按 brief.mode 派生入参），判据层不读
+条目形状分流（#424 / spec #414 ref 章、#420 / spec #414 base 首帧章）：POST
+门的「长度下界」与「锁定句查面」按条目形态分流——单镜条目（shot，#407
+既有行为）查整条、长度用固定下限；六段式段条目（ref_segment）长度按段档、
+锁定句只查定义节；base 官方三段式段条目（base_segment，I2VA 等帧路线在
+新主干上的逐镜词形态）长度同样按段档、锁定句只查
+``integrated_multimodal_description`` 节（锁定句由组装器注入该节，
+``film_lock.apply_film_lock``）。形态是 ``ENTRY_SHAPES`` 的三值声明：
+真正的接线点在调用方（节点层按条目真实形态派生入参），判据层不读
 mode——同一条判据被 fake_pipeline 与真实节点共同调用时，mode 派生写两处
 就是两个源。
 """
@@ -29,6 +32,7 @@ import re
 from dataclasses import dataclass, field
 
 __all__ = [
+    "BASE_LOCK_SCOPE_SECTION",
     "BLOCKING_CODES",
     "ENTRY_SHAPES",
     "FACE_RISK_WORDS",
@@ -40,11 +44,14 @@ __all__ = [
     "QCReport",
     "QCShotRow",
     "REF_LOCK_SCOPE_SECTION",
+    "SEGMENT_ENTRY_SHAPES",
     "evaluate",
     "evaluate_pre",
     "evaluate_post",
     "evaluate_sequence",
+    "entry_shape_inputs",
     "face_risk_in",
+    "has_action_text",
     "render_report",
 ]
 
@@ -98,6 +105,25 @@ _ACTION_WORDS: tuple[str, ...] = (
     "crossing", "moving", "approaches", "retreats",
 )
 
+# 位姿类动作词（#420 / spec #414 base 首帧章「动作词表同步扩位姿类双语词」）：
+# 首帧路线的一镜词常以「姿势／站位／朝向」承担这一镜的运动信息（人没走动、
+# 只换了姿态），旧表只认位移动词时会把这类合法条目整类误判 missing_action。
+# 只扩这一份表、不另写第二份动作判据：PRE 与 POST 共用 ``_has_action`` 一处，
+# 扩表即两门同扩。裸泛词（颗粒/style/film/人物）不入表——它们描述质感与
+# 主体、不描述运动，进入动作判据只会让静态描述蒙混过关（既有纪律）。
+_POSE_ACTION_WORDS: tuple[str, ...] = (
+    "站立", "伫立", "端坐", "盘腿", "跪坐", "蹲下", "俯身", "侧身", "背对",
+    "面朝", "朝向", "面向", "侧脸", "仰头", "垂首", "探头", "倚靠", "扶着",
+    "抱着", "持", "握着", "举着", "举起", "放下", "抬起", "垂下", "摆出",
+    "pose", "posing", "poses", "stance", "posture", "standing", "seated",
+    "sitting", "kneeling", "crouching", "leaning", "facing", "turned",
+    "holds", "holding", "raises", "raising", "lowers head", "tilts",
+    "tilting", "nods", "nodding", "shrugs", "gestures", "pointing",
+    "points at",
+)
+
+ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS + _POSE_ACTION_WORDS
+
 # 终态信号：一镜词若声明「未完待续」类开口结尾（continues/about to/正准备…），
 # 最后一镜的终态就是错的——终态不对阻断项。只认开口措辞本身：没有开口信号
 # 时不臆测终态对错（#406 的既有逐镜回复没有收束词但尾镜成立，强求收束词
@@ -119,21 +145,34 @@ _RENDERED_TEXT_NEGATIONS: tuple[str, ...] = (
 )
 
 
-# 精修分流的唯一一份声明（#424 / spec #414 ref 章）：单镜条目与六段式段条目
-# 各走一条「长度按什么判、锁定句查哪一节」的判法——段条目按段档判长度且锁
-# 定句只查定义节，单镜条目查整条。节点只能从这里取判定，不许按 mode 各自拼
-# 判断（拼第二份就是另一套校验器）。条目形状是设计不变量、不是运行下限口径：
-# ref 路线还没有入主干，所以这个分流声明是纯函数入参；真正调用方接上后
-# 从 brief.mode 派生入参，不要在节点里按 mode 字符串另写一份（那样判据层
-# 与节点层就有了两个家）。
-ENTRY_SHAPES: tuple[str, ...] = ("shot", "ref_segment")
+# 精修分流的唯一一份声明（#424 / spec #414 ref 章、#420 / spec #414 base
+# 首帧章）：每种条目形状各走一条「长度按什么判、锁定句查哪一节」的判法——
+# 段条目按段档判长度，查面按其官方结构收窄到注入口一节，单镜条目查整条。
+# 节点只能从这里取判定，不许按 mode 各自拼判断（拼第二份就是另一套校验器）。
+# 形状只能从条目真实形态（官方字段齐备程度）派生：ref 六段式与 base 三段式
+# 的形态代码在调用方同一处（``resolve_entry_shape``），mode 只决定「条目本该
+# 是哪种形态」，不进入判定层——判定层禁读 mode 是 #424 定下的不变量。
+ENTRY_SHAPES: tuple[str, ...] = ("shot", "ref_segment", "base_segment")
+
+# 走段档长度的形状集（#420）：段条目的共同点是「按段时长分档」，与查面节
+# 无关——长度解析只认这个集合，不认某个具体形状名，新增段形状时档位自动跟已声明的
+# 集合走，不在解析口再并列一份 if。
+SEGMENT_ENTRY_SHAPES: tuple[str, ...] = ("ref_segment", "base_segment")
 
 # 六段式段条目的锁定句查面节名（#424 / spec #414 ref 章「锁定句只查定义节」）：
 # 定义节在六节表里的位置由校验器 REF_SECTIONS 唯一声明，本常量只把它的首项
 # 派生成公开名——不抄第二份节名字面量，校验器挪定义节时查面跟着走。
+from .tools.h3_validator import BASE_SECTIONS as _BASE_SECTIONS  # noqa: E402
 from .tools.h3_validator import REF_SECTIONS as _REF_SECTIONS  # noqa: E402
 
 REF_LOCK_SCOPE_SECTION: str = _REF_SECTIONS[0]
+
+# base 三段式段条目的锁定句查面节名（#420 / spec #414 base 首帧章「锁定句只
+# 在定义处查」）：定义处对 base 条目即 ``integrated_multimodal_description``
+# 节——组装器 ``apply_film_lock`` 的视觉句正注入该节（route != ref 的固定头），
+# 锁句只在这一节出现才算逐字引用，别节（声音/配乐节）出现不算。节位从校验器
+# BASE_SECTIONS 首项派生，同 ref 查面一条纪律：不抄第二份节名字面量。
+BASE_LOCK_SCOPE_SECTION: str = _BASE_SECTIONS[0]
 
 # 段档长度下界（#424 / spec #414 ref 章「长度按段档」）：六段式段条目按段时
 # 长分档判长度下界，四档边界即 ref 执行段规划时长区间（``MIN_SEG_S`` /
@@ -157,18 +196,20 @@ _REF_SEG_TIERS: tuple[tuple[float, int], ...] = (
 def _resolve_min_prompt_chars(thresholds: "QCGateThresholds", *,
                               entry_shape: str = "shot",
                               segment_duration_s: float | None = None) -> int:
-    """长度下界的唯一解析口（#424）：段条目按段档、单镜条目按固定下界。
+    """长度下界的唯一解析口（#424、#420）：段条目按段档、单镜条目按固定下界。
 
     为什么不在``evaluate_post``里就地``if entry_shape == ...``：下界档表是一份
     数据，解析是另一件事；解析收成一个函数后，mutation 可以直接把「查错了
     档」打在这条线上，而不是去扰动 ``min_prompt_chars`` 的定义（那会同时
-    打掉 shot 路径的既有钉合）。
+    打掉 shot 路径的既有钉合）。走段档的形状认 ``SEGMENT_ENTRY_SHAPES`` 一份
+    集合（#420）：base 段条目与 ref 段条目共用同一档表，因为下界只按段时长
+    定、与条目走哪种官方结构无关。
     """
-    if entry_shape != "ref_segment":
+    if entry_shape not in SEGMENT_ENTRY_SHAPES:
         return thresholds.min_prompt_chars
     if segment_duration_s is None:
-        raise QCError("ref_segment 条目缺 segment_duration_s——段条目必须带段时长，"
-                      "没有时长的六段式没法按段档判长度（#424）。")
+        raise QCError(f"{entry_shape} 条目缺 segment_duration_s——段条目必须带段时长，"
+                      "没有时长的段条目没法按段档判长度（#424/#420）。")
     duration = float(segment_duration_s)
     for tier_max, floor in _REF_SEG_TIERS:
         if duration <= tier_max:
@@ -190,6 +231,115 @@ def _ref_segment_lock_scope(text: str) -> str:
     from .tools.h3_validator import split_ref_sections
 
     return split_ref_sections(str(text or "")).get(REF_LOCK_SCOPE_SECTION, "")
+
+
+def _base_segment_lock_scope(text: str) -> str:
+    """base 三段式段条目的锁定句查面正文（#420）：只取描述节。
+
+    与 ref 查面同一条纪律：切节走校验器的 ``_find_sections``（节头认法只有
+    一份，不另写行首正则），QC 只决定「锁定句查描述节」这一件。查面取不到
+    该节（条目不是三段式）时返回空串——锁定句必不在空面内、判为身份破裂，
+    不回退整条（回退整条等于形状分流失效，锁句在声音节里蒙混过关）。
+    """
+    from .tools.h3_validator import _find_sections
+
+    sections = _find_sections(str(text or ""), list(_BASE_SECTIONS))
+    return sections.get(BASE_LOCK_SCOPE_SECTION, ("", 0))[0]
+
+
+# 形状 → 查面函数的唯一映射（#420）：加一种段形状只在这里登记一行，POST 门
+# 按表取面，不就地拼第二份 if（拼在条件里会绕过变异锚——#424 的解析口纪律
+# 同一条）。shot 不入表：它查整条是既有行为，入表等于给它多一份声明。
+_LOCK_SCOPE_BY_SHAPE = {
+    "ref_segment": _ref_segment_lock_scope,
+    "base_segment": _base_segment_lock_scope,
+}
+
+
+def resolve_entry_shape(text: str) -> str:
+    """从条目文本本身派生形状（#420）：认官方字段齐备程度，不认 mode 字符串。
+
+    - 六节头齐（ref 形态）→ ``ref_segment``；三节头齐（base 官方三段式）→
+      ``base_segment``；两者都缺 → ``shot``（裸逐镜正文，查整条的老形态）。
+
+    为什么派生口收在判定层：三个生产调用点（图节点、续段两路、假管线）若各
+    自按 brief.mode 派生，同一个「ref 段条目该传什么」就会有三份声明，改一处
+    漏两处——#424 缺口正是「判定层有形状、调用层无人传」；派生收成判定层纯
+    函数后，调用点只调这一个函数传结果，形状语义只有一个家。节头判断走校验
+    器 ``_find_sections`` 的现成切分结果，不另写第二份节头正则。
+    """
+    from .tools.h3_validator import _find_sections, split_ref_sections
+
+    body = str(text or "")
+    if len(split_ref_sections(body)) == len(_REF_SECTIONS):
+        return "ref_segment"
+    base_sections = _find_sections(body, list(_BASE_SECTIONS))
+    if len(base_sections) == len(_BASE_SECTIONS):
+        return "base_segment"
+    return "shot"
+
+
+def entry_shape_inputs(
+    prompts: list[dict],
+    table: str = "",
+    *,
+    total_duration_s: float | None = None,
+) -> tuple[str, float | None]:
+    """由条目集现推 ``evaluate_post`` 的形状入参（#420，接线唯一派生口）。
+
+    段条目形状（ref/base）必须带段时长才能按段档判长度——单值
+    ``segment_duration_s`` 装不下逐镜不等长时怎么办：主流链是「一镜即一段」
+    的执行窗口（nodes._shot_durations_from_table 的既有切分口径），各镜时长
+    从镜头表相邻起点差现推，末镜用总时长兜底；求值时同一形状下各镜按各自
+    时长查档的逐镜下界由调用方无法单值表达——故这里只承诺「形状正确、时长
+    取该镜时长」的一致对：POST 门当前按单值查档，多镜不等长时调用方逐镜
+    分别调用或取最短镜时长从严判。主流链单镜全片（≤10s 短片）与假管线两镜
+    均分时严口径无损。
+
+    为什么收成一个函数：四处生产调用点（图 qc_post 节点、jobs 假与真实
+    续段、假管线入口）若各自写「派生形状＋取时长」，同一个接线决策就存四
+    份——#424 的缺口正是因为判定层入参 nobody 传；收成一处后，新增调用点
+    只有「调这个函数」一个动作，不可能再落一份不可达判定面。
+    """
+    rows = [row for row in (prompts or []) if isinstance(row, dict)]
+    shape = "shot"
+    for row in rows:
+        candidate = resolve_entry_shape(str(row.get("prompt") or ""))
+        if candidate in SEGMENT_ENTRY_SHAPES:
+            shape = candidate
+            break
+    if shape not in SEGMENT_ENTRY_SHAPES:
+        if rows:
+            shape = resolve_entry_shape(str(rows[0].get("prompt") or ""))
+        else:
+            shape = resolve_entry_shape(str(table or ""))
+    if shape not in SEGMENT_ENTRY_SHAPES:
+        return shape, None
+    # 段时长：从镜头表相邻起点差现推（与 nodes._shot_durations_from_table
+    # 同一口径：下一镜起点－本镜起点，末镜用总时长兜底）。取最短镜时长从严：
+    # 任一镜短于段档下界按残句判——用最长镜兜底会让短镜残句蒙混过关。
+    from .segment_prompts import _shot_blocks
+
+    blocks = _shot_blocks(str(table or ""))
+    durations: list[float] = []
+    if len(blocks) >= 2:
+        durations = [
+            round(float(blocks[index + 1][1] - blocks[index][1]), 3)
+            for index in range(len(blocks) - 1)
+        ]
+        if total_duration_s is not None:
+            durations.append(
+                round(max(float(total_duration_s) - float(blocks[-1][1]), 0.0), 3))
+    durations = [d for d in durations if d > 0]
+    if durations:
+        return shape, min(durations)
+    if total_duration_s is not None and float(total_duration_s) > 0:
+        return shape, float(total_duration_s)
+    # 表里切不出时长又没有总时长：段条目无时长不可判——大声报错而不是
+    # 静默当 shot 放行（#424 缺时长报错的同一条纪律，移到派生口统一承担）。
+    raise QCError(
+        f"{shape} 条目缺段时长来源——镜头表切不出镜级时长且未给总时长，"
+        "没法按段档判长度（#420）。")
 
 
 class QCError(ValueError):
@@ -333,8 +483,17 @@ def face_risk_in(text: str) -> bool:
 
 
 def _has_action(text: str) -> bool:
+    return has_action_text(text)
+
+
+def has_action_text(text: str) -> bool:
+    """这一段文本是否带动作信号（公开口，#420）：PRE 与 POST 共用这一个判据。
+
+    公开它是为调用层认领「位姿类词才算有动作」这项验收提供同一判据面——
+    扩表只改 ``ACTION_WORDS`` 一份，公开口跟着变。不另立第二份动作判据。
+    """
     lowered = str(text or "").lower()
-    return any(word in lowered for word in _ACTION_WORDS)
+    return any(word in lowered for word in ACTION_WORDS)
 
 
 def _asks_for_rendered_text(text: str) -> bool:
@@ -448,12 +607,14 @@ def evaluate_post(table: str, prompts: list[dict],
     上来的阻断镜号，出现即按身份破裂口径拦截（语义项里只有这一条能直接升
     级，终审仍归人）。
 
-    entry_shape（#424 / spec #414 ref 章）：条目形状分流——``shot`` 查整条
-    （既有行为，一字不变）；``ref_segment`` 是六段式段条目，长度按段档判
-    （``segment_duration_s`` 必填）、锁定句只查定义节。这两个入参是纯函数
-    入参而非图节点里的 mode 开关：节点层按 brief.mode 派生它们传进来，
-    判据层只认形状着两份判据，不认 mode 字符串（mode 是一种路线，不是一
-    条条目的形态）。
+    entry_shape（#424 / spec #414 ref 章、#420 / spec #414 base 首帧章）：
+    条目形状分流——``shot`` 查整条（既有行为，一字不变）；``ref_segment``
+    是六段式段条目、``base_segment`` 是官方三段式段条目，两者长度按段档判
+    （``segment_duration_s`` 必填）、锁定句只查各自的定义节（ref 查定义节、
+    base 查 integrated_multimodal_description 节）。这三个入参是纯函数
+    入参而非图节点里的 mode 开关：节点层按条目真实形态经
+    ``resolve_entry_shape`` 派生它们传进来，判据层只认形状着两份判据，不认
+    mode 字符串（mode 是一种路线，不是一条条目的形态）。
     """
     if entry_shape not in ENTRY_SHAPES:
         raise QCError(
@@ -477,10 +638,10 @@ def evaluate_post(table: str, prompts: list[dict],
                 f"第 {number} 镜没有逐镜词——镜头表有这一镜、盘上没有这一份。"))
             continue
         if len(text.strip()) < min_chars_for_entry:
-            # 长度下界按条目形状分流（#424）：shot 查固定下限、ref_segment 查
+            # 长度下界按条目形状分流（#424/#420）：shot 查固定下限、段条目查
             # 段档下限——用的是同一条「残句」文案，但下界数值由解析口派生，
             # 不在门函数里就地拼第二份 if（拼在条件里会让变异打不到解析口）。
-            if entry_shape == "ref_segment":
+            if entry_shape in SEGMENT_ENTRY_SHAPES:
                 tier_desc = f"（段档 {segment_duration_s}s·下限 {min_chars_for_entry} 字）"
             else:
                 tier_desc = ""
@@ -505,11 +666,12 @@ def evaluate_post(table: str, prompts: list[dict],
                 f"第 {number} 镜的词要求画面里出现可读文字——渲染文字是硬伤，"
                 "改成无字描述。"))
         for clause in lock_clauses:
-            # 锁定句查面按条目形状分流（#424）：六段式段条目只查定义节
-            # （REF_LOCK_SCOPE_SECTION），正文里出现不算引用；shot 查整条
-            # （既有行为）。查面只此一份声明，节点层不许按 mode 另拼一份。
-            check_text = (_ref_segment_lock_scope(text)
-                          if entry_shape == "ref_segment" else text)
+            # 锁定句查面按条目形状分流（#424/#420）：段条目只查各自定义节
+            # （``_LOCK_SCOPE_BY_SHAPE`` 一份映射），正文别节出现不算引用；
+            # shot 查整条（既有行为）。查面只此一份声明，节点层不许按 mode
+            # 另拼一份。
+            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)
+            check_text = scope_fn(text) if scope_fn is not None else text
             if clause and clause not in check_text:
                 issues.append(QCIssue(
                     CODE_IDENTITY_BREAK, number,

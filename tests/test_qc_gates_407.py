@@ -77,7 +77,10 @@ def test_pre_blocks_when_a_shot_loses_its_action():
 
 def test_blocking_item_overrides_a_high_semantic_score():
     """阻断项不论分数：语义满分也拦不住被确定性项点名的那一镜。"""
-    broken = _GOOD_SHOT_ONE.replace("crossing the rainy street", "standing still")
+    # 「standing still」在 #420 位姿扩表后命中 standing（姿态承担运动信号）：
+    # 无动作夹具改用纯静态句（无任何动作/位姿词），否则验的不是阻断项而是词表。
+    broken = _GOOD_SHOT_ONE.replace(
+        "crossing the rainy street", "framed in a medium shot, portrait-like")
     report = qc_gates.evaluate_post(
         _GOOD_TABLE,
         [{"number": 1, "prompt": broken},
@@ -355,3 +358,151 @@ def test_picture_reconciliation_stays_in_validator_not_qc():
         _REF_TABLE, [{"number": 1, "prompt": bad}],
         entry_shape="ref_segment", segment_duration_s=float(BASE_MAX_SEG_S))
     assert not [i for i in report.issues if "picture" in i.code.lower()]
+
+
+# ---------------------------------------------------------------------------
+# #420 base 首帧章：官方三段式段条目进三门——长度按段档、锁定句只查描述节、
+# 位姿类词进动作表；条目形状从文本派生（佛系文本派生口），mode 不进判定层。
+# ---------------------------------------------------------------------------
+
+_BASE_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
+_BASE_SEG_BODY = (
+    "integrated_multimodal_description:\n"
+    "[Shot 1] At 00:00.000, the woman stands facing the window holding an "
+    "umbrella.\n\n"
+    "overall_soundscape:\n"
+    "雨声与脚步声。\n\n"
+    "non_diegetic_music:\n"
+    "低频弦乐铺底。"
+)
+
+
+def _base_segment_text(lock_in_desc: bool = True) -> str:
+    """base 三段式段条目：锁句要么在描述节、要么只在声音节（查面分流夹具）。"""
+    text = _BASE_SEG_BODY
+    if lock_in_desc:
+        text = text.replace(
+            "holding an umbrella.",
+            f"holding an umbrella. {_BASE_LOCK}")
+    else:
+        text = text.replace("雨声与脚步声。", f"雨声与脚步声。{_BASE_LOCK}")
+    return text
+
+
+def test_base_segment_lock_scope_section_is_the_validator_description_section():
+    """查面节名从校验器 base 节表派生（#420）：描述节是 BASE_SECTIONS 首项，
+    QC 常量等于它——抄第二份节名字面量时本断言随校验器漂红。"""
+    from minimax_h3_prompt.tools.h3_validator import BASE_SECTIONS
+
+    assert qc_gates.BASE_LOCK_SCOPE_SECTION == BASE_SECTIONS[0]
+
+
+def test_base_segment_lock_clause_must_be_in_description_section():
+    """base 段条目锁定句只查描述节（#420）：锁句在描述节→过；在声音节→
+    身份破裂阻断。查面退回整条会让声音节那份蒙混过关、本断言后半当场红。"""
+    in_desc = qc_gates.evaluate_post(
+        _REF_TABLE, [{"number": 1, "prompt": _base_segment_text(True)}],
+        lock_clauses=(_BASE_LOCK,), entry_shape="base_segment",
+        segment_duration_s=float(BASE_MAX_SEG_S))
+    assert "identity_break" not in {i.code for i in in_desc.issues}
+
+    in_audio = qc_gates.evaluate_post(
+        _REF_TABLE, [{"number": 1, "prompt": _base_segment_text(False)}],
+        lock_clauses=(_BASE_LOCK,), entry_shape="base_segment",
+        segment_duration_s=float(BASE_MAX_SEG_S))
+    assert (1, "identity_break") in {(i.shot, i.code) for i in in_audio.issues}
+    assert in_audio.verdict(1) == "blocked"
+
+
+def test_base_segment_length_floor_rises_with_segment_tier():
+    """base 段条目长度同样按段档（#420）：同一条偏短条目最短档放行、最高档
+    报残句。解析口若只认 ref_segment 形状，base 短条目会落回固定下限 200
+    被误杀或（传错时长时）静默放行——两面断言缺一即假绿。"""
+    mid_floor = qc_gates._REF_SEG_TIERS[1][1]
+    probe_len = mid_floor + 1
+    short = ("[Shot 1] The woman stands facing the window " + "x" * 200)[:probe_len]
+    assert len(short.strip()) == probe_len
+    short_report = qc_gates.evaluate_post(
+        _REF_TABLE, [{"number": 1, "prompt": short}],
+        entry_shape="base_segment", segment_duration_s=float(MIN_SEG_S))
+    long_report = qc_gates.evaluate_post(
+        _REF_TABLE, [{"number": 1, "prompt": short}],
+        entry_shape="base_segment", segment_duration_s=float(MAX_SEG_S))
+    assert "missing_prompt" not in {i.code for i in short_report.issues}
+    assert (1, "missing_prompt") in {(i.shot, i.code) for i in long_report.issues}
+
+
+def test_base_segment_requires_segment_duration():
+    """base 段条目缺时长大声报错（#420）：解析口认集合而非具体形状名——
+    只对 ref_segment 报错会让 base 段条目静默落固定下限。"""
+    with pytest.raises(qc_gates.QCError):
+        qc_gates.evaluate_post(
+            _REF_TABLE, [{"number": 1, "prompt": _base_segment_text(True)}],
+            entry_shape="base_segment")
+
+
+def test_pose_words_count_as_action_in_pre_and_post():
+    """位姿类双语词进动作表才算有动作（#420）：纯姿态条目（无位移动词）过
+    PRE/POST；表里删掉位姿词（变异面）两门同时误杀、本断言当场红。裸泛词
+    （颗粒/style/film/人物）单独出现仍判无动作——泛词入表会让静态描述蒙混。"""
+    pose_table = (
+        "[Shot 1] At 00:00.000, 她端坐窗前，面朝雨夜的街道，手持黑伞静止。\n"
+        "[Shot 2] At 00:05.000, she stands facing the window, holding an "
+        "umbrella still.\n"
+    )
+    assert qc_gates.evaluate_pre(pose_table).blocked is False
+    pose_prompts = [
+        {"number": 1, "prompt": (
+            "integrated_multimodal_description:\n"
+            "[Shot 1] At 00:00.000, 她端坐窗前，面朝雨夜的街道，手持黑伞静止。"
+            + "窗玻璃上凝着细密的水珠，远处霓虹在积水里晃动。\n\n"
+            "overall_soundscape:\n雨声。\n\nnon_diegetic_music:\nN/A")},
+        {"number": 2, "prompt": (
+            "integrated_multimodal_description:\n"
+            "[Shot 2] At 00:00.000, she stands facing the window, holding an "
+            "umbrella still. Raindrops cling to the glass.\n\n"
+            "overall_soundscape:\nRain.\n\nnon_diegetic_music:\nN/A")},
+    ]
+    post = qc_gates.evaluate_post(pose_table, pose_prompts)
+    assert "missing_action" not in {i.code for i in post.issues}
+
+    generic = "画面带颗粒质感，style 是电影感 film，人物居中，382字背景虚化。" + "景"*220
+    assert qc_gates.has_action_text(generic) is False
+    pose_only = "她端坐窗前，面朝街道，手持黑伞。"
+    assert qc_gates.has_action_text(pose_only) is True
+
+
+def test_resolve_entry_shape_derives_from_official_headers():
+    """形状从条目文本派生（#420）：六节齐→ref_segment、三节齐→base_segment、
+    都缺→shot。主流逐镜词本就是官方三段式（``_GOOD_SHOT_ONE``）——派生出
+    base_segment 是正形态而非误认，旧 ``shot`` 只兜裸正文条目。派生口若退回
+    按 mode 字符串，调用点三份声明即刻分家——本断言钉的是「文本形态即形状」
+    这一唯一口径。"""
+    assert qc_gates.resolve_entry_shape(_ref_segment_text()) == "ref_segment"
+    assert qc_gates.resolve_entry_shape(_BASE_SEG_BODY) == "base_segment"
+    assert qc_gates.resolve_entry_shape(_GOOD_SHOT_ONE) == "base_segment"
+    assert qc_gates.resolve_entry_shape("[Shot 1] At 00:00.000, a woman walks.") == "shot"
+    assert qc_gates.resolve_entry_shape("") == "shot"
+
+
+def test_entry_shape_inputs_derives_segment_shape_and_min_duration():
+    """接线派生口（#420）：段条目集→(段形状, 最短镜时长)；裸条目集→(shot, None)。
+    时长取最短镜从严——调用点若各取最长镜兜底，短镜残句蒙混过关的窗口重开。"""
+    shape, dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": _BASE_SEG_BODY}],
+        "[Shot 1] At 00:00.000, x.\n[Shot 2] At 00:06.000, y.\n",
+        total_duration_s=10.0)
+    assert shape == "base_segment"
+    assert dur == 4.0  # 末镜 10-6=4 < 首镜 6：取最短
+
+    shape, dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": _ref_segment_text()}],
+        "[Shot 1] At 00:00.000, x.\n", total_duration_s=8.0)
+    assert shape == "ref_segment"
+    assert dur == 8.0
+
+    shape, dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": "[Shot 1] a woman walks."}],
+        "[Shot 1] At 00:00.000, x.\n")
+    assert shape == "shot"
+    assert dur is None

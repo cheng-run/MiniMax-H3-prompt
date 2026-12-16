@@ -1304,16 +1304,28 @@ def _make_qc_post_node(agents: dict) -> Callable:
 
     def node(state: PipelineState) -> dict:
         from ..film_lock import FilmLockCard
-        from ..qc_gates import evaluate_post
+        from ..qc_gates import entry_shape_inputs, evaluate_post
 
         card = FilmLockCard.from_state(state)
         scores, blocking = _qc_semantic_scores(agents, state)
+        # 条目形状与段时长由判定层统一派生（#420）：图节点只负责喂状态事实
+        # （条目集＋镜头表＋总时长），认哪种官方形态、按哪档判长度全在
+        # ``entry_shape_inputs`` 一处——节点按 mode 各自拼入参就是第二份口径，
+        # 也正是 #424 判定层入参无人传的缺口形态。
+        table_text = str(state.get("mainstream_shot_table") or "")
+        brief = state.get("brief")
+        total_s = float(brief.duration) if brief is not None else None
+        shape, duration_s = entry_shape_inputs(
+            list(state.get("per_shot_prompts") or []), table_text,
+            total_duration_s=total_s)
         report = evaluate_post(
-            str(state.get("mainstream_shot_table") or ""),
+            table_text,
             list(state.get("per_shot_prompts") or []),
             lock_clauses=tuple(card.appearance),
             semantic_scores=scores,
             semantic_blocking=blocking,
+            entry_shape=shape,
+            segment_duration_s=duration_s,
         )
         reports = dict(state.get("qc_reports") or {})
         reports[report.gate] = report.to_dict()

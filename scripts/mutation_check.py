@@ -3903,15 +3903,29 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "qc_ref_lock_scope_checks_whole_text",
         # 六段式锁定句查面被改成整条：正文里出现锁定句也会放行——
-        # 「锁定句只查定义节」这条守卫当场红（#424）。
+        # 「锁定句只查定义节」这条守卫当场红（#424；#420 改查面为映射表后锚随之迁移）。
         "src/minimax_h3_prompt/qc_gates.py",
-        "            check_text = (_ref_segment_lock_scope(text)\n"
-        "                          if entry_shape == \"ref_segment\" else text)",
-        "            check_text = text  # 变异：查面退回整条（#424）",
+        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
+        "            check_text = scope_fn(text) if scope_fn is not None else text",
+        "            check_text = text  # 变异：查面退回整条（#424/#420）",
         ("tests/test_qc_gates_407.py"
          "::test_ref_segment_lock_clause_must_be_in_definition_section",),
         "查面退回整条＝正文复读锁定句蒙混过关、定义块被改写无人拦——"
         "「锁定句只查定义节」这条守卫必须咬住（#424）",
+    ),
+    Mutation(
+        "qc_base_lock_scope_checks_whole_text",
+        # base 段条目锁定句查面被改成整条：声音节里出现锁定句也会放行——
+        # 「锁定句只查描述节」这条守卫当场红（#420）。锚与 #424 变异同一行：
+        # 改查面入口一份既红两处，新增段形状的查面一并被这条钉住。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
+        "            check_text = scope_fn(text) if scope_fn is not None else text",
+        "            check_text = text  # 变异：查面退回整条（#420）",
+        ("tests/test_qc_gates_407.py"
+         "::test_base_segment_lock_clause_must_be_in_description_section",),
+        "base 查面退回整条＝声音节复读锁定句蒙混过关——"
+        "「锁定句只查描述节」这条守卫必须咬住（#420）",
     ),
     Mutation(
         "qc_ref_tier_bounds_detach_from_planner",
@@ -3932,6 +3946,45 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_ref_segment_tiers_derive_from_planner_bounds",),
         "段档边界写回字面量＝规划档改动时 QC 静默漂、两处口径分家——"
         "「边界从规划真源派生」这条守卫必须咬住（#424）",
+    ),
+    Mutation(
+        "qc_segment_tier_ignores_base_segment",
+        # 段档解析只认 ref_segment 形状：base 段条目落回固定下限（200）——
+        # 同一条偏短条目在最短档本应放行、变异后报残句当场红（#420）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    if entry_shape not in SEGMENT_ENTRY_SHAPES:",
+        "    if entry_shape != \"ref_segment\":  # 变异：段档只认 ref 形状（#420）",
+        ("tests/test_qc_gates_407.py"
+         "::test_base_segment_length_floor_rises_with_segment_tier",),
+        "段档解析漏 base 形状＝base 短条目被固定下限误杀——"
+        "「长度按段档」这条守卫必须咬住（#420）",
+    ),
+    Mutation(
+        "qc_pose_words_removed_from_action_table",
+        # 位姿词从动作表整段删掉（只剩一个不可能命中的占位词）：纯姿态条目
+        # （端坐/面朝/stands facing）被判 missing_action——「位姿类词才算有
+        # 动作」这条守卫当场红（#420）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS + _POSE_ACTION_WORDS",
+        "ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS  # 变异：位姿词出表（#420）",
+        ("tests/test_qc_gates_407.py"
+         "::test_pose_words_count_as_action_in_pre_and_post",),
+        "位姿词出表＝纯姿态合法条目整类误杀——"
+        "「位姿类词在表内才算有动作」这条守卫必须咬住（#420）",
+    ),
+    Mutation(
+        "qc_downstream_invalidation_disabled",
+        # 下游失效半径被摘掉：改第 1 镜后第 2 镜结论仍停在 pass（已通过）——
+        # 「本段之后全部段回待写词状态」这条守卫当场红（#420）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if number > from_shot:\n"
+        "            row = {**row, \"verdict\": \"revise\"}",
+        "        if False:  # 变异：下游不失效（#420）\n"
+        "            row = {**row, \"verdict\": \"revise\"}",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_single_segment_rerun_with_feedback_invalidates_downstream_only",),
+        "下游失效被摘＝改上游后下游仍锚旧画面放行——"
+        "「失效半径回待写词」这条守卫必须咬住（#420）",
     ),
     Mutation(
         "pipeline_switch_accepts_non_t2va",

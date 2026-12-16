@@ -436,15 +436,21 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         # 桩只替「谁写词」，不自己发明一份报告形状。报告随 state 落盘，
         # 检查点裁定入口读的是这一份，与真实路径无差别。
         from ..film_lock import FilmLockCard
-        from ..qc_gates import evaluate_post, evaluate_pre, evaluate_sequence
+        from ..qc_gates import (
+            entry_shape_inputs, evaluate_post, evaluate_pre, evaluate_sequence)
 
         table_text = update["mainstream_shot_table"]
         prompts = update["per_shot_prompts"]
         card = FilmLockCard.from_dict((previous or {}).get("film_lock"))
+        # 形状入参同真实图节点一条派生口（#420）：桩只替「谁写词」，接线面与
+        # 真实路径同源——桩自写一份 mode 派生就是第二份口径。
+        shape, duration_s = entry_shape_inputs(
+            prompts, table_text, total_duration_s=float(brief.duration))
         reports = {
             "pre": evaluate_pre(table_text).to_dict(),
             "post": evaluate_post(
-                table_text, prompts, lock_clauses=tuple(card.appearance)).to_dict(),
+                table_text, prompts, lock_clauses=tuple(card.appearance),
+                entry_shape=shape, segment_duration_s=duration_s).to_dict(),
             "sequence": evaluate_sequence(table_text, prompts).to_dict(),
         }
         update["qc_reports"] = reports
