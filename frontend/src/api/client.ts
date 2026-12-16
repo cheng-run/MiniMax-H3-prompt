@@ -37,6 +37,10 @@ export type RollbackItem = components['schemas']['RollbackItem']
 // 跳过判据全部来自后端链定义，前端只渲染、不手抄（形状同样来自契约）。
 export type PipelineNode = components['schemas']['PipelineNodeOut']
 export type PipelineNodes = components['schemas']['PipelineNodesOut']
+// 进度完成态（#416 / spec #414 共享章）：后端快照的逐节点状态与应跑总数。
+// 刷新页面从这份快照恢复，不靠事件流补发的「最近一条进度」猜。
+export type SessionProgress = components['schemas']['SessionProgressOut']
+export type ProgressNodeState = components['schemas']['ProgressNodeOut']
 
 /**
  * 统一 API 错误。组件只处理这一种错误，不各自识别 FastAPI 默认的 ``detail``。

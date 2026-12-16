@@ -855,7 +855,12 @@ EVENT_TYPES: tuple[str, ...] = (
 # 进度事件的取值从步骤机常量派生：阶段与状态各有一份声明，这里重抄一遍就会在
 # 步骤机改名时静默放过错值（本仓「守卫形态要从常量派生」）。
 _PROGRESS_STAGES = frozenset(step_machine.STEPS)
-_PROGRESS_STATUSES = frozenset({"started", "done"})
+# 进度状态：前两态是既有取值；后三态是本票（#416）补的信号——失败、条件跳过与
+# 等待检查点。事件类型仍闭合（仍是 ``job.progress``），只扩这一个字段的取值，
+# 与 DECISIONS 加新决议值同一形态。六态里的「未开始」不是事件：它由前端按清单
+# 里「没有状态记录」现推，写进事件流只会多一条永远不需要的信号。
+_PROGRESS_STATUSES = frozenset({
+    "started", "done", "failed", "skipped", "waiting_checkpoint"})
 _SUCCEEDED_NEXT = frozenset(
     # ``running`` 自 D6 起合法：长片阶段 2 成功不落 completed，服务端立刻接上分段
     # 规划任务，会话仍是 running（事件类型不变，只是同一事件多一个合法去向）。
@@ -919,10 +924,58 @@ def _validate_progress(payload: dict[str, Any]) -> None:
     elapsed = payload.get("elapsed_ms")
     if elapsed is not None and (type(elapsed) is not int or elapsed < 0):
         raise InvalidEventPayload(f"事件的 elapsed_ms 必须是非负整数：{elapsed!r}")
+    # 节点序号与应跑总数（#416）：序号 1 起、总数 ≥1，序号不得越过分母。`type is int`
+    # 挡掉 ``True == 1`` 这类假整数——布尔混进计数会让分母静默错一位。
+    node_index = payload.get("node_index")
+    node_total = payload.get("node_total")
+    if node_index is not None and (type(node_index) is not int or node_index < 1):
+        raise InvalidEventPayload(f"事件的 node_index 必须是 ≥1 的整数：{node_index!r}")
+    if node_total is not None and (type(node_total) is not int or node_total < 1):
+        raise InvalidEventPayload(f"事件的 node_total 必须是 ≥1 的整数：{node_total!r}")
+    if node_index is not None and node_total is not None and node_index > node_total:
+        raise InvalidEventPayload(
+            f"事件的 node_index 不能大于 node_total：{node_index} > {node_total}")
 
 
 def _no_required_fields(_payload: dict[str, Any]) -> None:
     return None
+
+
+def apply_progress_events(
+    nodes: Sequence[dict[str, Any]], total: int, events: Sequence[Event],
+) -> tuple[list[dict[str, Any]], int]:
+    """把一批事件折进进度完成态集合（``(节点状态表, 应跑总数)``）。
+
+    写入侧（``mutate`` / ``record_events``）与重放侧（``_replay_snapshot``）共用这
+    一处折叠，避免两份口径：**``job.started`` 开新一次跑 → 清零**，``job.progress``
+    按节点名 upsert 状态（首次出现定次序，重复事件只改状态），``node_total`` 取最近
+    一次带值的事件。同一批事件重放两次与一次结果相同（upsert、绝对赋值），幂等靠这
+    两点而不是「只写一次」的调用方纪律。
+    """
+    updated: list[dict[str, Any]] = [dict(entry) for entry in nodes]
+    result_total = int(total)
+    for event in events:
+        if event.type == "job.started":
+            updated = []
+            result_total = 0
+            continue
+        if event.type != "job.progress":
+            continue
+        payload = event.payload
+        code = payload.get("node")
+        state = payload.get("status")
+        if not isinstance(code, str) or not code or state not in _PROGRESS_STATUSES:
+            continue
+        for entry in updated:
+            if entry.get("code") == code:
+                entry["state"] = state
+                break
+        else:
+            updated.append({"code": code, "state": state})
+        emitted_total = payload.get("node_total")
+        if type(emitted_total) is int and emitted_total >= 1:
+            result_total = emitted_total
+    return updated, result_total
 
 
 def _validate_failed(payload: dict[str, Any]) -> None:
@@ -1257,11 +1310,13 @@ def _replay_interrupted(jobs: list[dict[str, Any]], event: Event) -> None:
 
 def _replay_snapshot(
     session: SessionState, events: Sequence[Event],
-) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]],
+           list[dict[str, Any]], int]:
     """由事件流推出快照里被它们覆盖的字段（spec §5.3 的「重放补齐」）。
 
-    只重放**快照真有对应字段**的事件：``job.progress`` 只代表「还在跑」，不写任何
-    摘要；``artifact.created`` 是空操作——产物清单由 ``_artifacts`` 现扫目录得到，
+    ``job.progress`` 也重放：完成态集合是快照字段（#416），崩在「事件已写、快照还没
+    写」之间时，下一次读取要把这些节点状态按事件补回来，不能只留一条「还在跑」。
+    ``artifact.created`` 是空操作——产物清单由 ``_artifacts`` 现扫目录得到，
     多记一份就是同一件事两处口径。
 
     幂等靠两点：待办按 ``item_id`` 去重、其余字段一律**绝对赋值**而非累加。同一批
@@ -1270,6 +1325,8 @@ def _replay_snapshot(
     status = session.status
     jobs = [dict(item) for item in session.jobs]
     action_items = [dict(item) for item in session.action_items]
+    progress_nodes, progress_total = apply_progress_events(
+        session.progress_nodes, session.progress_total, events)
     for event in events:
         payload = event.payload
         if event.type == "session.created":
@@ -1354,7 +1411,7 @@ def _replay_snapshot(
                         if isinstance(payload.get(key), str):
                             item[key] = payload[key]
         # artifact.created：产物清单从目录现扫（_artifacts），没有快照字段要补。
-    return status, jobs, action_items
+    return (status, jobs, action_items, progress_nodes, progress_total)
 
 
 class RefOut(BaseModel):
@@ -1670,6 +1727,28 @@ class Asset(BaseModel):
     number: int | None = None
 
 
+class ProgressNodeOut(BaseModel):
+    """一个进度节点的持久状态（#416）：代码名 + 六态之一。
+
+    代码名与 ``GET /api/v1/pipeline-nodes`` 的 ``code`` 同源；带段号的步骤带 ``-NN``
+    后缀（清单条目的 ``per_segment`` 为真）。前端按清单渲染，不在这一层翻译。
+    """
+
+    code: str
+    state: str
+
+
+class SessionProgressOut(BaseModel):
+    """当前/最近一次跑的进度快照（#416）：应跑总数 + 逐节点完成态。
+
+    空表＋总数 0 是合法的「还没开跑」（旧会话也读成这样）。前端拿它恢复完成态，
+    不靠事件流补发「最近一条进度」猜——补发只有一条，跑过的节点会全丢。
+    """
+
+    total: int = 0
+    nodes: list[ProgressNodeOut] = Field(default_factory=list)
+
+
 class SessionSummary(BaseModel):
     session_id: str
     status: SessionStatus
@@ -1692,6 +1771,8 @@ class SessionDetail(SessionSummary):
     # 会话没有成片画幅答案，或 base／ref 的推导读不出（降级，见 ``_film_size``）。
     # 拿不出声明值就不编，界面照实说。
     film_size: FilmSizeOut | None = None
+    # 进度完成态（#416）：来自快照字段，刷新后照旧可读；空表是「还没开跑」。
+    progress: SessionProgressOut = Field(default_factory=SessionProgressOut)
     current_job: JobSummary | None = None
     jobs: list[JobSummary] = Field(default_factory=list)
     action_items: list[ActionItemOut] = Field(default_factory=list)
@@ -2796,6 +2877,10 @@ class WorkbenchSessionStore:
             artifacts=_artifacts(derived, directory, self.root.resolve()),
             assets=_assets_of(derived, directory, self.root.resolve()),
             segments=[SegmentOut.model_validate(item) for item in session.segments],
+            progress=SessionProgressOut(
+                total=session.progress_total,
+                nodes=[ProgressNodeOut.model_validate(entry)
+                       for entry in session.progress_nodes]),
             film_size=_film_size(session.brief, mode=session.brief.mode),
             director_notes=(
                 _director_notes(directory, session.brief.duration)
@@ -2819,13 +2904,14 @@ class WorkbenchSessionStore:
         tail = log.last_seq()
         if tail <= session.last_event_seq:
             return
-        status, jobs, action_items = _replay_snapshot(
+        status, jobs, action_items, progress_nodes, progress_total = _replay_snapshot(
             session, log.read(after_seq=session.last_event_seq))
         logger.info("快照落后事件流，已重放补齐：%s（%d → %d）",
                     session_id, session.last_event_seq, tail)
         self._state_with(
             directory, session, derived, status=status, jobs=jobs,
-            action_items=action_items, last_event_seq=tail).save()
+            action_items=action_items, progress_nodes=progress_nodes,
+            progress_total=progress_total, last_event_seq=tail).save()
 
     def _state_with(
         self,
@@ -2843,6 +2929,8 @@ class WorkbenchSessionStore:
         segments: Sequence[dict[str, Any]] | None = None,
         asset_ledger: Sequence[dict[str, Any]] | None = None,
         asset_manifest_derived: bool | None = None,
+        progress_nodes: Sequence[dict[str, Any]] | None = None,
+        progress_total: int | None = None,
     ) -> SessionState:
         """以现有快照为底，覆盖调用方点名要改的字段。"""
         return SessionState(
@@ -2877,6 +2965,12 @@ class WorkbenchSessionStore:
             asset_manifest_derived=(
                 session.asset_manifest_derived if asset_manifest_derived is None
                 else bool(asset_manifest_derived)),
+            progress_nodes=(
+                tuple(progress_nodes) if progress_nodes is not None
+                else session.progress_nodes),
+            progress_total=(
+                session.progress_total if progress_total is None
+                else int(progress_total)),
         )
 
     def list_sessions(
@@ -3628,6 +3722,10 @@ class WorkbenchSessionStore:
             if legacy:
                 raise SessionLegacy("历史会话（legacy）只读，不能改写。")
             appended = EventLog(directory, derived).append(events)
+            # 进度完成态随同批事件折进快照（#416）：写入与重放共用
+            # ``apply_progress_events`` 一处，快照因此永远是「刷新也读得到」的真源。
+            progress_nodes, progress_total = apply_progress_events(
+                session.progress_nodes, session.progress_total, appended)
             self._state_with(
                 directory, session, derived,
                 status=changes.get("status"),
@@ -3639,6 +3737,8 @@ class WorkbenchSessionStore:
                 segments=changes.get("segments"),
                 asset_ledger=changes.get("asset_ledger"),
                 asset_manifest_derived=changes.get("asset_manifest_derived"),
+                progress_nodes=progress_nodes,
+                progress_total=progress_total,
                 last_event_seq=(
                     appended[-1].seq if appended else session.last_event_seq),
             ).save()
@@ -3650,7 +3750,8 @@ class WorkbenchSessionStore:
         """只追加事件、不改快照字段（节点开始这类「没有状态变化」的进展）。
 
         快照仍然重写一次：把 ``last_event_seq`` 推到事件流尾号，否则下一次读取会把刚
-        写的这条事件当成缺口，再重放一遍。
+        写的这条事件当成缺口，再重放一遍。进度完成态是**唯一例外**（#416）：节点开始
+        也要落进快照，否则刷新后「进行中／已跳过」这些状态只剩一条补发事件可猜。
         """
         if not events:
             return self.get_session(session_id)
@@ -3660,8 +3761,12 @@ class WorkbenchSessionStore:
             if legacy:
                 raise SessionLegacy("历史会话（legacy）只读，不能改写。")
             appended = EventLog(directory, derived).append(events)
+            progress_nodes, progress_total = apply_progress_events(
+                session.progress_nodes, session.progress_total, appended)
             self._state_with(
                 directory, session, derived,
+                progress_nodes=progress_nodes,
+                progress_total=progress_total,
                 last_event_seq=appended[-1].seq,
             ).save()
             return self._detail_unlocked(session_id)
@@ -3729,6 +3834,7 @@ __all__ = [
     "IdempotencyConflict", "IdempotencyRegistry", "InvalidEventPayload",
     "JobNotFound", "JobNotRunning",
     "JobSummary", "RefOut", "RevisionOut", "SessionBusy", "SessionCompleted", "SessionDetail",
+    "ProgressNodeOut", "SessionProgressOut",
     "ProofreadConclusionOut", "ProofreadDeviationOut", "ProofreadOmissionOut",
     "SessionLegacy", "SessionNotFound", "SessionPage", "SessionSummary",
     "SegmentOut", "SEGMENT_STATUS_PENDING", "SEGMENT_STATUS_WAITING_VIDEO",

@@ -963,6 +963,25 @@
         "title": "ProblemFieldError",
         "type": "object"
       },
+      "ProgressNodeOut": {
+        "description": "一个进度节点的持久状态（#416）：代码名 + 六态之一。\n\n代码名与 ``GET /api/v1/pipeline-nodes`` 的 ``code`` 同源；带段号的步骤带 ``-NN``\n后缀（清单条目的 ``per_segment`` 为真）。前端按清单渲染，不在这一层翻译。",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "state"
+        ],
+        "title": "ProgressNodeOut",
+        "type": "object"
+      },
       "ProofreadConclusionOut": {
         "description": "校对结论的结构化形态（#288）：偏差与补漏两张清单。\n\n人读的报告仍是待办的 ``reason``；这里供「改词再掷」消费。读图模型名是待办上的\n并列字段 ``vision_model``（#292），不塞进这张清单——它是「谁给的结论」，不是\n结论本身。缺省空清单而不是 ``None``：一张没有偏差的结论是合法值。",
         "properties": {
@@ -1590,6 +1609,9 @@
             "title": "Plot",
             "type": "string"
           },
+          "progress": {
+            "$ref": "#/components/schemas/SessionProgressOut"
+          },
           "revision": {
             "title": "Revision",
             "type": "integer"
@@ -1668,6 +1690,25 @@
           "items"
         ],
         "title": "SessionPage",
+        "type": "object"
+      },
+      "SessionProgressOut": {
+        "description": "当前/最近一次跑的进度快照（#416）：应跑总数 + 逐节点完成态。\n\n空表＋总数 0 是合法的「还没开跑」（旧会话也读成这样）。前端拿它恢复完成态，\n不靠事件流补发「最近一条进度」猜——补发只有一条，跑过的节点会全丢。",
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressNodeOut"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "SessionProgressOut",
         "type": "object"
       },
       "SessionSummary": {

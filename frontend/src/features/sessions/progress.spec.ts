@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildProgress,
   formatElapsed,
+  nodeHeadline,
   pendingAction,
   pendingCountsByTarget,
   type ProgressInput,
@@ -879,5 +880,107 @@ describe('pendingCountsByTarget', () => {
   it('已决议的不计入；没有待办时为空对象', () => {
     expect(pendingCountsByTarget(actions('stage1_review', 'resolved'))).toEqual({})
     expect(pendingCountsByTarget([])).toEqual({})
+  })
+})
+
+// #416：完成态从快照恢复——刷新后没有事件可补发时，逐节点状态仍撑得起步骤带。
+describe('buildProgress：完成态从快照恢复（#416）', () => {
+  it('没有流上进度时，快照里的进行中节点与上一步照旧显示', () => {
+    const view = buildProgress(
+      input({
+        status: 'running',
+        progress: null,
+        snapshotProgress: {
+          total: 3,
+          nodes: [
+            { code: 'producer', state: 'done' },
+            { code: 'storyboard', state: 'started' },
+          ],
+        },
+      }),
+    )
+
+    expect(view.nodeLabel).toBe('分镜')
+    expect(view.previousLabel).toBe('制片')
+    expect(view.nodeState).toBe('started')
+  })
+
+  it('快照里的等待检查点与失败状态带出六态，不被一律说成「当前」', () => {
+    const waiting = buildProgress(
+      input({
+        status: 'awaiting_human',
+        snapshotProgress: {
+          total: 2,
+          nodes: [
+            { code: 'producer', state: 'done' },
+            { code: 'storyboard', state: 'waiting_checkpoint' },
+          ],
+        },
+      }),
+    )
+    expect(waiting.nodeState).toBe('waiting_checkpoint')
+    expect(nodeHeadline(waiting.nodeState, waiting.nodeLabel!)).toBe('等待检查点：分镜')
+
+    const failed = buildProgress(
+      input({
+        status: 'failed',
+        snapshotProgress: {
+          total: 1,
+          nodes: [{ code: 'storyboard', state: 'failed' }],
+        },
+      }),
+    )
+    expect(failed.nodeState).toBe('failed')
+    expect(nodeHeadline(failed.nodeState, failed.nodeLabel!)).toBe('失败：分镜')
+  })
+
+  it('流上进度更新时以流为准，快照只补「上一步」', () => {
+    const view = buildProgress(
+      input({
+        status: 'running',
+        progress: {
+          stage: 'stage1',
+          node: 'storyboard',
+          status: 'started',
+          startedAt: start,
+          previousNode: null,
+        },
+        snapshotProgress: {
+          total: 3,
+          nodes: [
+            { code: 'producer', state: 'done' },
+            { code: 'director', state: 'started' },
+          ],
+        },
+      }),
+    )
+
+    expect(view.nodeLabel).toBe('分镜')
+    expect(view.previousLabel).toBe('制片')
+  })
+
+  it('已完成的会话不显示当前节点（快照里残留的 started 也不能冒出来）', () => {
+    const view = buildProgress(
+      input({
+        status: 'completed',
+        snapshotProgress: {
+          total: 2,
+          nodes: [
+            { code: 'producer', state: 'done' },
+            { code: 'storyboard', state: 'started' },
+          ],
+        },
+      }),
+    )
+    expect(view.nodeLabel).toBeNull()
+    expect(view.nodeState).toBeNull()
+  })
+
+  it('nodeHeadline 按六态换前缀', () => {
+    expect(nodeHeadline('started', '分镜')).toBe('当前：分镜')
+    expect(nodeHeadline('skipped', '分镜')).toBe('已跳过：分镜')
+    expect(nodeHeadline('waiting_checkpoint', '分镜')).toBe('等待检查点：分镜')
+    expect(nodeHeadline('failed', '分镜')).toBe('失败：分镜')
+    expect(nodeHeadline('done', '分镜')).toBe('当前：分镜')
   })
 })

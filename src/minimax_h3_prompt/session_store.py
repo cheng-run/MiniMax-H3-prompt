@@ -538,6 +538,12 @@ class SessionState:
     # 跳过整条素材循环）。它不是台账的字段：台账答「有哪几件、各走到哪一步」，这个标记
     # 答「这份清单算不算数」，塞一行占位就是拿同一个问题问两遍。
     asset_manifest_derived: bool = False
+    # 进度完成态集合（#416 / spec #414 共享章）：`[{"code": 节点名, "state": 六态之一}]`，
+    # 按首次出现的次序排列，`job.started` 开新一次跑时清零。**住快照而不是只在事件流里**：
+    # 刷新页面时事件补发只给「最近一条进度」，靠它猜完成态就会把跑过的节点全丢掉；
+    # 快照是持久真源，前端只渲染。`progress_total` 是同一次跑的应跑总数（事件现推）。
+    progress_nodes: tuple[dict[str, Any], ...] = ()
+    progress_total: int = 0
 
     @property
     def awaiting_frames(self) -> bool:
@@ -583,6 +589,8 @@ class SessionState:
             payload["segments"] = [dict(item) for item in self.segments]
             payload["asset_ledger"] = [dict(item) for item in self.asset_ledger]
             payload["asset_manifest_derived"] = bool(self.asset_manifest_derived)
+            payload["progress_nodes"] = [dict(item) for item in self.progress_nodes]
+            payload["progress_total"] = int(self.progress_total)
         atomic_write_text(
             target, json.dumps(payload, ensure_ascii=False, indent=2))
         return target
@@ -597,7 +605,9 @@ def save_session(directory: str | Path, brief: Brief, stage_state: dict[str, Any
                  jobs: tuple[dict[str, Any], ...] = (),
                  action_items: tuple[dict[str, Any], ...] = (),
                  asset_ledger: tuple[dict[str, Any], ...] = (),
-                 asset_manifest_derived: bool = False) -> Path:
+                 asset_manifest_derived: bool = False,
+                 progress_nodes: tuple[dict[str, Any], ...] = (),
+                 progress_total: int = 0) -> Path:
     """保存或更新会话；directory 为 generation 目录。"""
     session = SessionState(
         Path(directory), brief, stage_state, status,
@@ -609,6 +619,8 @@ def save_session(directory: str | Path, brief: Brief, stage_state: dict[str, Any
         action_items=tuple(action_items),
         asset_ledger=tuple(asset_ledger),
         asset_manifest_derived=bool(asset_manifest_derived),
+        progress_nodes=tuple(progress_nodes),
+        progress_total=int(progress_total),
     )
     return session.save()
 
@@ -674,6 +686,9 @@ def load_session(directory: str | Path) -> SessionState | None:
         # 旧会话没有这个键 → False（＝「没派生过」）。绝不能读成 True：那会把「阶段 1
         # 还没走完」当成「本片确实没有素材」，整条素材循环被静默跳过。
         asset_manifest_derived=bool(raw.get("asset_manifest_derived", False)),
+        # 旧会话没有进度完成态（#416）：空表＋总数 0 是合法值——前端按「未开始」渲染。
+        progress_nodes=_dict_tuple(raw, "progress_nodes"),
+        progress_total=_non_negative_int(raw, "progress_total", 0),
     )
 
 

@@ -3974,6 +3974,44 @@ MUTATIONS: tuple[Mutation, ...] = (
         "前端重新手抄节点标签表＝两份真相必然漂移（改词节点显示英文原名的成因）——"
         "「前端零手写节点表」这条守卫必须咬住（#415）",
     ),
+    Mutation(
+        "progress_event_drops_new_statuses",
+        # 闭合集合漏掉 #416 新增的状态：事件面校验会把 skipped 当未知状态拒掉。
+        "src/minimax_h3_prompt/workbench_store.py",
+        '    "started", "done", "failed", "skipped", "waiting_checkpoint"})',
+        '    "started", "done", "failed"})',
+        ("tests/test_progress_nodes.py"
+         "::test_progress_event_accepts_the_three_new_states",),
+        "闭合集合漏掉 skipped/waiting_checkpoint＝发射点报「已跳过/等待检查点」被校验"
+        "拒绝、事件静默丢失——「三新状态可写」这条守卫必须咬住（#416）",
+    ),
+    Mutation(
+        "progress_start_does_not_reset_snapshot",
+        # 开新一次跑不清零：上一轮的完成态集合残留在快照里，刷新显示错的「走到了哪」。
+        "src/minimax_h3_prompt/workbench_store.py",
+        '        if event.type == "job.started":\n'
+        '            updated = []\n'
+        '            result_total = 0\n'
+        '            continue\n',
+        '        if event.type == "job.started":\n'
+        '            continue\n',
+        ("tests/test_progress_nodes.py"
+         "::test_a_new_run_resets_the_completed_set",),
+        "job.started 不清零＝重跑时旧节点状态混进新一轮快照——"
+        "「一次开跑一个 job」这条折叠判据必须咬住（#416）",
+    ),
+    Mutation(
+        "progress_plan_pins_legacy_chain",
+        # 应跑总数钉死在旧链常量上（跨票约束的反例写法）：主流链停在 qc_pre 时
+        # 分母会变成 9 而不是本次真正会跑的 7，qC 检查点之后的节点数静默说错。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        self._set_run_plan(job_id, chain_names)\n",
+        "        self._set_run_plan(job_id, _STAGE1_CHAIN)  # 变异：钉死旧链（#416）\n",
+        ("tests/test_progress_nodes.py"
+         "::test_mainstream_stage1_reports_index_and_total_from_the_selected_chain",),
+        "序号/总数不从本次真正会跑的序列现推＝#418 切「所选链」后分母静默说错数——"
+        "「发射点现推」这条守卫必须咬住（#416 跨票约束）",
+    ),
 )
 
 

@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { formatElapsed, type ProgressStep, type ProgressView } from './progress'
+import { formatElapsed, nodeHeadline, type ProgressStep, type ProgressView } from './progress'
 
 // 详情页顶部的步骤带（#272）：只负责把纯函数算好的步骤铺成一条刻度线，不做状态推导。
 // 未知节点名已经在 progress/status 里回退成原名，这里不再兜底。
 const props = defineProps<{ view: ProgressView }>()
 
 // 当前节点跑完（done）后只剩「上一步」：这一行不能因此整行消失，否则刷新后
-// 服务端补发的那条 done 就什么都看不到了（#272）。
+// 服务端补发的那条 done 就什么都看不到了（#272）。失败/等待检查点/已跳过按六态
+// 各自前缀照实说（#416）——一律叫「当前」会把「卡在等人裁定」说成「还在跑」。
 const summary = computed(() => {
   const parts: string[] = []
   if (props.view.nodeLabel) {
-    let current = `当前：${props.view.nodeLabel}`
+    let current = nodeHeadline(props.view.nodeState, props.view.nodeLabel)
     if (props.view.elapsedMs !== null) {
       current += ` · 已耗时 ${formatElapsed(props.view.elapsedMs)}`
     }

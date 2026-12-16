@@ -7,11 +7,26 @@ import type { NodeLabelLookup } from './nodeLabels'
 // 输入全在参数里，所以短视频/长片/15 段/失败态都能直接用单测钉住。
 //
 // 数据来源只有两处（与 #271 的实时接入约定一致）：
-//   - 快照：状态、人工待办、产物、段列表——业务事实；
+//   - 快照：状态、人工待办、产物、段列表、**进度完成态**——业务事实；
 //   - 流：`job.progress` 的 stage/node/时间——纯展示，不写快照。
 // 步骤状态是这两处的**推导结果**，不是新的业务状态。
+//
+// 为什么完成态要读快照（#416）：事件补发只给「游标之前最近一条进度」，刷新时靠它
+// 猜，跑过的节点会全丢；后端把逐节点状态落进快照（`SessionProgressOut`），这里照读。
 
 export type StepState = 'done' | 'current' | 'pending'
+
+/** 进度节点的六个状态（spec #414 共享章）；「未开始」＝快照里没有这一格。 */
+export type NodeRunState = 'started' | 'done' | 'skipped' | 'waiting_checkpoint' | 'failed'
+
+/** 快照里的逐节点完成态（`SessionDetail.progress` 的最小切片）。
+ *
+ * `nodes` 可缺省：生成契约里它是可选字段（旧会话没有逐节点表），消费侧按空表处理，
+ * 让刷新后的旧会话走「无进度信号」而不是类型裂缝（#416）。 */
+export interface SnapshotProgressView {
+  total: number
+  nodes?: { code: string; state: string }[]
+}
 
 export interface ProgressStep {
   key: string
@@ -27,6 +42,8 @@ export interface ProgressView {
   nodeLabel: string | null
   /** 最近一条 `done` 事件的节点中文名——「上一步」。 */
   previousLabel: string | null
+  /** 当前节点的六态之一（开始/失败/等待检查点/已跳过）；没有信号时为 null。 */
+  nodeState: NodeRunState | null
   /** 当前节点 started 事件到 `now` 的毫秒数；不在跑或没有起点时为 null。 */
   elapsedMs: number | null
 }
@@ -35,7 +52,7 @@ export interface ProgressView {
 export interface JobProgressView {
   stage: string | null
   node: string | null
-  status: 'started' | 'done' | null
+  status: NodeRunState | null
   /** 当前节点 started 事件的时刻（epoch ms）。 */
   startedAt: number | null
   /** 最近一条 done 事件的节点名。 */
@@ -56,6 +73,8 @@ export interface ProgressInput {
   /** 参考素材台账摘要（`brief.refs`）：素材循环的 `n` 从这里数 Picture。 */
   refs: RefOut[]
   progress: JobProgressView | null
+  /** 快照里的进度完成态（`SessionDetail.progress`，#416）：刷新后由此恢复。 */
+  snapshotProgress?: SnapshotProgressView | null
   /** 节点名 → 中文标签的查询口（来自契约 `/api/v1/pipeline-nodes`，见 nodeLabels.ts）。 */
   nodeLabels: NodeLabelLookup
   /** 计算已耗时的「现在」（epoch ms）；由调用方给，保持函数纯。 */
@@ -447,6 +466,36 @@ function applyStates(
   }))
 }
 
+/** 仍算「当前步骤」的节点状态：跑着、失败未处置、停在检查点。 */
+const ACTIVE_NODE_STATES: ReadonlySet<string> = new Set(['started', 'waiting_checkpoint', 'failed'])
+
+/** 快照里最后一个满足判据的节点及其下标；没有返回 -1。 */
+function lastNodeIndex(
+  nodes: { code: string; state: string }[],
+  predicate: (state: string) => boolean,
+): number {
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    if (predicate(nodes[index]!.state)) {
+      return index
+    }
+  }
+  return -1
+}
+
+/** 当前节点的一句话前缀（#416）：失败/等待检查点/已跳过要照实说，别一律叫「当前」。 */
+export function nodeHeadline(state: NodeRunState | null, label: string): string {
+  switch (state) {
+    case 'failed':
+      return `失败：${label}`
+    case 'waiting_checkpoint':
+      return `等待检查点：${label}`
+    case 'skipped':
+      return `已跳过：${label}`
+    default:
+      return `当前：${label}`
+  }
+}
+
 /** 步骤的「当前节点 + 已耗时 + 上一步」：三条路线共用同一份出口。 */
 function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
   const progress = input.progress
@@ -456,14 +505,37 @@ function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
       ? Math.max(0, input.now - progress.startedAt)
       : null
 
+  // 完成态以快照为准（#416）：流上进度只说明「此刻在跑哪一格」，刷新后没有它时
+  // 读完快照里最后一个进行中/失败/等待检查点的节点，以及它之前最后一个已跑完的节点。
+  const nodes = input.snapshotProgress?.nodes ?? []
+  const activeIndex = lastNodeIndex(nodes, (state) => ACTIVE_NODE_STATES.has(state))
+  const active = activeIndex >= 0 ? nodes[activeIndex]! : null
+  // 「上一步」只取当前节点之前的：并排事件里排在后面的 done 不是它。
+  const previousIndex = lastNodeIndex(
+    nodes.slice(0, activeIndex >= 0 ? activeIndex : nodes.length),
+    (state) => state === 'done' || state === 'skipped',
+  )
+  const previous = previousIndex >= 0 ? nodes[previousIndex]! : null
+
+  // 流上进度比快照新（正在跑的那一刻）：节点与状态以流为准，快照只补「上一步」。
+  const streamNode = progress?.node ?? null
+  const nodeCode = streamNode ?? active?.code ?? null
+  const nodeState: NodeRunState | null =
+    streamNode !== null
+      ? (progress?.status ?? 'started')
+      : active !== null
+        ? (active.state as NodeRunState)
+        : null
+  const previousCode = progress?.previousNode ?? previous?.code ?? null
+
   // 完成态没有「当前步骤」：刷新时补发的最后一条 done 进度不能变成一句
   // 「当前：终检」挂在一个已经交付的会话上。
   const completed = input.status === 'completed'
   return {
     steps,
-    nodeLabel: !completed && progress?.node ? input.nodeLabels(progress.node) : null,
-    previousLabel:
-      !completed && progress?.previousNode ? input.nodeLabels(progress.previousNode) : null,
+    nodeState: !completed ? nodeState : null,
+    nodeLabel: !completed && nodeCode ? input.nodeLabels(nodeCode) : null,
+    previousLabel: !completed && previousCode ? input.nodeLabels(previousCode) : null,
     elapsedMs,
   }
 }

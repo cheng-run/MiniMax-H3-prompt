@@ -925,6 +925,13 @@ class JobRunner:
         self._cancel_events: dict[str, threading.Event] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._started_at: dict[str, str] = {}
+        # 本次跑真正会执行的节点序列（#416）：由执行点用**它正在驱动的那个序列变量**
+        # 登记（阶段 1 是选链后的 chain、重跑是切出来的 steps），发射时现推节点序号与
+        # 应跑总数。不在这里另建节点序表——链常量一改，那份表就会静默说错数。
+        self._run_plans: dict[str, tuple[str, ...]] = {}
+        # 每个任务当前「已报开始、还没报完成」的节点：失败收尾靠它把失败钉在正确节点上
+        # （``job.failed`` 事件本身不带节点名）。
+        self._active_nodes: dict[str, str] = {}
 
     @property
     def config(self) -> Any:
@@ -3077,6 +3084,9 @@ class JobRunner:
         self._cancel_events.pop(job_id, None)
         self._tasks.pop(job_id, None)
         self._started_at.pop(job_id, None)
+        # 本次跑的进度上下文随任务收尾一并释放（#416）：不回收会让两张表按任务数增长。
+        self._run_plans.pop(job_id, None)
+        self._active_nodes.pop(job_id, None)
         try:
             self._remove_active_job(session_id, job_id)
         except Exception:  # noqa: BLE001 - 清理失败不该盖掉任务终态
@@ -3225,36 +3235,57 @@ class JobRunner:
             if not (state.get("per_shot_prompts") or []
                     ) and "qc_pre" in chain and not decided_shot:
                 stop_after = "qc_pre"
+        # 本次跑真正会执行的节点序列（#416）：续跑已从断点切片，检查点截断也在这里
+        # 落定——它就是「应跑总数」的分母来源；别处不再抄一份链常量。
+        plan = chain
+        if stop_after is not None and stop_after in chain:
+            plan = chain[:chain.index(stop_after) + 1]
+        self._set_run_plan(job_id, plan)
         # 进度事件的节拍器：节点开始时发 started、完成时发 done。起点取自链而不是
         # 「上一个回调的节点名」：基础路线的 ``parallel_image_prompts`` 不产出资产图
         # 提示词，``graph.stream`` 里那一格是空的、回调根本不会来——只看回调会让
         # started/done 错位，所以「图前进」本身也算上一个节点跑完的证据。
         cursor = {"next": 0}
-        open_node: dict[str, Any] = {"index": None, "started_at": 0.0}
+        open_node: dict[str, Any] = {
+            "index": None, "started_at": 0.0, "callback_seen": False}
+        stop_index = (
+            chain.index(stop_after)
+            if stop_after is not None and stop_after in chain else None)
 
         def _close_open_node() -> None:
             index = open_node["index"]
             if index is None:
                 return
             open_node["index"] = None
-            self._emit_progress(session_id, job_id, chain[index], "done")
+            # 没有回调证明这一格真跑过（本路线早退、``graph.stream`` 里那一格是空的）：
+            # 报「已跳过」而不是 done。原先把「图往前走」当跑完的证据，界面会把
+            # 条件跳过的节点说成已完成（#416 要分清「没跑」和「忘跑」）。
+            status = "done" if open_node["callback_seen"] else "skipped"
+            self._emit_progress(session_id, job_id, chain[index], status)
 
         def _emit_node_started(index: int) -> None:
             if index >= len(chain):
                 return
             _close_open_node()
-            open_node["index"] = index
-            open_node["started_at"] = time.monotonic()
+            # 连 started 都没来得及报就被跨过的节点同样是「已跳过」：它们没有回调、
+            # 也不会再有事件，不报就会从进度条里消失。
+            for skipped_index in range(cursor["next"], index):
+                self._emit_progress(
+                    session_id, job_id, chain[skipped_index], "skipped")
+            open_node.update(
+                index=index, started_at=time.monotonic(), callback_seen=False)
             cursor["next"] = index + 1
             self._emit_progress(session_id, job_id, chain[index], "started")
 
         def on_step_done(node_name: str, current_state: dict) -> None:
             node_index = chain.index(node_name) if node_name in chain else None
             if node_index is not None and open_node["index"] != node_index:
-                # 中间那些节点没有产出、因而没有回调；图只会向前走，所以它们确实跑完了。
-                # 先收掉它们，再补报当前节点的开始，事件流里的 started/done 才成对。
+                # 回调跳到了后面的节点：前面那个（以及中间那些）没有产出，已跳过。
                 _close_open_node()
                 _emit_node_started(node_index)
+            if node_index is not None and open_node["index"] == node_index:
+                # 这个回调就是该节点的成品证据：收尾时按 done 报。
+                open_node["callback_seen"] = True
             elapsed_ms = (
                 int((time.monotonic() - open_node["started_at"]) * 1000)
                 if open_node["index"] is not None else None)
@@ -3267,6 +3298,11 @@ class JobRunner:
             # 会让界面显示一个从未执行过的节点（文案必须诚实）。
             if cancel_event.is_set():
                 raise JobCancelled(node_name)
+            # 检查点停点之后不再启动下一个节点：后续节点归续段任务，界面显示
+            # 「未开始」才诚实（报 started 会留下一条永远不结束的假事件）。
+            if stop_index is not None and node_index is not None \
+                    and node_index >= stop_index:
+                return
             _emit_node_started(
                 node_index + 1 if node_index is not None else cursor["next"])
 
@@ -3279,6 +3315,11 @@ class JobRunner:
                 resume_from_node=resume_from, stop_after_node=stop_after,
                 on_step_done=on_step_done)[0])
             _close_open_node()
+            if stop_after is not None and stop_after in chain:
+                # 检查点停顿：最后那个节点是「跑完了、在等人裁定」，与普通 done 分开
+                # 报，进度条才知道停在这里是在等谁（#416）。
+                self._emit_progress(
+                    session_id, job_id, stop_after, "waiting_checkpoint")
 
         # 最后一个节点跑完到收尾之间到达的取消请求也在这里生效。
         if cancel_event.is_set():
@@ -3316,11 +3357,17 @@ class JobRunner:
         chain_names = _stage1_chain_for(session.brief)
         if stop_at_pre and "qc_pre" in chain_names:
             chain_names = chain_names[:chain_names.index("qc_pre") + 1]
+        # 桩与真实同源：应跑总数取本次真正会发的这条链（截断后），不抄链常量（#416）。
+        self._set_run_plan(job_id, chain_names)
         for name in chain_names:
             self._emit_progress(session_id, job_id, name, "started")
             if cancel_event.is_set():
                 raise JobCancelled(name)
             self._emit_progress(session_id, job_id, name, "done")
+        if stop_at_pre and chain_names:
+            # 停在检查点：与真实路径同形地发 waiting_checkpoint（#416/#407）。
+            self._emit_progress(
+                session_id, job_id, chain_names[-1], "waiting_checkpoint")
         final_state = stage1_state(
             # 桩与真实两路只在「怎么跑」上不同，「交给管线的 brief 从哪来」必须同源；
             # 阶段 1 的路线分叉（ref 不注入 refs）也走同一个入口，否则桩上永远测不到它。
@@ -5908,6 +5955,8 @@ class JobRunner:
         session = load_session(directory)
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
+        # 桩修订只报链首/链尾两条：计划仍登记实际会报的那条链，序号总数才对得上（#416）。
+        self._set_run_plan(job_id, _STAGE1_CHAIN)
         self._emit_progress(session_id, job_id, _STAGE1_CHAIN[0], "started")
         if cancel_event.is_set():
             raise JobCancelled(_STAGE1_CHAIN[0])
@@ -5931,6 +5980,8 @@ class JobRunner:
 
         steps = list(_STAGE1_CHAIN)[
             list(_STAGE1_CHAIN).index(start_node):]
+        # 本次重跑真正会边走边报的节点序列（#416）：来自切出来的 steps，不另抄链表。
+        self._set_run_plan(job_id, steps)
 
         def on_step_done(node_name: str, current_state: dict) -> None:
             if node_name in steps:
@@ -6028,6 +6079,50 @@ class JobRunner:
         job = self._job_or_running(job_id, detail).model_copy(update=update)
         return _upsert_job(detail.jobs, _job_dict(job))
 
+    def _set_run_plan(self, job_id: str, plan: Sequence[str]) -> None:
+        """登记本次跑会执行的节点序列（#416）。
+
+        调用点必须传**它自己正在驱动的那个序列变量**（阶段 1 是选链/续跑切片后的
+        ``chain``、重跑是切出来的 ``steps``），不传链常量字面量——#418 把重跑切到
+        「所选链」以后，写死的那一份会静默给出错的应跑总数。
+        """
+        self._run_plans[job_id] = tuple(plan)
+
+    def _plan_position(self, job_id: str, node: str) -> tuple[int, int] | None:
+        """节点在本次跑序列里的 ``(1 起序号, 应跑总数)``；序列里没有就返回 ``None``。
+
+        带段号的节点（``segment_write-02``）按前缀在计划里定位：计划登记的是链上的
+        节点名，段号是运行期拼上去的。找不到时宁可不写这两个字段，也不编一个数。
+        """
+        plan = self._run_plans.get(job_id)
+        if not plan:
+            return None
+        code = node
+        if code not in plan:
+            prefix = node.rsplit("-", 1)[0]
+            if prefix in plan:
+                code = prefix
+        if code not in plan:
+            return None
+        return plan.index(code) + 1, len(plan)
+
+    def _progress_payload(self, job_id: str, node: str, status: str,
+                          stage: str, *,
+                          elapsed_ms: int | None = None) -> dict[str, Any]:
+        """进度事件 payload：既有四字段 + 序列现推的节点序号与应跑总数（#416）。"""
+        payload: dict[str, Any] = {"stage": stage, "node": node, "status": status}
+        position = self._plan_position(job_id, node)
+        if position is not None:
+            payload["node_index"], payload["node_total"] = position
+        if elapsed_ms is not None:
+            payload["elapsed_ms"] = elapsed_ms
+        # 记住「哪个节点正在跑」：失败收尾要把 failed 钉在这个节点上。
+        if status == "started":
+            self._active_nodes[job_id] = node
+        elif self._active_nodes.get(job_id) == node:
+            self._active_nodes.pop(job_id, None)
+        return payload
+
     def _save_progress(self, session_id: str, job_id: str,
                        stage_state: dict[str, Any], node: str, *,
                        elapsed_ms: int | None = None) -> None:
@@ -6039,10 +6134,8 @@ class JobRunner:
                 "jobs": _upsert_job(detail.jobs, _job_dict(job)),
             }
 
-        payload: dict[str, Any] = {
-            "stage": step_machine.STEP_STAGE1, "node": node, "status": "done"}
-        if elapsed_ms is not None:
-            payload["elapsed_ms"] = elapsed_ms
+        payload = self._progress_payload(
+            job_id, node, "done", step_machine.STEP_STAGE1, elapsed_ms=elapsed_ms)
         # 读与写在存储层会话锁内完成：取消请求可能刚把 job 标成 cancel_requested，
         # 先读后写会把那个标记覆盖回旧值（#217 复审）。事件与快照同一把锁、先事件后
         # 快照，序号与状态转移因此不会分家（#218）。
@@ -6054,11 +6147,14 @@ class JobRunner:
     def _emit_progress(self, session_id: str, job_id: str, node: str,
                        status: str, *,
                        stage: str = step_machine.STEP_STAGE1) -> None:
-        """没有状态变化的进度（节点开始）：只追加事件，不动快照字段。"""
+        """节点进度（开始/完成/跳过/等检查点/失败）：追加事件并同步快照完成态。
+
+        快照完成态由存储层按事件折进（``apply_progress_events``），这里不另写一份
+        ——刷新页面从快照恢复，靠的就是事件与快照同一次落盘（#416）。
+        """
+        payload = self._progress_payload(job_id, node, status, stage)
         self.store.record_events(session_id, [
-            EventDraft("job.progress",
-                       {"stage": stage, "node": node, "status": status},
-                       job_id=job_id)])
+            EventDraft("job.progress", payload, job_id=job_id)])
 
     def _mainstream_checkpoint_kind(self, session: Any,
                                     stage_state: dict[str, Any]) -> str | None:
@@ -7899,6 +7995,16 @@ class JobRunner:
 
     def _finish_failed(self, session_id: str, job_id: str, code: str,
                        detail: str, *, rewrite_segment: int | None = None) -> None:
+        # 失败信号钉在正在跑的节点上（#416）：`job.failed` 事件不带节点名，进度条要
+        # 「哪一步失败」就得先补一条 `job.progress / failed`。没有正在跑的节点
+        #（失败发生在两个节点之间）就不编一条——那是收尾步骤的失败，不是节点失败。
+        failed_node = self._active_nodes.pop(job_id, None)
+        if failed_node is not None:
+            try:
+                self._emit_progress(session_id, job_id, failed_node, "failed")
+            except Exception:  # noqa: BLE001 - 进度落盘失败不许盖掉真正的失败
+                logger.exception("失败进度落盘失败：%s / %s", session_id, failed_node)
+
         def _apply(current: Any) -> dict[str, Any]:
             job = self._job_or_running(job_id, current).model_copy(
                 update={"status": "failed", "finished_at": _now(),

@@ -245,6 +245,78 @@ describe('useSessionStream（失效信号模式）', () => {
     api.stop()
   })
 
+  it('等待检查点与失败留在当前这一格，已跳过按完成收掉（#416）', async () => {
+    const stream = makeStream()
+    const { impl, queue } = makeFetch()
+    queue.push(stream.response)
+    const api = useSessionStream({
+      sessionId: () => 'sess-1',
+      onInvalidate: () => {},
+      fetchImpl: impl,
+      throttleMs: 5,
+      reconnectDelayMs: 5,
+    })
+
+    api.start()
+    await settle(5)
+    stream.push(
+      envelopeFrame(
+        1,
+        'job.progress',
+        { node: 'qc_pre', stage: 'stage1', status: 'started' },
+        PROGRESS_AT,
+      ),
+    )
+    await settle(5)
+    expect(api.currentNodeState.value).toBe('started')
+
+    // 停在检查点：节点仍留在「当前」，但已耗时不再走动（没有 started 事件）。
+    stream.push(
+      envelopeFrame(
+        2,
+        'job.progress',
+        { node: 'qc_pre', stage: 'stage1', status: 'waiting_checkpoint' },
+        PROGRESS_AT,
+      ),
+    )
+    await settle(5)
+    expect(api.currentNode.value).toBe('qc_pre')
+    expect(api.currentNodeState.value).toBe('waiting_checkpoint')
+    expect(api.currentNodeStartedAt.value).toBeNull()
+
+    // 已跳过按「不再当前」处理：它和 done 一样只留下一步。
+    stream.push(
+      envelopeFrame(
+        3,
+        'job.progress',
+        { node: 'qc_sequence', stage: 'stage1', status: 'skipped' },
+        PROGRESS_AT,
+      ),
+    )
+    await settle(5)
+    expect(api.currentNode.value).toBeNull()
+    expect(api.currentNodeState.value).toBeNull()
+    expect(api.lastDoneNode.value).toBe('qc_sequence')
+
+    // 失败节点留在当前并带六态，收尾事件才清空。
+    stream.push(
+      envelopeFrame(
+        4,
+        'job.progress',
+        { node: 'qc_post', stage: 'stage1', status: 'failed' },
+        PROGRESS_AT,
+      ),
+    )
+    await settle(5)
+    expect(api.currentNode.value).toBe('qc_post')
+    expect(api.currentNodeState.value).toBe('failed')
+    stream.push(frame(5, 'job.failed', { code: 'MODEL_OUTPUT', detail: '坏了' }))
+    await settle(5)
+    expect(api.currentNode.value).toBeNull()
+    expect(api.currentNodeState.value).toBeNull()
+    api.stop()
+  })
+
   it('补发的旧进度恢复节点，但不让 lastEventId 回退到游标之前', async () => {
     // 刷新场景：快照序号 9 就是游标，游标之后没有事件；服务端补发 id=7 的那条旧进度
     // （#271），节点因此仍然可显示。

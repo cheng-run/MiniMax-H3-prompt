@@ -87,6 +87,9 @@ export function useSessionStream(options: SessionStreamOptions) {
   // 步骤带用它们算「已耗时」与「上一步」；同样只来自流，不写快照、不新增业务状态。
   const currentNodeStartedAt = ref<number | null>(null)
   const lastDoneNode = ref<string | null>(null)
+  // 当前节点的六态（#416）：started / waiting_checkpoint / failed 会留在「当前」这一格，
+  // done / skipped 收掉当前节点。进度条的「等待检查点」「失败」文案由它决定。
+  const currentNodeState = ref<string | null>(null)
   const lastEventId = ref<number | null>(null)
 
   let running = false
@@ -160,22 +163,36 @@ export function useSessionStream(options: SessionStreamOptions) {
             if (typeof stage === 'string' && stage.length > 0) {
               currentStage.value = stage
             }
+            currentNodeState.value = 'started'
             // 已耗时只从当前节点的 started 事件起算（#272）：刷新时补发的旧进度也走
             // 这一支，所以「刷新后不丢」与「已耗时可信」是同一个来源。
             currentNodeStartedAt.value = atMs
-          } else if (payload.status === 'done') {
-            // 节点跑完就不再是「当前」：只留「上一步」。否则刷新时补发的最后一条
-            // done 会同时显示成「当前」和「上一步」（#272），两句指着同一个节点。
+          } else if (payload.status === 'done' || payload.status === 'skipped') {
+            // 节点跑完/被条件跳过就不再是「当前」：只留「上一步」。否则刷新时补发的
+            // 最后一条 done 会同时显示成「当前」和「上一步」（#272），两句指着同一个节点。
             currentNode.value = null
             currentStage.value = null
+            currentNodeState.value = null
             currentNodeStartedAt.value = null
             lastDoneNode.value = hasNode ? node : null
+          } else if (payload.status === 'waiting_checkpoint' || payload.status === 'failed') {
+            // 停在检查点/失败时节点仍是「当前这一格」：它没有往前跑，界面要说清
+            // 「在等谁」或「哪一步炸了」（#416）。已耗时只对 started 有意义，这里清掉。
+            if (hasNode) {
+              currentNode.value = node
+            }
+            if (typeof stage === 'string' && stage.length > 0) {
+              currentStage.value = stage
+            }
+            currentNodeState.value = payload.status
+            currentNodeStartedAt.value = null
           }
         }
       }
     } else if (FINISH_EVENTS.has(frame.event)) {
       currentNode.value = null
       currentStage.value = null
+      currentNodeState.value = null
       currentNodeStartedAt.value = null
       lastDoneNode.value = null
     }
@@ -323,6 +340,7 @@ export function useSessionStream(options: SessionStreamOptions) {
     // 计时与「上一步」同样是会话内的展示事实：切会话/停止时一并清掉。
     currentNodeStartedAt.value = null
     lastDoneNode.value = null
+    currentNodeState.value = null
     abortController?.abort()
     abortController = null
     if (reconnectTimer !== null) {
@@ -346,6 +364,7 @@ export function useSessionStream(options: SessionStreamOptions) {
     currentNode,
     currentStage,
     currentNodeStartedAt,
+    currentNodeState,
     lastDoneNode,
     lastEventId,
     start,

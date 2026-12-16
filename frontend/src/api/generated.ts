@@ -982,6 +982,19 @@ export interface components {
             type: string;
         };
         /**
+         * ProgressNodeOut
+         * @description 一个进度节点的持久状态（#416）：代码名 + 六态之一。
+         *
+         *     代码名与 ``GET /api/v1/pipeline-nodes`` 的 ``code`` 同源；带段号的步骤带 ``-NN``
+         *     后缀（清单条目的 ``per_segment`` 为真）。前端按清单渲染，不在这一层翻译。
+         */
+        ProgressNodeOut: {
+            /** Code */
+            code: string;
+            /** State */
+            state: string;
+        };
+        /**
          * ProofreadConclusionOut
          * @description 校对结论的结构化形态（#288）：偏差与补漏两张清单。
          *
@@ -1322,6 +1335,7 @@ export interface components {
             mode: string;
             /** Plot */
             plot: string;
+            progress?: components["schemas"]["SessionProgressOut"];
             /** Revision */
             revision: number;
             /** Segments */
@@ -1344,6 +1358,22 @@ export interface components {
             items: components["schemas"]["SessionSummary"][];
             /** Next Cursor */
             next_cursor?: string | null;
+        };
+        /**
+         * SessionProgressOut
+         * @description 当前/最近一次跑的进度快照（#416）：应跑总数 + 逐节点完成态。
+         *
+         *     空表＋总数 0 是合法的「还没开跑」（旧会话也读成这样）。前端拿它恢复完成态，
+         *     不靠事件流补发「最近一条进度」猜——补发只有一条，跑过的节点会全丢。
+         */
+        SessionProgressOut: {
+            /** Nodes */
+            nodes?: components["schemas"]["ProgressNodeOut"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
         };
         /** SessionSummary */
         SessionSummary: {

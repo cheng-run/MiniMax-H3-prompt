@@ -119,6 +119,7 @@ const {
   currentNode,
   currentStage,
   currentNodeStartedAt,
+  currentNodeState,
   lastDoneNode,
   start: startStream,
   stop: stopStream,
@@ -153,6 +154,7 @@ watch(sessionId, () => {
   stopStream()
   currentNode.value = null
   currentStage.value = null
+  currentNodeState.value = null
   ui.selectWorkbenchTab('overview')
 })
 
@@ -252,10 +254,15 @@ const streamProgress = computed<JobProgressView | null>(() => {
   if (currentNode.value === null && lastDoneNode.value === null) {
     return null
   }
+  const state = currentNodeState.value as JobProgressView['status']
   return {
     stage: currentStage.value,
     node: currentNode.value,
-    status: currentNodeStartedAt.value !== null ? 'started' : 'done',
+    // 六态以流上事件为准（#416）：没有节点状态时退回「有计时＝在跑」的老判据。
+    status:
+      currentNode.value !== null
+        ? (state ?? (currentNodeStartedAt.value !== null ? 'started' : 'done'))
+        : 'done',
     startedAt: currentNodeStartedAt.value,
     previousNode: lastDoneNode.value,
   }
@@ -264,7 +271,13 @@ const streamProgress = computed<JobProgressView | null>(() => {
 const progressView = computed<ProgressView>(() => {
   const detail = data.value
   if (!detail) {
-    return { steps: [], nodeLabel: null, previousLabel: null, elapsedMs: null }
+    return {
+      steps: [],
+      nodeLabel: null,
+      previousLabel: null,
+      nodeState: null,
+      elapsedMs: null,
+    }
   }
   return buildProgress({
     route: detail.mode,
@@ -277,6 +290,8 @@ const progressView = computed<ProgressView>(() => {
     segments: detail.segments ?? [],
     refs: detail.brief.refs ?? [],
     progress: streamProgress.value,
+    // 刷新后没有流上进度时，完成态从快照恢复（#416）：不靠事件补发的最近一条进度猜。
+    snapshotProgress: detail.progress ?? null,
     nodeLabels: nodeLabels.value,
     now: now.value,
   })
