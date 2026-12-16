@@ -281,6 +281,30 @@ def route_emits_frame_prompts(brief: Brief) -> bool:
     return str(brief.variant).upper() in FRAME_VARIANTS
 
 
+def route_emits_per_shot_first_frames(brief: Brief) -> bool:
+    """该 brief 是否走**逐镜首帧词**路线（本轮只开 base I2VA）。
+
+    为什么单立判据而不是在节点里裸读 ``brief.mode/variant``：帧词节点、产物落盘、
+    返工入口与 QC 检查都必须认同一道门；四处各写一次比较时，改一处就会让某一处
+    仍按「整片一份开场首帧」走，产物与检查面分叉。导演台 i2v 的段首帧词是另一条
+    既有路径，FL2VA 双帧与 T2VA 无帧也不进这里。
+    """
+    return (not is_ref_mode(brief.mode)
+            and not is_director_mode(brief.mode)
+            and str(brief.variant or "").upper() == "I2VA")
+
+
+def shot_prompt_frame_variant(brief: Brief | None) -> str:
+    """逐镜词帧锚行判据认的变体（I2VA/T2VA 严格检查，其余返回空串不检查）。
+
+    导演台逐镜词不走本轮 base 帧锚口径，故恒返回空串；非 I2VA/T2VA 的 base 路线
+    （FL2VA 等）返回原变体但锚行检查只认前两者，等价放行。
+    """
+    if brief is None or is_director_mode(brief.mode):
+        return ""
+    return str(brief.variant or "").upper()
+
+
 def brief_uses_refs(brief: Brief) -> bool:
     """该 brief 是否需要参考图：ref 模式（角色/场景）或帧变体（首/尾帧锚点）。"""
     return brief.mode == "ref" or brief.variant in FRAME_VARIANTS

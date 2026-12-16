@@ -542,3 +542,42 @@ def load_or_make_summary(prompt: str, llm, directory: Path):
 # ---------------------------------------------------------------------------
 # 长视频分段陪跑（>10s：ComfyUI H3 时长选项只有 4-10s 整数档，必须逐段生成）
 # ---------------------------------------------------------------------------
+
+
+def render_fl2va_frame_markdown_from_bundle(
+        bundle, frame: str, *, shot_number: int | None = None) -> str:
+    """渲染单帧提示词（单模型 Z-Image，不依赖 GenerationResult）；空帧返回空串。
+
+    Flux.2 已全链退役（issue #48）：旧产物里的 flux2 行在 bundle 解析处就弃读了，
+    这里不再做第二道静默过滤——展示层只管渲染拿到的行。
+
+    ``shot_number`` 非空时标题标出「第 N 镜」：base I2VA 每镜一份首帧词，文件里
+    不标镜号时用户复制时认不出这是哪一镜的开场图。默认 None 保持旧整片标题逐字不变。
+    """
+    from ..generation import IMAGE_FAMILY_LABELS, canvas_display
+
+    if frame not in {"first", "last"}:
+        raise ValueError(f"帧类型无效：{frame}")
+    rows = bundle.first if frame == "first" else bundle.last
+    if not rows:
+        return ""
+    title = "首帧" if frame == "first" else "尾帧"
+    if shot_number is not None:
+        title = f"第 {int(shot_number)} 镜{title}"
+    variant = "FL2VA" if (bundle.first and bundle.last) else "I2VA" if bundle.first else "L2VA"
+    # 标题按**行里的家族**渲染：2026-10-30 起关键帧默认 Qwen-Image 2.1，写死
+    # 「（Z-Image）」会让用户拿到一份挂着 Z-Image 牌子的英文长文提示词。
+    families = "、".join(
+        IMAGE_FAMILY_LABELS.get(item.model_family, item.model_family) for item in rows)
+    parts = [f"# {variant} {title}生图提示词（{families}）", ""]
+    for item in rows:
+        parts.extend([
+            # 画布行与请求【画布】块同取 `canvas_display`（issue #42 AC3）——本渲染器
+            # 曾自写一份「推荐尺寸」排版，与 generation 的渲染层构成两个可写来源。
+            f"- 画布：`{canvas_display(item.width, item.height)}`",
+            f"- 提示词节点：`{item.prompt_node_id}`", "",
+            "### Positive Prompt", "", item.positive_prompt, "",
+        ])
+        # 「操作说明」已删除（2026-10-24）：向导出站正是用户看到重复正文的那条路
+        # （实测 instructions 被填成整段提示词）。理由与判据见 `generation.render_asset_rows`。
+    return "\n".join(parts).rstrip()

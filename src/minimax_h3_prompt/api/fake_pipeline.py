@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 from pathlib import Path
@@ -293,6 +294,29 @@ def _fake_assets(brief: Any, refs: list[Any]) -> list[tuple[int, str]]:
     return [(int(ref.picture), str(ref.name)) for ref in refs]
 
 
+def _mainstream_shot_first_frame_bundles(
+    brief: Any, round_no: int, shot_numbers: list[int],
+) -> list[dict[str, Any]]:
+    """桩逐镜首帧词（base I2VA）：每镜一份合法首帧 bundle，与镜头表同号。
+
+    每镜正文带镜号标记，E2E 能断言「第 2 镜首帧词不是第 1 镜那份」；形状与真实
+    state 的 ``shot_first_frame_bundles`` 一致（``{"number", "bundle"}`` 列表）。
+    """
+    base = _frame_bundle(brief, round_no)
+    if not isinstance(base, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for number in shot_numbers:
+        one = json.loads(json.dumps(base, ensure_ascii=False))
+        for row in one.get("first") or []:
+            if isinstance(row, dict) and row.get("positive_prompt"):
+                row["positive_prompt"] = (
+                    f"第 {number} 镜开场画面（桩管线第 {round_no} 稿）："
+                    f"{row['positive_prompt']}")
+        out.append({"number": int(number), "bundle": one})
+    return out
+
+
 def _mainstream_per_shot_prompts(brief: Any, round_no: int) -> list[dict[str, Any]]:
     """桩逐镜词（#406）：两镜两份自包含正文，与 ``stage1_state`` 的两镜分镜同号。
 
@@ -300,8 +324,15 @@ def _mainstream_per_shot_prompts(brief: Any, round_no: int) -> list[dict[str, An
     落盘仍走 ``jobs._write_per_shot_artifacts`` 那一份真实路径，所以工作台看到的
     逐镜文件形状与真实跑完全一致。第 N 镜的正文带第 N 镜的标记——E2E 要能断言
     「改的是这一镜、文件是这一镜的」。
+
+    I2VA 锚行走与真实节点同一份 ``apply_shot_frame_anchor``：桩不能自己抄一锚行，
+    否则真实归一器改了、桩仍按旧形态过 QC，E2E 的绿就是假绿。
     """
-    return [
+    from ..brief_parser import shot_prompt_frame_variant
+    from ..shot_frame_anchor import apply_shot_frame_anchor
+
+    variant = shot_prompt_frame_variant(brief)
+    rows = [
         {"number": 1, "prompt": (
             "integrated_multimodal_description:\n"
             "[Shot 1] At 00:00.000, a medium shot of the woman with a black umbrella "
@@ -318,6 +349,11 @@ def _mainstream_per_shot_prompts(brief: Any, round_no: int) -> list[dict[str, An
             "雨声渐弱，伞面收拢的水声（桩管线）。\n\n"
             "non_diegetic_music:\n"
             "低频弦乐铺底（桩管线）。")},
+    ]
+    return [
+        {"number": row["number"],
+         "prompt": apply_shot_frame_anchor(str(row["prompt"]), variant)}
+        for row in rows
     ]
 
 
@@ -341,6 +377,36 @@ def mainstream_rewrite_shots(
         text = str(row.get("prompt") or "").rstrip()
         marker = f"\n\n（返工：{feedback}）" if feedback else "\n\n（返工：按意见重掷）"
         out.append({"number": int(row["number"]), "prompt": text + marker})
+    return out
+
+
+def mainstream_rewrite_shot_first_frames(
+    bundles: list[dict[str, Any]], target: int, feedback: str,
+) -> list[dict[str, Any]]:
+    """桩逐镜首帧重出：只动目标镜的首帧词，其余镜条目原对象返回。
+
+    与 ``mainstream_rewrite_shots`` 同形（只追加确定标记，E2E 要能断言「目标镜
+    变了、其余镜一个字节没动」）；这里存在是为了让续段的桩路径与真实路径共用
+    「其余镜逐字节不变」的断言面。
+    """
+    wanted = int(target)
+    marker = (f"\n\n（返工：{feedback.strip()}）" if str(feedback or "").strip()
+              else "\n\n（返工：按意见重掷）")
+    out: list[dict[str, Any]] = []
+    for entry in bundles or []:
+        if not isinstance(entry, dict) or int(entry.get("number") or 0) != wanted:
+            out.append(entry)
+            continue
+        one = json.loads(json.dumps(entry, ensure_ascii=False))
+        changed = False
+        for row in (one.get("bundle") or {}).get("first") or []:
+            if isinstance(row, dict) and isinstance(row.get("positive_prompt"), str):
+                row["positive_prompt"] = row["positive_prompt"].rstrip() + marker
+                changed = True
+        if not changed:
+            raise RuntimeError(
+                f"第 {wanted} 镜首帧包没有可改写的前向提示词，拒绝落盘")
+        out.append(one)
     return out
 
 
@@ -425,8 +491,19 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         update[ASSET_MANIFEST_FIELDS["character"]] = [name for _n, name in assets]
         update[ASSET_MANIFEST_FIELDS["prop"]] = []
         update[ASSET_MANIFEST_FIELDS["scene"]] = []
+    from ..brief_parser import (
+        route_emits_per_shot_first_frames,
+        shot_prompt_frame_variant,
+    )
+
     bundle = _frame_bundle(brief, round_no)
-    if bundle is not None:
+    if _mainstream and route_emits_per_shot_first_frames(brief):
+        from ..segment_prompts import _shot_blocks
+
+        shot_numbers = [n for n, _s, _t in _shot_blocks(update["shot_table"])]
+        update["shot_first_frame_bundles"] = (
+            _mainstream_shot_first_frame_bundles(brief, round_no, shot_numbers))
+    elif bundle is not None:
         update["fl2va_prompt_bundle"] = bundle
     # 新主干平行链（#406）：命中时同时给出镜头表独立键与逐镜条目，落盘走
     # ``jobs._write_stage1_artifacts`` 的真实路径（镜头表落 ``shot-table.md``、逐镜落
@@ -458,7 +535,8 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
             "pre": evaluate_pre(table_text).to_dict(),
             "post": evaluate_post(
                 table_text, prompts, lock_clauses=tuple(card.appearance),
-                entry_shape=shape, segment_duration_s=duration_s).to_dict(),
+                entry_shape=shape, segment_duration_s=duration_s,
+                frame_variant=shot_prompt_frame_variant(brief)).to_dict(),
             "sequence": evaluate_sequence(table_text, prompts).to_dict(),
         }
         update["qc_reports"] = reports

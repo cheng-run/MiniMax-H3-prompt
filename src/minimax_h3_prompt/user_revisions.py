@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Mapping
@@ -389,6 +390,31 @@ def classify_frame_redo(text: str) -> str | None:
     return hits[0]
 
 
+def classify_shot_frame_redo(text: str) -> int | None:
+    """识别「第 N 镜首帧重出」意见，命中返回镜号；否则 ``None``。
+
+    为什么与 ``classify_frame_redo`` 分开：后者指的是 FL2VA 整包的首/尾单帧重出，
+    而 base I2VA 是每镜各自一份首帧词，目标必须带镜号只能是单镜。「首帧」两字仍会
+    让旧分类器认成整片首帧重出，若不在入口先分流，就会撞上「点名第N镜＋单帧重出」
+    的混轮拦截而无法返工第 2 镜的首帧词。
+    """
+    content = str(text or "")
+    if not content.strip():
+        return None
+    if not any(verb in content for verb in _FRAME_REDO_VERBS):
+        return None
+    lowered = content.lower()
+    # 含尾帧/last 的不是本入口要的首帧重出（同时点名首尾也归 None，交入口拒绝）。
+    if "尾帧" in content or "last" in lowered:
+        return None
+    if "首帧" not in content and "first" not in lowered:
+        return None
+    numbers = {int(hit) for hit in re.findall(r"第\s*(\d+)\s*镜", content)}
+    if len(numbers) != 1:
+        return None
+    return next(iter(numbers))
+
+
 def _text_list(value: Any) -> list[str]:
     """把「一条或多条文本」规整成清单。
 
@@ -505,7 +531,7 @@ def log_frame_round(directory: str | Path, *, round_index: int, layer: str,
 
 __all__ = [
     "FRAME_BASELINE_KEY", "FRAME_REDO_TARGETS", "FRAME_REVOKED_KEY", "FRAME_ROUNDS_FILENAME",
-    "classify_frame_redo",
+    "classify_frame_redo", "classify_shot_frame_redo",
     "LAYER_ART", "LAYER_CHARACTER", "LAYER_FRAME", "LAYER_LABELS", "LAYER_SPECS",
     "LAYER_STORY", "LayerSpec", "SETTING_LAYERS", "SETTING_REVISION_KEY",
     "active_revisions", "applied_revisions", "begin_round", "log_frame_round",

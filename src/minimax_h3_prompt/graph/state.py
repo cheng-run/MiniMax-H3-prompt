@@ -64,6 +64,11 @@ class PipelineState(TypedDict, total=False):
     # ``StageSaver`` 对任意字符串字段的通用落盘，不需要 schema 里有这个键。
     visual_design: str  # 摄影指导
     fl2va_prompt_bundle: dict  # FL2VA 融合首帧/尾帧提示词
+    # 逐镜首帧提示词（本轮 base I2VA）：每镜一份，形状
+    # ``[{"number": int, "bundle": dict}, ...]``。**必须在这里声明**：LangGraph
+    # 只搬运 schema 声明过的键，未声明时节点写了、逐镜写词节点读不到本镜首帧词，
+    # 请求里就会静默缺项而模型只能猜。旧会话仍读 ``fl2va_prompt_bundle`` 的根包。
+    shot_first_frame_bundles: list[dict]
     fl2va_frame_descriptions: list[dict]  # 真实首尾帧图片的 qwen3.7-plus 读图描述（阶段 2 注入）
     frame_images: list[dict]  # 已入库关键帧图片追溯记录（copy_frame_image 结果）
     subject_defs: str  # 参考资产与一致性（subject_definitions 素材）

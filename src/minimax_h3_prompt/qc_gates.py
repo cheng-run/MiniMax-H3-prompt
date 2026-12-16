@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 __all__ = [
     "BASE_LOCK_SCOPE_SECTION",
     "BLOCKING_CODES",
+    "CODE_FRAME_ANCHOR",
     "DIRECTOR_T2V_LOCK_SCOPE_SECTION",
     "ENTRY_SHAPES",
     "FACE_RISK_WORDS",
@@ -75,11 +76,15 @@ CODE_IDENTITY_BREAK = "identity_break"
 CODE_MISSING_ACTION = "missing_action"
 CODE_WRONG_FINAL_STATE = "wrong_final_state"
 CODE_RENDERED_TEXT = "rendered_text"
+# 逐镜帧锚行（base I2VA/T2VA）：I2VA 缺/重复/错模板/错镜号/缺空行、T2VA 误写对齐行
+# 或任何变体出现作者自述元行。帧锚错了拼装期才被对齐校验器拦，这里提前到 POST 门。
+CODE_FRAME_ANCHOR = "frame_anchor"
 BLOCKING_CODES: tuple[str, ...] = (
     CODE_IDENTITY_BREAK,
     CODE_MISSING_ACTION,
     CODE_WRONG_FINAL_STATE,
     CODE_RENDERED_TEXT,
+    CODE_FRAME_ANCHOR,
 )
 
 # 不阻断、只计分的结构/语义项代码：缺镜词、语义低分、序列漂移里非阻断的部分。
@@ -657,6 +662,7 @@ def evaluate_post(table: str, prompts: list[dict],
                   thresholds: QCGateThresholds = DEFAULT_THRESHOLDS,
                   entry_shape: str = "shot",
                   segment_duration_s: float | None = None,
+                  frame_variant: str | None = None,
                   ) -> QCReport:
     """POST 门：逐镜全量词写完后做（ADR 0045 三门的第二道）。
 
@@ -676,6 +682,10 @@ def evaluate_post(table: str, prompts: list[dict],
     不认 mode 字符串（mode 是一种路线，不是一条条目的形态）。外壳契约
     （导演台段级七条）不进三门：缺节/乱序/时间戳窗口一类结构项仍归
     ``director.prompts.validate_director_segment``（#427 登记）。
+
+    ``frame_variant`` 是 base I2VA/T2VA 逐镜词的帧锚行口径：I2VA 必须恰好一行
+    官方 I2VA 对齐行作首个非空行且后跟空行，T2VA 禁止任何对齐行，所有变体禁止
+    作者自述元行。其他变体/导演台传空串即不检查（导演台逐镜词另有外壳契约）。
     """
     if entry_shape not in ENTRY_SHAPES:
         raise QCError(
@@ -726,6 +736,13 @@ def evaluate_post(table: str, prompts: list[dict],
                 CODE_RENDERED_TEXT, number,
                 f"第 {number} 镜的词要求画面里出现可读文字——渲染文字是硬伤，"
                 "改成无字描述。"))
+        if frame_variant:
+            from .shot_frame_anchor import shot_frame_anchor_issues
+
+            for anchor_problem in shot_frame_anchor_issues(text, frame_variant):
+                issues.append(QCIssue(
+                    CODE_FRAME_ANCHOR, number,
+                    f"第 {number} 镜（{frame_variant}）帧锚行不合规：{anchor_problem}"))
         for clause in lock_clauses:
             # 锁定句查面按条目形状分流（#424/#420/#427）：段条目只查各自定义节
             # （``_LOCK_SCOPE_BY_SHAPE`` 一份映射），正文别节出现不算引用；

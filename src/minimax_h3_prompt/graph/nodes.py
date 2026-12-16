@@ -22,6 +22,8 @@ from ..brief_parser import (
     director_frame_variant,
     route_emits_asset_prompts,
     route_emits_frame_prompts,
+    route_emits_per_shot_first_frames,
+    shot_prompt_frame_variant,
 )
 from ..config import Config
 from ..generation import (
@@ -853,65 +855,155 @@ def _scene_terms_block(brief: Brief) -> str:
             "也不得改写成泛化的户外环境。")
 
 
+def _parse_frame_bundle(raw: str, brief: Brief, frame_model: str, agent) -> dict:
+    """把关键帧模型回复解析成合法 bundle dict（主路径与逐镜首帧重出共用一份）。"""
+    # 有效变体从路线能力判据取（issue #103）：导演台的 brief.variant 是 T2VA 占位，
+    # 照读它会按 T2VA 拼「必须保留哪些帧」，i2v/fl2v 的首帧词就被静默丢掉。
+    variant = director_frame_variant(brief)
+    # 「必须保留哪些帧」现拼（复审指出）：变体→帧那份知识住在 `variant_frame_names`，
+    # 这里再抄一张表就是同一件事的两处真相——本仓「规则在、接线不在」的温床。
+    required = "、".join(variant_frame_names(variant))
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        # 这条**不是**纯格式转换：它给出了一个要保留的**内容清单**，所以清单里的东西
+        # 一样都不能少——`composition` / `lighting` 是角色提示词明文要求的字段
+        # （issue #33），漏在清单外就等于这条路上没人要它们。
+        # 【画布】块也必须带：角色提示词现在写着「画幅见输入里的【画布】块」，
+        # 那次调用同样用这份系统提示词，不带就成了**悬空指针**。
+        repair = run_agent(
+            agent,
+            f"把以下内容转换为严格 JSON，不要 markdown，必须保留 {required}、scene_anchor、"
+            f"continuity_constraints，以及 composition 与 lighting 字段：\n"
+            f"{_ctx(画布=_frame_canvas_line(frame_model, brief.canvases), 出图模型=_frame_model_line(frame_model), 场景词=_scene_terms_block(brief))}\n"
+            f"原始内容：\n{raw}",
+        )
+        try:
+            parsed = json.loads(repair)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{variant} 关键帧提示词不是有效 JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{variant} 关键帧提示词 JSON 顶层必须是对象")
+    # 模型多返回的关键帧在这里**看得见地**剥掉（issue #38）：剥离本身是确定性的
+    # （变体是用户的选择，见 `strip_foreign_frames`），但「模型产物被丢掉」这件事
+    # 不能静默——本仓的「绝不静默失败」。告警打在这个节点就够：真实运行都经过它。
+    # 随后的 `fl2va_bundle_from_dict` 里还会再剥一次，那一次是**不变量**（任何调用方
+    # 都绕不过），此处这一剥只为拿到帧名好说话。
+    parsed, dropped = strip_foreign_frames(parsed, variant)
+    if dropped:
+        print(f"[警告] {variant} 变体不含 {'、'.join(dropped)} 帧，"
+              f"模型多返回的它已剥离，不会进入产物。")
+    bundle = fl2va_bundle_from_dict(parsed, brief)
+    # 模型子键与配置不符要看得见（2026-10-30）：角色提示词的 JSON 举例写的是
+    # `zimage`，模型可能照例交它——那样产物挂着 Z-Image 的牌子、正文却是按 Qwen
+    # 的英文口径写的，用户生成时两边都不对。
+    families = {row.model_family for row in (*bundle.first, *bundle.last)}
+    if families and frame_model not in families:
+        print(f"[警告] 关键帧产物的模型键是 {'/'.join(sorted(families))}，"
+              f"与配置的 {frame_model} 不一致：请检查模型是否照抄了提示词里的例子。")
+    # 自包含检查（2026-10-30 实跑）：生图模型没有记忆，提示词里的「同一列／同样」
+    # 到它手上是空话。警告打在**真实运行都经过**的这个节点，产物照常放行
+    # （与 ADR 0018 同口径：警告级，不阻断出词）。
+    for frame_name in variant_frame_names(variant):
+        for row in getattr(bundle, frame_name):
+            # 该档的生图纪律（质量套话等；Z-Image 档另有四类）走同一个打印口。
+            print_image_prompt_warnings(
+                row.positive_prompt, frame_model,
+                f"[警告] {variant} {frame_name} 帧：")
+            for warning in check_self_contained(row.positive_prompt):
+                print(f"[警告] {variant} {frame_name} 帧：{warning.message}")
+    return bundle.to_dict()
+
+
+def _shot_first_frame_request(
+    state: PipelineState, brief: Brief, frame_model: str, *,
+    shot_number: int, row: str, prev_row: str, next_row: str,
+    card, feedback: str = "",
+) -> str:
+    """单镜首帧生图词请求（base I2VA）：只写本镜 0.00s 静帧 + 邻镜与全片上下文。
+
+    邻镜行只进这里（不进逐镜写词请求）：首帧词需要知道前后镜头的衔接事实，
+    但逐镜写词请求必须保持「看不到他镜」的独立性。
+    """
+    from ..film_lock import render_readonly_block
+
+    requirement = (
+        f"请只为第 {shot_number} 镜生成首帧（first）静态生图提示词："
+        "该镜 0.00s 的开场完整静帧画面；只写这一镜开头那一格，"
+        "不写整片开场、不写其他镜头、不写后续动作过程。"
+        "人物、道具和场景必须融合在同一画面中；"
+        "主题要求的地点词以输入里的【场景词】块为准。"
+        "必须给出 composition 与 lighting 两个字段"
+        "（按画布写构图、按光线的方向/强度/质感写光）。只输出 JSON。"
+    )
+    context = _ctx(
+        变体="I2VA",
+        本镜号=str(shot_number),
+        原始主题=brief.plot,
+        本镜行=row,
+        前镜行=prev_row,
+        后镜行=next_row,
+        场景词=_scene_terms_block(brief),
+        起步澄清=brief.clarifications,
+        时长=f"{brief.duration}s",
+        视觉风格=brief.style,
+        画布=_frame_canvas_line(frame_model, brief.canvases),
+        出图模型=_frame_model_line(frame_model),
+        生图纪律=_frame_discipline_block(frame_model),
+        用户修订=render_revision_block(pending_revisions(state)),
+        修订基线=str(state.get(FRAME_BASELINE_KEY) or ""),
+        本轮撤销=str(state.get(FRAME_REVOKED_KEY) or ""),
+        分场剧本=state.get("script", ""),
+        导演阐述=state.get("director_brief", ""),
+        人物设计=state.get("character_design", ""),
+        道具设计=state.get("prop_design", ""),
+        背景设计=state.get("background_design", ""),
+        美术统筹=state.get("art_design", ""),
+        画面细化=state.get("visual_design", ""),
+    )
+    request = (requirement + "\n"
+               + context + render_readonly_block(card, shot_number - 1))
+    if str(feedback or "").strip():
+        request += f"\n\n【返工意见】{str(feedback).strip()}"
+    return request
+
+
+def _generate_shot_first_frame_bundle(
+    agent, *, state: PipelineState, brief: Brief, frame_model: str,
+    shot_number: int, row: str, prev_row: str, next_row: str,
+    card, feedback: str = "",
+) -> dict:
+    """生成单镜首帧 bundle；失败重试一次且错误点名镜号。
+
+    首写节点并行调用它、镜头审的单镜首帧重出也调它——同一份请求拼装与解析，
+    避免返工出口另抄一套请求而丢掉邻镜/锁定卡/画布上下文。
+    """
+    request = _shot_first_frame_request(
+        state, brief, frame_model, shot_number=shot_number, row=row,
+        prev_row=prev_row, next_row=next_row, card=card, feedback=feedback)
+    raw = run_agent(agent, request)
+    try:
+        return _parse_frame_bundle(raw, brief, frame_model, agent)
+    except ValueError as first_error:
+        repair = (
+            f"重写以下 I2VA 第 {shot_number} 镜首帧 JSON，"
+            "使其通过主题地点校验。不要 markdown。\n"
+            f"主题：{brief.plot}\n{request}"
+            f"错误：{first_error}\n原始结果：{raw}")
+        try:
+            return _parse_frame_bundle(
+                run_agent(agent, repair), brief, frame_model, agent)
+        except ValueError as exc:
+            # 失败点名镜号：并发运行下不知道哪一镜坏，用户无法定位重试。
+            raise ValueError(
+                f"第 {shot_number} 镜首帧提示词生成失败：{exc}") from exc
+
+
 def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
     """把完整镜头上下文转换为对应变体的关键帧生图提示词（FL2VA 双帧 / I2VA 仅首帧 / L2VA 仅尾帧）。"""
     def parse_bundle(raw: str, brief: Brief, frame_model: str) -> dict:
-        # 有效变体从路线能力判据取（issue #103）：导演台的 brief.variant 是 T2VA 占位，
-        # 照读它会按 T2VA 拼「必须保留哪些帧」，i2v/fl2v 的首帧词就被静默丢掉。
-        variant = director_frame_variant(brief)
-        # 「必须保留哪些帧」现拼（复审指出）：变体→帧那份知识住在 `variant_frame_names`，
-        # 这里再抄一张表就是同一件事的两处真相——本仓「规则在、接线不在」的温床。
-        required = "、".join(variant_frame_names(variant))
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            # 这条**不是**纯格式转换：它给出了一个要保留的**内容清单**，所以清单里的东西
-            # 一样都不能少——`composition` / `lighting` 是角色提示词明文要求的字段
-            # （issue #33），漏在清单外就等于这条路上没人要它们。
-            # 【画布】块也必须带：角色提示词现在写着「画幅见输入里的【画布】块」，
-            # 那次调用同样用这份系统提示词，不带就成了**悬空指针**。
-            repair = run_agent(
-                agents["frame_prompt_engineer"],
-                f"把以下内容转换为严格 JSON，不要 markdown，必须保留 {required}、scene_anchor、"
-                f"continuity_constraints，以及 composition 与 lighting 字段：\n"
-                f"{_ctx(画布=_frame_canvas_line(frame_model, brief.canvases), 出图模型=_frame_model_line(frame_model), 场景词=_scene_terms_block(brief))}\n"
-                f"原始内容：\n{raw}",
-            )
-            try:
-                parsed = json.loads(repair)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"{variant} 关键帧提示词不是有效 JSON") from exc
-        if not isinstance(parsed, dict):
-            raise ValueError(f"{variant} 关键帧提示词 JSON 顶层必须是对象")
-        # 模型多返回的关键帧在这里**看得见地**剥掉（issue #38）：剥离本身是确定性的
-        # （变体是用户的选择，见 `strip_foreign_frames`），但「模型产物被丢掉」这件事
-        # 不能静默——本仓的「绝不静默失败」。告警打在这个节点就够：真实运行都经过它。
-        # 随后的 `fl2va_bundle_from_dict` 里还会再剥一次，那一次是**不变量**（任何调用方
-        # 都绕不过），此处这一剥只为拿到帧名好说话。
-        parsed, dropped = strip_foreign_frames(parsed, variant)
-        if dropped:
-            print(f"[警告] {variant} 变体不含 {'、'.join(dropped)} 帧，"
-                  f"模型多返回的它已剥离，不会进入产物。")
-        bundle = fl2va_bundle_from_dict(parsed, brief)
-        # 模型子键与配置不符要看得见（2026-10-30）：角色提示词的 JSON 举例写的是
-        # `zimage`，模型可能照例交它——那样产物挂着 Z-Image 的牌子、正文却是按 Qwen
-        # 的英文口径写的，用户生成时两边都不对。
-        families = {row.model_family for row in (*bundle.first, *bundle.last)}
-        if families and frame_model not in families:
-            print(f"[警告] 关键帧产物的模型键是 {'/'.join(sorted(families))}，"
-                  f"与配置的 {frame_model} 不一致：请检查模型是否照抄了提示词里的例子。")
-        # 自包含检查（2026-10-30 实跑）：生图模型没有记忆，提示词里的「同一列／同样」
-        # 到它手上是空话。警告打在**真实运行都经过**的这个节点，产物照常放行
-        # （与 ADR 0018 同口径：警告级，不阻断出词）。
-        for frame_name in variant_frame_names(variant):
-            for row in getattr(bundle, frame_name):
-                # 该档的生图纪律（质量套话等；Z-Image 档另有四类）走同一个打印口。
-                print_image_prompt_warnings(
-                    row.positive_prompt, frame_model,
-                    f"[警告] {variant} {frame_name} 帧：")
-                for warning in check_self_contained(row.positive_prompt):
-                    print(f"[警告] {variant} {frame_name} 帧：{warning.message}")
-        return bundle.to_dict()
+        return _parse_frame_bundle(
+            raw, brief, frame_model, agents["frame_prompt_engineer"])
 
     def node(state: PipelineState) -> dict:
         brief: Brief = state["brief"]
@@ -940,6 +1032,37 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
         # 关键帧用哪一档出图（2026-10-30：用户本地有 Z-Image / Qwen-Image 2.1 / MOSS
         # 各档（关键帧默认 Qwen；#375 起共四档）。写词纪律、画布、JSON 子键名三样都随它走。
         frame_model = image_config.load_frame_image_model()
+        # base I2VA 逐镜首帧词（本轮真实缺陷修复）：旧实现整片只出一份开场词，
+        # 其余镜没有各自首帧词，模型只能在逐镜词里猜锚行。这里每镜一条独立请求
+        # 并行出词，输入带本镜行＋邻镜行（连续性）＋全片锁定卡与导演/美术上下文，
+        # 但要求只写本镜 0.00s 开场静帧。没有可切镜头的旧/直调调用仍走旧根包路径
+        # （保既有单测与旧会话兼容），真实链上分镜表必有 [Shot N]。
+        if route_emits_per_shot_first_frames(brief):
+            from ..film_lock import FilmLockCard
+            from ..segment_prompts import _shot_blocks
+
+            _table = str(state.get("shot_table") or "")
+            _blocks = _shot_blocks(_table) if _table.strip() else []
+            if _blocks:
+                card = FilmLockCard.from_state(state)
+                shot_agent = agents["frame_prompt_engineer"]
+
+                def _one(index: int) -> dict[str, Any]:
+                    number, _start, row = _blocks[index]
+                    prev_row = _blocks[index - 1][2] if index > 0 else ""
+                    next_row = (_blocks[index + 1][2]
+                                if index + 1 < len(_blocks) else "")
+                    bundle = _generate_shot_first_frame_bundle(
+                        shot_agent, state=state, brief=brief,
+                        frame_model=frame_model, shot_number=number, row=row,
+                        prev_row=prev_row, next_row=next_row, card=card)
+                    return {"number": number, "bundle": bundle}
+
+                with ThreadPoolExecutor(max_workers=max(2, len(_blocks))) as ex:
+                    results = list(ex.map(_one, range(len(_blocks))))
+                return {"shot_first_frame_bundles": sorted(
+                    results, key=lambda item: item["number"])}
+
         message = (
             requirement
             + "人物、道具和场景必须同时出现在每张关键帧中（不要拆成资产卡片）；"
@@ -1164,14 +1287,23 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
     声音写进该镜词，配乐意图只进全片锁定。
     """
     from ..film_lock import FilmLockCard, render_readonly_block
+    from ..shot_frame_anchor import shot_first_frame_prompt
 
     card = FilmLockCard.from_state(state)
+    variant = shot_prompt_frame_variant(brief)
+    # 逐镜写词必须显式知道自己这一镜的帧变体与本镜首帧提示词：I2VA 下缺前者模型
+    # 只能猜锚行（真实会混出错镜号/无锚行/T2VA 三态），缺后者逐镜词与首帧图各写各的。
+    # T2VA 不传首帧词；请求仍不带任何他镜行（邻镜行只进首帧词生成请求）。
+    first_frame = (shot_first_frame_prompt(state, shot_number)
+                   if variant == "I2VA" else "")
     return (
         f"请为第 {shot_number} 镜写一条自包含的逐镜全量描述提示词。\n"
         + _ctx(
             用户原始主题=brief.plot,
             起步澄清=brief.clarifications,
             导演阐述=state.get("director_brief", ""),
+            本镜变体=variant,
+            本镜首帧词=first_frame,
             本镜行=row_text,
             本镜声音事实=str(state.get("script") or ""),
         )
@@ -1308,6 +1440,7 @@ def _make_qc_post_node(agents: dict) -> Callable:
             semantic_blocking=blocking,
             entry_shape=shape,
             segment_duration_s=duration_s,
+            frame_variant=shot_prompt_frame_variant(brief),
         )
         reports = dict(state.get("qc_reports") or {})
         reports[report.gate] = report.to_dict()
@@ -1371,10 +1504,15 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
             # 把锁定卡逐字注入官方字段。哪一镜的注入就落在哪一镜的文件里，
             # 改一镜的锁定引用不会牵动他镜（各自一份、各自可返工）。
             from ..film_lock import FilmLockCard, apply_film_lock
+            from ..shot_frame_anchor import apply_shot_frame_anchor
 
             card = FilmLockCard.from_state(state)
             prompt = apply_film_lock(
                 raw, card, route="base", segment_index=number - 1)
+            # 锚行归一化排在锁定注入之后：先由程序锁死官方 I2VA 首行与 T2VA 禁用
+            # 口径，锁句只改 integrated_multimodal_description 内部，不会顶掉首行。
+            prompt = apply_shot_frame_anchor(
+                prompt, shot_prompt_frame_variant(brief))
             return {"number": number, "prompt": prompt}
 
         with ThreadPoolExecutor(max_workers=max(2, len(blocks))) as ex:
@@ -1417,10 +1555,14 @@ def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
     # 出口的第二份产出——漏注入会让「返工后锁定句消失」伪装成模型写偏了，
     # POST 的身份破裂判定看的也必须是注入后的正文（协调会话冲突面 c）。
     from ..film_lock import FilmLockCard, apply_film_lock
+    from ..shot_frame_anchor import apply_shot_frame_anchor
 
     card = FilmLockCard.from_state(state)
     prompt = apply_film_lock(
         raw, card, route="base", segment_index=shot_number - 1)
+    # 返工与首写同走一处锚行归一：漏走会让返工词退回模型自猜锚行、被 POST 门
+    # 以 frame_anchor 阻断，而用户看不出是返工出口漏了清洗。
+    prompt = apply_shot_frame_anchor(prompt, shot_prompt_frame_variant(brief))
     return {"number": shot_number, "prompt": prompt}
 
 

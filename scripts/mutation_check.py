@@ -4823,6 +4823,118 @@ MUTATIONS: tuple[Mutation, ...] = (
         "退役整片常量被重新登记仍绿＝#437「三常量无当前生产者」面没被钉住，"
         "已删整片出口可悄悄接回生产面（#437）",
     ),
+    # --- base I2VA 逐镜首帧词与帧锚行归一化（2026-12-16 验收缺陷修复） ---
+    Mutation(
+        "i2va_anchor_not_injected",
+        # 归一器不给 I2VA 注入官方首行：模型自写锚行被剥后整篇没有对齐行，
+        # 逐镜词丢失首帧参考承诺——注入面守卫必须红。
+        "src/minimax_h3_prompt/shot_frame_anchor.py",
+        "        return f\"{I2VA_SHOT_ANCHOR}\\n\\n{body}\" if body else I2VA_SHOT_ANCHOR\n",
+        "        return body  # 变异：I2VA 不注入官方锚行（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_i2va_anchor_is_injected_once_and_meta_lines_are_stripped",),
+        "I2VA 不注入锚行＝归一器清掉模型自写后没人补官方首行，逐镜词变成 T2VA 形态（2026-12-16）",
+    ),
+    Mutation(
+        "t2va_anchor_strip_skipped",
+        # T2VA 归一直接返回原文：模型误写的对齐行留在词里，无参考帧却写锚定承诺。
+        "src/minimax_h3_prompt/shot_frame_anchor.py",
+        "    if normalized == \"T2VA\":\n"
+        "        return _clean_body(text)\n",
+        "    if normalized == \"T2VA\":\n"
+        "        return text  # 变异：T2VA 不剥锚行（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_t2va_strips_every_align_line_and_i2va_meta",),
+        "T2VA 不剥锚行＝无参考帧的词仍带对齐指令，QC 与归一器口径分叉（2026-12-16）",
+    ),
+    Mutation(
+        "i2va_wrong_shot_number_not_flagged",
+        # 错镜号不判错：真实会话 shot-09 的 from [Shot 9] 放进逐镜词也会放行。
+        "src/minimax_h3_prompt/shot_frame_anchor.py",
+        "            if match and int(match.group(1)) != 1:\n",
+        "            if False:  # 变异：错镜号不报（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_anchor_issue_checker_reds_on_each_forbidden_shape",),
+        "错镜号不报＝逐镜词每镜都从 0s 起，from [Shot N] N≠1 指到不存在的镜头却过门（2026-12-16）",
+    ),
+    Mutation(
+        "qc_frame_anchor_check_skipped",
+        # QC POST 不传 frame_variant 时整段锚行检查被跳过：缺锚/重复/自述都能过门。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "        if frame_variant:\n"
+        "            from .shot_frame_anchor import shot_frame_anchor_issues\n",
+        "        if False:  # 变异：QC 锚行检查旁路（2026-12-16）\n"
+        "            from .shot_frame_anchor import shot_frame_anchor_issues\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_evaluate_post_frame_variant_blocks_bad_anchor_with_blocking_code",),
+        "QC 锚行检查旁路＝真实会话的错镜号/无锚/T2VA 自述形态都能通过终审（2026-12-16）",
+    ),
+    Mutation(
+        "shot_first_frame_failure_drops_shot_number",
+        # 并发生成失败不点名镜号，用户无法定位重试。
+        "src/minimax_h3_prompt/graph/nodes.py",
+        "            raise ValueError(\n"
+        "                f\"第 {shot_number} 镜首帧提示词生成失败：{exc}\") from exc\n",
+        "            raise ValueError(\n"
+        "                f\"首帧提示词生成失败：{exc}\") from exc  # 变异：不点名镜号（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_i2va_frame_node_failure_names_the_shot_number",),
+        "生成失败不点名镜号＝并发下坏的是哪一镜说不清，用户无从定位重试（2026-12-16）",
+    ),
+    Mutation(
+        "shot_first_frame_filename_pattern_broken",
+        # 产物登记正则坏一字：shots/firstframe-NN.md 落盘了但清单认不出 kind。
+        "src/minimax_h3_prompt/workbench_store.py",
+        "_SHOT_FIRST_FRAME_PROMPT_FILENAME = r\"firstframe-\\d{2}\\.md\"\n",
+        "_SHOT_FIRST_FRAME_PROMPT_FILENAME = r\"firstframeX-\\d{2}\\.md\"  # 变异：模式坏一字（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_fake_i2va_first_frame_per_shot_to_anchor_post_and_targeted_redo",),
+        "逐镜首帧文件名模式坏一字＝产物清单里没有刚落的首帧词，前端镜头表分区看不到（2026-12-16）",
+    ),
+    Mutation(
+        "shot_first_frame_redo_rewrites_wrong_target",
+        # 单镜首帧重出改错目标镜（改到非点名镜、目标不动）：E2E 双侧断言必红。
+        "src/minimax_h3_prompt/api/fake_pipeline.py",
+        "        if not isinstance(entry, dict) or int(entry.get(\"number\") or 0) != wanted:\n",
+        "        if not isinstance(entry, dict) or int(entry.get(\"number\") or 0) == wanted:  # 变异：目标镜外改词（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_fake_i2va_first_frame_per_shot_to_anchor_post_and_targeted_redo",),
+        "逐镜首帧重出改错目标镜＝点名第 2 镜却改到第 1 镜/第 2 镜不变，用户会拿旧首帧图（2026-12-16）",
+    ),
+    Mutation(
+        "shot_first_frame_state_not_persisted",
+        # 新键不进续跑白名单：中断续跑后逐镜写词请求静默缺本镜首帧词。
+        "src/minimax_h3_prompt/session_store.py",
+        "    \"shot_first_frame_bundles\",\n",
+        "    # 变异：逐镜首帧词不进续跑白名单（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_new_state_key_is_declared_and_persisted_and_route_gate_is_narrow",),
+        "逐镜首帧词不进持久化白名单＝续跑后请求静默缺本镜首帧词，模型只能猜锚行（2026-12-16）",
+    ),
+    Mutation(
+        "per_shot_first_frame_route_admits_ref",
+        # 路线门漏排 ref：ref I2VA 也被认为产逐镜首帧词，返工入口放行后找不到目标镜。
+        "src/minimax_h3_prompt/brief_parser.py",
+        "    return (not is_ref_mode(brief.mode)\n"
+        "            and not is_director_mode(brief.mode)\n"
+        "            and str(brief.variant or \"\").upper() == \"I2VA\")\n",
+        "    return (not is_director_mode(brief.mode)\n"
+        "            and str(brief.variant or \"\").upper() == \"I2VA\")  # 变异：漏排 ref（2026-12-16）\n",
+        ("tests/test_i2va_per_shot_firstframe.py"
+         "::test_new_state_key_is_declared_and_persisted_and_route_gate_is_narrow",),
+        "路线门漏排 ref＝多参 I2VA 会话被当成产逐镜首帧词，返工入口与产物面口径分叉（2026-12-16）",
+    ),
+    Mutation(
+        "frontend_shot_first_frame_kind_not_grouped",
+        # 前端分组表漏登记新 kind：逐镜首帧词整件从产物分区消失（artifactGroup 返回 null）。
+        "frontend/src/features/sessions/artifactKinds.ts",
+        "const SHOTS_KINDS = new Set(['per_shot_prompt', 'shot_first_frame_prompt'])",
+        "const SHOTS_KINDS = new Set(['per_shot_prompt'])",
+        ("src/features/sessions/ArtifactsTab.spec.ts"
+         "::shot_first_frame_prompt 也在镜头表分区显示，不与逐镜词互相冒充",),
+        "逐镜首帧词 kind 不在镜头表分区＝用户看不到每镜首帧生图词，产物分区守卫必须咬住（2026-12-16）",
+        runner="vitest",
+    ),
 )
 
 

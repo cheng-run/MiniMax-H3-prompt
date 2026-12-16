@@ -34,7 +34,14 @@ if TYPE_CHECKING:  # 只用于段级注入卡写入口的签名，运行时按�
     from ..ui.wizard_director import DirectorStillFacts
 
 from .. import step_machine
-from ..brief_parser import is_director_mode, is_mainstream_brief, is_ref_mode, route_uses_asset_ledger
+from ..brief_parser import (
+    is_director_mode,
+    is_mainstream_brief,
+    is_ref_mode,
+    route_emits_per_shot_first_frames,
+    route_uses_asset_ledger,
+    shot_prompt_frame_variant,
+)
 from ..errors import error_code
 from ..film_lock import FilmLockCard
 from ..kinds import KIND_AUDIO, KIND_PICTURE, KIND_VIDEO
@@ -3265,12 +3272,24 @@ class JobRunner:
                                 "（如「第 2 镜：…」），系统只重写被点名的镜。")
                         import re as _re_mainstream
 
-                        from ..user_revisions import classify_frame_redo
+                        from ..user_revisions import (
+                            classify_frame_redo,
+                            classify_shot_frame_redo,
+                        )
 
                         named: list[int] = []
                         redo_targets: set[str] = set()
+                        # 逐镜首帧重出（base I2VA，一轮只一镜）：单独一格，不与 FL2VA
+                        # 整包单帧重出混走同一执行面，免得两套合并口互相猜。
+                        shot_frame_redos: set[int] = set()
                         for revision in revisions:
                             text = str(revision.get("text") or "")
+                            shot_redo = classify_shot_frame_redo(text)
+                            if shot_redo is not None:
+                                # 先分流：旧分类器会把「首帧」两字认成整包首帧重出，
+                                # 随后撞上「点名＋单帧」混轮拦截，导致这一入口不可达。
+                                shot_frame_redos.add(shot_redo)
+                                continue
                             shot_hits = [
                                 int(hit.group(1))
                                 for hit in _re_mainstream.finditer(
@@ -3307,7 +3326,33 @@ class JobRunner:
                                 "单帧定向重出只对 FL2VA 双帧会话开放："
                                 f"当前会话变体是 {current.brief.variant!r}，"
                                 "没有「另一帧」可言。")
+                        if shot_frame_redos:
+                            # 只对 base I2VA 的镜头审开放：其他变体没有逐镜首帧词，
+                            # 放进来只会在续段里找不到目标镜才炸成一轮失败（422 要
+                            # 在决议入口同步拒）。
+                            if (target.kind
+                                    != step_machine.ACTION_MAINSTREAM_SHOT_REVIEW
+                                    or not route_emits_per_shot_first_frames(
+                                        current.brief)):
+                                raise FrameInvalid(
+                                    "「第 N 镜首帧重出」只对 base I2VA 的镜头审"
+                                    "（判定前）开放：当前待办或会话变体不支持逐镜"
+                                    "首帧词重出。")
+                            if len(shot_frame_redos) > 1:
+                                raise FrameInvalid(
+                                    "一轮只能重出一镜的首帧提示词：本轮点名了多镜"
+                                    "（第 "
+                                    + "、".join(str(n) for n in sorted(shot_frame_redos))
+                                    + " 镜），请拆成多轮各重出一镜。")
+                            if named or redo_targets:
+                                raise FrameInvalid(
+                                    "同一轮不能同时点名第N镜/单帧重出与「第N镜首帧"
+                                    "重出」：本入口只重出目标镜首帧词，其余镜不动，"
+                                    "请拆成多轮分别提交。")
                         holder["mainstream_shots"] = sorted(set(named))
+                        if shot_frame_redos:
+                            holder["mainstream_shot_frame_redos"] = sorted(
+                                shot_frame_redos)
                         if redo_targets:
                             # 单帧档位经 holder 交续段执行（#422）：执行侧只读这一格，
                             # 不在线程体里重判一遍文本——判据两处各写一份迟早飘成两个口径。
@@ -3578,7 +3623,9 @@ class JobRunner:
                     list(holder.get("mainstream_shots") or []),
                     list(holder.get("mainstream_revisions") or []),
                     # 帧重出档位（#422）：与镜号同源从 holder 读，启动点是唯一的透传面。
-                    str(holder.get("mainstream_frame_redo") or ""))
+                    str(holder.get("mainstream_frame_redo") or ""),
+                    # 逐镜首帧重出镜号（base I2VA）：和镜号同源，只经 holder 交给续段。
+                    list(holder.get("mainstream_shot_frame_redos") or []))
             elif branch in (_BRANCH_SEGMENT_VIDEO, _BRANCH_ASSET_LOOP,
                           _BRANCH_ASSET_EXTRA,
                           _BRANCH_DIRECTOR_START_IMAGE,
@@ -4780,8 +4827,13 @@ class JobRunner:
         # #435：镜头表统一住 ``shot_table`` 一键（上面的循环已写），逐镜词按镜
         # 各落一份；旧双键镜像写入已删，避免同一产物重复登记。
         self._write_per_shot_artifacts(session_id, job_id, state)
+        self._write_shot_first_frame_artifacts(session_id, job_id, state)
         bundle = state.get("fl2va_prompt_bundle")
         if not isinstance(bundle, dict):
+            return
+        # 新 base I2VA 只落逐镜首帧文件（``shots/firstframe-NN.md``），根目录旧的
+        # 单份首帧词不再写——否则用户会以为整片仍只有开场一帧，两份入口互相矛盾。
+        if state.get("shot_first_frame_bundles"):
             return
         from ..generation import FL2VAPromptBundle
         from ..ui.wizard import render_fl2va_frame_markdown_from_bundle
@@ -4793,6 +4845,37 @@ class JobRunner:
             if rendered.strip():
                 self.store.write_text_artifact(
                     session_id, name, rendered, job_id=job_id)
+
+    def _write_shot_first_frame_artifacts(self, session_id: str, job_id: str,
+                                          state: dict[str, Any]) -> None:
+        """逐镜首帧词落盘为每镜独立文件（base I2VA）：``shots/firstframe-NN.md``。
+
+        只认 state 的 ``shot_first_frame_bundles``；旧会话没有这一键时整批跳过，
+        旧根产物集合不变。坏条目直接报错点名镜号：少一份＝那一镜没有可用的开场图词，
+        静默跳过会让用户跑到视频阶段才发现缺帧。
+        """
+        rows = state.get("shot_first_frame_bundles") or []
+        if not rows:
+            return
+        from ..generation import FL2VAPromptBundle
+        from ..ui.wizard import render_fl2va_frame_markdown_from_bundle
+        from ..workbench_store import shot_first_frame_prompt_name
+
+        for entry in rows:
+            number = int(entry.get("number", 0)) if isinstance(entry, dict) else 0
+            raw_bundle = entry.get("bundle") if isinstance(entry, dict) else None
+            if number < 1 or not isinstance(raw_bundle, dict):
+                raise RuntimeError(
+                    f"逐镜首帧词条目坏了（第 {number} 镜缺帧包或镜号非法）：{entry!r}")
+            parsed = FL2VAPromptBundle.from_dict(raw_bundle)
+            rendered = render_fl2va_frame_markdown_from_bundle(
+                parsed, "first", shot_number=number)
+            if not rendered.strip():
+                raise RuntimeError(
+                    f"逐镜首帧词条目坏了（第 {number} 镜没有首帧行）：{entry!r}")
+            self.store.write_text_artifact(
+                session_id, shot_first_frame_prompt_name(number),
+                rendered.rstrip() + "\n", job_id=job_id)
 
     def _write_per_shot_artifacts(self, session_id: str, job_id: str,
                                   state: dict[str, Any]) -> None:
@@ -7967,7 +8050,8 @@ class JobRunner:
             lock_clauses=tuple(card.appearance),
             semantic_scores=semantic_scores,
             semantic_blocking=semantic_blocking,
-            entry_shape=shape, segment_duration_s=duration_s).to_dict()
+            entry_shape=shape, segment_duration_s=duration_s,
+            frame_variant=shot_prompt_frame_variant(brief)).to_dict()
         reports["sequence"] = evaluate_sequence(table_text, prompts).to_dict()
         return reports
 
@@ -8466,6 +8550,7 @@ class JobRunner:
         cancel_event: threading.Event, gate: str, decision: str,
         shots: list[int], revisions: list[dict[str, Any]],
         frame_redo: str = "",
+        shot_frame_redos: list[int] | None = None,
     ) -> None:
         """新主干检查点续段的后台执行（#407）：自己的入口，不走 ``_resume_step``。
 
@@ -8477,7 +8562,7 @@ class JobRunner:
             result = await asyncio.to_thread(
                 self._execute_mainstream_continue,
                 session_id, job_id, cancel_event, gate, decision, shots,
-                revisions, frame_redo)
+                revisions, frame_redo, shot_frame_redos)
         except JobCancelled as exc:
             await asyncio.to_thread(
                 self._finish_cancelled, session_id, job_id, exc.node)
@@ -8550,11 +8635,56 @@ class JobRunner:
             bundle=merged_dict, base_used=base_used)
         return state
 
+    def _apply_shot_first_frame_rerun(
+        self, state: dict[str, Any], *, target: int, fresh_bundle: dict[str, Any],
+    ) -> dict[str, Any]:
+        """逐镜首帧重出合并口（base I2VA）：只替换目标镜，其余镜逐字节不变。
+
+        显式断言其余镜 JSON 序列化前后一致：合并结构本身只碰目标条目，但万一哪天
+        有人把「重建整表」塞进来，静默改到别的镜就会被这里当场拦下（与 #422 单帧
+        合并口同形的双侧断言）。
+        """
+        current = state.get("shot_first_frame_bundles")
+        if not isinstance(current, list) or not current:
+            raise RuntimeError(
+                f"第 {int(target)} 镜首帧重出没有可合并的逐镜首帧词："
+                "state 里缺 shot_first_frame_bundles，拒绝落盘")
+        wanted = int(target)
+        merged: list[dict[str, Any]] = []
+        found = False
+        for entry in current:
+            if not isinstance(entry, dict):
+                raise RuntimeError(
+                    f"逐镜首帧词条目坏了（第 {int(target)} 镜重出合并前）：{entry!r}")
+            number = int(entry.get("number") or 0)
+            if number == wanted:
+                merged.append({"number": wanted, "bundle": fresh_bundle})
+                found = True
+            else:
+                merged.append(entry)
+        if not found:
+            raise RuntimeError(
+                f"第 {wanted} 镜首帧重出失败：state 的 shot_first_frame_bundles 里"
+                f"没有该镜条目（现有镜号：{[int(e.get('number') or 0) for e in current if isinstance(e, dict)]}）。")
+        before_other = [
+            json.dumps(e, ensure_ascii=False, sort_keys=True)
+            for e in current if int(e.get("number") or 0) != wanted]
+        after_other = [
+            json.dumps(e, ensure_ascii=False, sort_keys=True)
+            for e in merged if int(e.get("number") or 0) != wanted]
+        if before_other != after_other:
+            raise RuntimeError(
+                f"第 {wanted} 镜首帧重出：目标镜之外的条目被改动，拒绝落盘。")
+        state["shot_first_frame_bundles"] = sorted(
+            merged, key=lambda e: int(e.get("number") or 0))
+        return state
+
     def _execute_mainstream_continue(
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, gate: str, decision: str,
         shots: list[int], revisions: list[dict[str, Any]],
         frame_redo: str = "",
+        shot_frame_redos: list[int] | None = None,
     ) -> dict[str, Any]:
         """续段线程体（#407）：四种去向只有两类动作——写镜、收尾。
 
@@ -8621,12 +8751,29 @@ class JobRunner:
 
         if self.fake_pipeline:
             from .fake_pipeline import (
+                mainstream_rewrite_shot_first_frames,
                 mainstream_rewrite_shots,
                 stage1_state as _fake_stage1_state,
             )
 
             if gate == "pre" and decision == step_machine.DECISION_APPROVE:
                 state = self._execute_stage1_fake_continue(session, shots)
+            elif shot_frame_redos:
+                # 桩逐镜首帧重出：只改目标镜首帧词，其余镜原对象不动，不写 root
+                # 帧包；产物重写走尾部同一出口（shots/firstframe-NN.md 只换目标）。
+                target = int(shot_frame_redos[0])
+                before = list(state.get("shot_first_frame_bundles") or [])
+                rewritten = mainstream_rewrite_shot_first_frames(
+                    before, target, feedback_by_shot.get(target, ""))
+                fresh_bundle = next(
+                    (e.get("bundle") for e in rewritten
+                     if isinstance(e, dict) and int(e.get("number") or 0) == target),
+                    None)
+                if not isinstance(fresh_bundle, dict):
+                    raise RuntimeError(
+                        f"第 {target} 镜首帧重出桩路径没有生成新首帧包，拒绝落盘")
+                state = self._apply_shot_first_frame_rerun(
+                    state, target=target, fresh_bundle=fresh_bundle)
             elif frame_redo:
                 # 桩单帧重出（#422）：桩只换「谁写」——按下一稿轮次重新生成一份整包再经
                 # 同一纯函数合并写回，与真实路径共用合并与断言，不另写桩版合并。轮次取
@@ -8685,7 +8832,9 @@ class JobRunner:
                 reports["post"] = evaluate_post(
                     table_text, prompts,
                     lock_clauses=tuple(card.appearance),
-                    entry_shape=shape, segment_duration_s=duration_s).to_dict()
+                    entry_shape=shape, segment_duration_s=duration_s,
+                    frame_variant=shot_prompt_frame_variant(
+                        session.brief)).to_dict()
                 reports["sequence"] = evaluate_sequence(
                     table_text, prompts).to_dict()
                 # 单段重跑失效半径（#420）：POST 复算后把本段之后段的结论
@@ -8743,6 +8892,51 @@ class JobRunner:
                     if node_name == "qc_sequence":
                         break
             state = dict(graph_state)
+        elif shot_frame_redos:
+            # 逐镜首帧重出（base I2VA）：只调目标镜这一条首帧请求，其他镜的
+            # bundle 对象原样合并回去（合并口另断言逐字节未变）。不重写逐镜词、
+            # 不重算 QC——首帧词换了，逐镜词还没重写，复查在镜头审批准后统一跑。
+            from ..graph.nodes import _generate_shot_first_frame_bundle
+            from ..image_config import load_frame_image_model
+            from ..segment_prompts import _shot_blocks as _ms_shot_blocks
+            from ..ui.wizard import (
+                _build_role_agents_on_demand as _build_frame_agents_ms,
+            )
+
+            _target_ms = int(shot_frame_redos[0])
+            _blocks_ms = _ms_shot_blocks(str(state.get("shot_table") or ""))
+            _index_ms = next(
+                (i for i, (n, _s, _r) in enumerate(_blocks_ms)
+                 if int(n) == _target_ms), None)
+            if _index_ms is None:
+                raise RuntimeError(
+                    f"第 {_target_ms} 镜首帧重出失败：镜头表里找不到该镜"
+                    f"（现有镜号：{[int(n) for n, _s, _r in _blocks_ms]}）。")
+            _fmodel_ms, _fagents_ms = _build_frame_agents_ms(brief)
+            _row_ms = _blocks_ms[_index_ms][2]
+            _prev_ms = (_blocks_ms[_index_ms - 1][2] if _index_ms > 0 else "")
+            _next_ms = (_blocks_ms[_index_ms + 1][2]
+                        if _index_ms + 1 < len(_blocks_ms) else "")
+            if cancel_event.is_set():
+                raise JobCancelled(node)
+            self._emit_progress(
+                session_id, job_id, step_machine.FRAME_PROMPT_NODE, "started")
+            try:
+                _fresh_ms = _generate_shot_first_frame_bundle(
+                    _fagents_ms["frame_prompt_engineer"], state=graph_state,
+                    brief=brief, frame_model=load_frame_image_model(),
+                    shot_number=_target_ms, row=_row_ms, prev_row=_prev_ms,
+                    next_row=_next_ms, card=FilmLockCard.from_state(state),
+                    feedback=feedback_by_shot.get(_target_ms, ""))
+            except Exception as exc:  # noqa: BLE001 - 失败要落成 job 状态并点名镜号
+                raise RuntimeError(
+                    f"第 {_target_ms} 镜首帧重出失败：{exc}") from exc
+            self._emit_progress(
+                session_id, job_id, step_machine.FRAME_PROMPT_NODE, "done")
+            if cancel_event.is_set():
+                raise JobCancelled(step_machine.FRAME_PROMPT_NODE)
+            state = self._apply_shot_first_frame_rerun(
+                state, target=_target_ms, fresh_bundle=_fresh_ms)
         elif frame_redo:
             # 单帧定向重出（#422）：只跑帧节点重出整包，再经合并口只取点名一帧——
             # 帧节点本身产整包（双帧职责在它的提示词里），「只换尾帧」是合并口的
@@ -8818,11 +9012,11 @@ class JobRunner:
             for number in targets:
                 if cancel_event.is_set():
                     raise JobCancelled(node)
-                rewritten = rewrite_one_shot_prompt(
+                rewritten_prompt = rewrite_one_shot_prompt(
                     agents, graph_state, brief, shot_number=int(number),
                     feedback=feedback_by_shot.get(int(number), ""))
-                if rewritten.get("prompt"):
-                    existing[int(number)] = rewritten
+                if rewritten_prompt.get("prompt"):
+                    existing[int(number)] = rewritten_prompt
             state["per_shot_prompts"] = [
                 existing[n] for n in sorted(existing)]
             card = FilmLockCard.from_state(state)
@@ -8848,7 +9042,8 @@ class JobRunner:
                 lock_clauses=tuple(card.appearance),
                 semantic_scores=sem_scores,
                 semantic_blocking=sem_blocking,
-                entry_shape=shape, segment_duration_s=duration_s).to_dict()
+                entry_shape=shape, segment_duration_s=duration_s,
+                frame_variant=shot_prompt_frame_variant(brief)).to_dict()
             reports["sequence"] = evaluate_sequence(
                 table_text, list(state["per_shot_prompts"])).to_dict()
             # 下游失效半径（#420，与桩路径同一 helper）:本段之后段结论回

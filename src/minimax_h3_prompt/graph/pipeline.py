@@ -16,7 +16,7 @@ from ..agents import build_role_agents
 from ..asset_manifest import duplicate_asset_names
 from ..brief_parser import (
     FRAME_VARIANTS, Brief, is_ref_mode, route_emits_asset_prompts,
-    route_emits_frame_prompts,
+    route_emits_frame_prompts, route_emits_per_shot_first_frames,
 )
 from ..clarification import as_block
 from ..config import Config
@@ -261,6 +261,10 @@ class Stage1RerunPlan:
     artifacts: tuple[str, ...]
 
 
+# base I2VA 逐镜首帧生图词的产物标签（与前端 KIND_LABELS 的 kind 名同义不同字：
+# 这里是人读替换清单，前端是产物分区标签）。
+_PER_SHOT_FIRST_FRAME_ARTIFACT = "逐镜首帧生图提示词"
+
 # 链上节点产出的产物（人读标签）。**只列可能出现在重跑计划里的节点**：最早的设定级起点是
 # 编剧，之前的制作人/导演永远不在截断链里，给它们编标签就又是一条没人读的接线。
 # 有测试核对「重跑计划能碰到的节点」与这张表逐一对应——链上加了节点而表没加，确认门会
@@ -273,7 +277,9 @@ _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # 前者是拿去生成资产参考图的，后者是视频首尾帧（人物/道具/场景已融合在一张里）。
     "parallel_image_prompts": ("人物资产图提示词", "道具资产图提示词", "场景资产图提示词"),
     "parallel_visual": ("画面细化", "参考一致性素材"),
-    "fl2va_frame_prompts": ("关键帧生图提示词（首/尾帧）",),
+    # 逐镜首帧生图提示词（base I2VA）：与整片首/尾帧词同一节点产出、不同产物面，
+    # 同列在此后由 stage1_rerun_plan 按路线裁掉不适用的一侧（避免标签表两处口径）。
+    "fl2va_frame_prompts": ("关键帧生图提示词（首/尾帧）", _PER_SHOT_FIRST_FRAME_ARTIFACT),
     # 镜头表定版（#435 统一链）：取代旧 storyboard 节点的同一产物标签。
     "mainstream_shots": ("镜头表",),
     "per_shot_prompts": ("逐镜全量描述词",),
@@ -351,6 +357,14 @@ def stage1_rerun_plan(layer: str, *, mode: str = "base",
         artifacts = tuple(
             label for label in artifacts
             if label not in _NODE_ARTIFACTS.get("fl2va_frame_prompts", ()))
+    elif brief is not None:
+        # 同一帧词节点两条产物面互斥：base I2VA 只产逐镜首帧词（不写根 first-frame-prompt.md），
+        # 其余产整片首/尾帧词的路线不产逐镜首帧词。各只报自己真正会替换的那件；
+        # brief 缺省的旧调用口径保留全集。
+        _frame_labels = _NODE_ARTIFACTS.get("fl2va_frame_prompts", ())
+        _skip = (_frame_labels[0] if route_emits_per_shot_first_frames(brief)
+                 else _PER_SHOT_FIRST_FRAME_ARTIFACT)
+        artifacts = tuple(label for label in artifacts if label != _skip)
     return Stage1RerunPlan(spec=spec, start=spec.resume_from, nodes=nodes, artifacts=artifacts)
 
 

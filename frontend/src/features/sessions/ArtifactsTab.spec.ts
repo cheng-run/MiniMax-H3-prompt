@@ -315,6 +315,30 @@ describe('新主干逐镜词进镜头表分区（#406）', () => {
     expect(wrapper.find('[data-group="intermediate"]').exists()).toBe(false)
   })
 
+  it('shot_first_frame_prompt 也在镜头表分区显示，不与逐镜词互相冒充', async () => {
+    server.use(
+      http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>
+        HttpResponse.text('# 逐镜首帧词\n第 1 镜：雨夜街口。'),
+      ),
+    )
+    const { wrapper } = await mountTab([
+      makeArtifact('shots/firstframe-01.md', 'shot_first_frame_prompt'),
+      makeArtifact('shots/shot-01.md', 'per_shot_prompt'),
+    ])
+
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('第 1 镜：雨夜街口')
+    })
+    const shots = wrapper.get('[data-group="shots"]').text()
+    expect(shots).toContain('逐镜首帧生图词')
+    expect(shots).toContain('逐镜全量描述词')
+    expect(shots).toContain('shots/firstframe-01.md')
+    expect(shots).toContain('shots/shot-01.md')
+    // 逐镜首帧词不得被吞进交付或中间产物区
+    expect(wrapper.find('[data-group="deliverable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-group="intermediate"]').exists()).toBe(false)
+  })
+
   it('段词仍在交付区、逐镜词在镜头表区：同目录会话里两种词不冒充', async () => {
     server.use(
       http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>

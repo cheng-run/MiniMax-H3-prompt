@@ -55,7 +55,9 @@ const SEGMENT_LOCAL_KINDS = new Set(['segment_injection_card', 'bridge_frame'])
 // 新主干逐镜词（#406 / ADR 0045）：``shots/shot-NN.md``，与段词同为可拿走的成品，
 // 但有它自己的镜头表分区——「先有镜头表、再逐镜写」的新链在旧链平行期靠这个
 // 分区一眼分清；落进交付或被 null 吞掉都数不上（漏登记必红，见 ArtifactsTab.spec）。
-const SHOTS_KINDS = new Set(['per_shot_prompt'])
+// ``shot_first_frame_prompt``（base I2VA 逐镜首帧词 ``shots/firstframe-NN.md``）与
+// 逐镜词同属镜头表分区：漏登记会让它整件从产物清单消失，用户拿不到每镜要出的首帧图词。
+const SHOTS_KINDS = new Set(['per_shot_prompt', 'shot_first_frame_prompt'])
 
 export function artifactGroup(artifact: ArtifactInfo): ArtifactGroup | null {
   if (SEGMENT_LOCAL_KINDS.has(artifact.kind)) {
@@ -94,6 +96,7 @@ const KIND_ORDER = [
   'director_final_film',
   'summary_markdown',
   'summary_json',
+  'shot_first_frame_prompt',
   'per_shot_prompt',
   'video',
   'audio',
@@ -118,6 +121,7 @@ const KIND_LABELS: Record<string, string> = {
   concat_order_card: '拼接顺序卡',
   video_prompt: '最终提示词',
   segment_prompt: '段提示词',
+  shot_first_frame_prompt: '逐镜首帧生图词',
   per_shot_prompt: '逐镜全量描述词',
   director_segment_prompt: '导演台段词',
   director_briefing: '导演台简报',
@@ -151,6 +155,14 @@ export function archiveDownloadLabel(kind: string): string {
  */
 export function perShotPromptName(position: number): string {
   return `shots/shot-${String(position).padStart(2, '0')}.md`
+}
+
+/**
+ * 逐镜首帧生图词的产物名（base I2VA）：与后端 ``shot_first_frame_prompt_name`` 同形，
+ * 镜号两位。只在这里拼一次，组件里再拼等于第二份契约。
+ */
+export function shotFirstFramePromptName(position: number): string {
+  return `shots/firstframe-${String(position).padStart(2, '0')}.md`
 }
 
 /**

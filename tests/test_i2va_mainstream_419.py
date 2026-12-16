@@ -102,7 +102,12 @@ def test_frame_node_condition_reuses_existing_route_predicate():
 
 
 def test_frame_node_is_no_op_for_t2va_and_produces_for_i2va():
-    """同一工厂：T2VA 早退空更新（进度条据此报「已跳过」），I2VA 产出帧词 bundle。"""
+    """同一工厂：T2VA 早退空更新（进度条据此报「已跳过」），I2VA 产逐镜首帧词。
+
+    base I2VA 的产物口径（2026-12-16 缺陷修复）：每镜各自一份首帧词进
+    ``shot_first_frame_bundles``，不再产整片唯一的一份根 ``fl2va_prompt_bundle``——
+    旧断言「I2VA 有根帧包」钉的正是被修掉的缺陷形态。
+    """
     model = DeterministicChatModel(replies={
         "frame_prompt_engineer": _FRAME_BUNDLE_JSON})
     config = Config()
@@ -118,7 +123,12 @@ def test_frame_node_is_no_op_for_t2va_and_produces_for_i2va():
             "visual_design": "细化",
         }
         update = nodes["fl2va_frame_prompts"](state)
-        assert bool(update.get("fl2va_prompt_bundle")) is expect_bundle, variant
+        bundles = update.get("shot_first_frame_bundles") or []
+        assert bool(bundles) is expect_bundle, variant
+        assert update.get("fl2va_prompt_bundle") is None, variant
+        if expect_bundle:
+            # 每镜一条同号条目，不是只有第一镜一份整片开场词
+            assert [entry["number"] for entry in bundles] == [1]
 
 
 # ---------------------------------------------------------------------------

@@ -56,7 +56,10 @@ def test_gate_names_and_blocking_codes_are_the_declared_skeleton():
     """三门的顺序与阻断项代码是这票定死的那件东西（ADR 0045 决定 6 的形状）。"""
     assert qc_gates.GATE_ORDER == ("pre", "post", "sequence")
     assert qc_gates.BLOCKING_CODES == (
-        "identity_break", "missing_action", "wrong_final_state", "rendered_text")
+        "identity_break", "missing_action", "wrong_final_state", "rendered_text",
+        # base I2VA 逐镜首帧路线：帧锚行缺/重复/错镜号/错模板与作者自述元行都是
+        # 阻断项，必须与既有四码同级（排在表尾，不扰动前四码的顺序）。
+        "frame_anchor")
 
 
 def test_pre_passes_on_a_complete_shot_table_and_reads_face_risks():

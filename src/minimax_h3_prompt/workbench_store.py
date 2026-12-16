@@ -108,8 +108,21 @@ ARTIFACT_VIDEO_PROMPT = "video-prompt.md"
 # 词）：逐镜词是「先有镜头表、再逐镜写」的新链产物，同一会话目录里两种文件
 # 靠 kind 分开，前端镜头表分区只认这一 kind。
 PER_SHOT_PROMPT_KIND = "per_shot_prompt"
+# 逐镜首帧词（base I2VA）：每镜一份 ``shots/firstframe-NN.md``，kind 与逐镜词分开——
+# 产物分区要能一眼分清「丢进视频提示词框的逐镜词」与「拿去生图的首帧词」。
+SHOT_FIRST_FRAME_PROMPT_KIND = "shot_first_frame_prompt"
 SHOTS_DIRNAME = "shots"
 _PER_SHOT_PROMPT_FILENAME = r"shot-\d{2}\.md"
+_SHOT_FIRST_FRAME_PROMPT_FILENAME = r"firstframe-\d{2}\.md"
+
+
+def shot_first_frame_prompt_name(position: int) -> str:
+    """第 ``position`` 镜（1 起）的首帧生图词产物名（base I2VA 逐镜）。
+
+    落盘与用例同取这一处：名字函数与登记正则各写一份时，改一处就会让产物清单里
+    没有刚落的首帧词（同 ``per_shot_prompt_name`` 的纪律）。
+    """
+    return f"{SHOTS_DIRNAME}/firstframe-{position:02d}.md"
 
 
 def per_shot_prompt_name(position: int) -> str:
@@ -289,6 +302,9 @@ _PATTERN_ARTIFACT_SPECS: tuple[tuple[str, str, ArtifactSpec], ...] = (
     # 被人看见（镜头表分区在产物分区里排在分段之前）。
     (SHOTS_DIRNAME, _PER_SHOT_PROMPT_FILENAME,
      ArtifactSpec(PER_SHOT_PROMPT_KIND)),
+    # 逐镜首帧词与逐镜词同目录、不同 kind：base I2VA 每镜各一份首帧生图提示词。
+    (SHOTS_DIRNAME, _SHOT_FIRST_FRAME_PROMPT_FILENAME,
+     ArtifactSpec(SHOT_FIRST_FRAME_PROMPT_KIND)),
     (SEGMENTS_DIRNAME, _SEGMENT_PROMPT_FILENAME, _SEGMENT_PROMPT_SPEC),
     (SEGMENTS_DIRNAME, _SEGMENT_INJECTION_CARD_FILENAME, _SEGMENT_INJECTION_CARD_SPEC),
     # 桥接帧（#277）：目录在 ``segments/`` 之下，命名规则与 ``bridge_frame_name``
@@ -3917,8 +3933,9 @@ __all__ = [
     "ARTIFACT_DIRECTOR_FINAL_PACK", "ARTIFACT_DIRECTOR_FINAL_FILM",
     "ArchiveInvalid", "FinalFilmMismatch", "extract_archive_zip",
     "SEGMENT_INJECTION_CARD_KIND", "segment_injection_card_name",
-    # 新主干逐镜词（#406）：kind 与名字函数同段词一起导出，落盘与用例都从这里取。
-    "PER_SHOT_PROMPT_KIND", "SHOTS_DIRNAME", "per_shot_prompt_name",
+    # 新主干逐镜产物（#406）：逐镜词与逐镜首帧词同目录不同 kind，名字函数一并导出。
+    "PER_SHOT_PROMPT_KIND", "SHOT_FIRST_FRAME_PROMPT_KIND", "SHOTS_DIRNAME",
+    "per_shot_prompt_name", "shot_first_frame_prompt_name",
     "Asset", "AssetTooLarge",
     "AssetDuplicate", "AssetImageInvalid", "AssetLocked", "AssetNameInvalid",
     "AssetReopenUnsupported", "AssetNotReopenable", "AssetReplaceUnsupported",

@@ -39,7 +39,10 @@ from minimax_h3_prompt.agents import load_role_prompt
 # 关键帧角色自己的变体说明，base 的 FL2VA 口径不变。两条改动在同一次合并里落盘，
 # 基线与上一版哈希（8897ef01b66257feab0e47f5de65a762b3d144266fd583041575fccae6f03940）
 # 都已对不上，按合并后的实际字节重算一次。
-_BASE_FRAME_PROMPT_SHA256 = "b3d4fa95b529e43d71115e205bdce5e7365e11bcba48f5c78a13a26d52c019ac"
+# 2026-12-16 有意更新（base I2VA 逐镜首帧词）：I2VA 变体补上「请求带【本镜行】时只为
+# 这一镜写自己的 0.00s 开场静帧」，避免逐镜请求被读成整片开场；导演台段首帧口径不变。
+# 上一版哈希：b3d4fa95b529e43d71115e205bdce5e7365e11bcba48f5c78a13a26d52c019ac
+_BASE_FRAME_PROMPT_SHA256 = "98ad2e41c7c16ff1e77fad8e241d5203f655997b90a3ca05722247614f2e2f9a"
 
 
 def test_base_frame_prompt_is_byte_identical_to_the_pre_change_baseline():
