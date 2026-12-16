@@ -3981,7 +3981,13 @@ class JobRunner:
         directory = self.store.session_directory(session_id)
         mode = str(session.brief.director_mode)
         state = dict(session.stage_state)
-        shot_table = str(state.get("shot_table") or "")
+        # 新主干镜头表优先（#426）：t2v 入链后阶段 1 定版表住独立键
+        # ``mainstream_shot_table``，旧键 ``shot_table`` 是主链分镜表的同一件产物
+        # 的镜像写法——两键同给时规划师必须吃定版表那一份，吃镜像会让规划器
+        # 以为在用旧分镜表（两键内容分叉时才露馅，假管线桩两键同文测不出来）。
+        # 无新主干键的旧链会话回退旧键，行为与改动前逐字相同。
+        shot_table = (str(state.get("mainstream_shot_table") or "").strip()
+                      or str(state.get("shot_table") or ""))
         if not shot_table.strip():
             # 没有分镜表就没有可规划的叙事单元（与向导同一道前置闸）：不拿空表让
             # 模型自由发挥，也不假装成功。
@@ -4284,8 +4290,13 @@ class JobRunner:
                 written.append(SimpleNamespace(index=segment.index, path=path))
         else:
             if context is None:
+                # 续写上下文的镜头表与规划期同源（#426）：新主干键优先、旧键回退，
+                # 与 ``_execute_director_stage2`` 的取数逐字同口径——续写段吃旧表
+                # 会让首写与续写看两张表，段词口径悄悄分家。
+                resume_table = (str(state.get("mainstream_shot_table") or "").strip()
+                                or str(state.get("shot_table") or ""))
                 context = self._director_resume_context(
-                    directory, session, mode, str(state.get("shot_table") or ""))
+                    directory, session, mode, resume_table)
             sections = context.sections
             if self.fake_pipeline:
                 # r2v 的桩只替「谁写这段正文」：归一、六节校验、段内素材子集与
@@ -6614,8 +6625,14 @@ class JobRunner:
             await asyncio.to_thread(
                 self._finish_failed, session_id, job_id, error_code(exc), str(exc))
         else:
-            await asyncio.to_thread(
+            # 收尾可能接出新任务（导演台 t2v 终审通过后接打包，#426）：新任务
+            # 摘要已与旧任务 ``succeeded`` 同一次落盘，这里只负责把它起起来，
+            # 与 ``_run_decision`` 接阶段 2 后续任务的同形（漏起会让会话停在
+            # running 死端，快照里有任务、进程里没有线程）。
+            next_job = await asyncio.to_thread(
                 self._finish_mainstream_continue, session_id, job_id, result)
+            if next_job is not None:
+                await self._launch(session_id, next_job)
         finally:
             await asyncio.to_thread(self._cleanup, session_id, job_id)
 
@@ -6631,7 +6648,10 @@ class JobRunner:
         - 词终审 revise（或镜头审 revise 点了名）：只重写被点名镜（意见文本
           互指），其余镜原样不动，再重跑 POST/SEQUENCE；
         - 镜头审 revise 未点名任何镜：整表逐镜重写（等价于续段重跑写词节点）。
-        - 词终审 approve：无模型调用，直接收尾 ``completed``。
+        - 词终审 approve：无模型调用；base 直接收尾 ``completed``，导演台 t2v
+          （#426）转图外阶段 2（规划＋逐段写词）——终审在导演台只是阶段 1 的
+          检查点，不是交付终点（导演包尚未生成，落 completed 等于拿没有包的
+          会话冒充交付完成）。
         """
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
@@ -6647,7 +6667,20 @@ class JobRunner:
             raise JobCancelled(node)
 
         if gate == "post" and decision == step_machine.DECISION_APPROVE:
-            # 终审通过且无阻断（``_decide`` 已复核）：不调模型，收尾落 completed。
+            # 终审通过且无阻断（``_decide`` 已复核）：不调模型。base 的逐镜词
+            # 已是最终产物，直接落 completed；导演台 t2v 的逐镜词只是阶段 1
+            # 产物，后面还有图外规划＋逐段写词＋打包三段（#426）——这里转
+            # ``_execute_director_stage2``（与总分派 ``_execute_stage2`` 的导演台
+            # 分叉同一条路），不新开平行执行体。
+            if session.brief.is_director:
+                result = self._execute_director_stage2(
+                    session_id, job_id, cancel_event, session)
+                return {
+                    "state": result["state"],
+                    "complete": False,
+                    "director": True,
+                    "segments": result["segments"],
+                }
             self._emit_progress(session_id, job_id, node, "done",
                                 stage=step_machine.STEP_STAGE1)
             return {"state": state, "complete": True}
@@ -6789,11 +6822,19 @@ class JobRunner:
 
     def _finish_mainstream_continue(
         self, session_id: str, job_id: str, result: dict[str, Any],
-    ) -> None:
+    ) -> JobSummary | None:
         """续段收尾（#407）：终审通过落 ``completed``；其余重挂对应检查点待办。
 
         与 ``_finish_succeeded`` 同形（恰好一条、与 stage_state 同一次 mutate）：
         续段失败不改任何状态（原词与原报告都在快照里），用户在原卡上再提意见。
+
+        导演台 t2v 终审通过（#426）在线程体内已转图外阶段 2（规划＋写段）：
+        结果带 ``director`` 时段行与 stage_state 同一次落盘，并接打包 job——
+        与 ``_finish_stage2`` 的导演台收尾同一形态（新任务摘要与旧任务
+        ``succeeded`` 同一次落盘，读者看不到「已成功却没人接」的中间态）；
+        恰好一条的纪律同样成立（段行整表替换来自 ``_execute_director_stage2``
+        的盘面现推）。``_run_mainstream_continue`` 的收尾通道要把这个新任务
+        起起来（见该方法的 else 分支调用方），故本函数返回新任务而非 ``None``。
         """
         state = dict(result.get("state") or {})
         complete = bool(result.get("complete"))
@@ -6812,7 +6853,33 @@ class JobRunner:
                 EventDraft("job.succeeded",
                            {"next": step_machine.STATUS_COMPLETED},
                            job_id=job_id)])
-            return
+            return None
+        if result.get("director"):
+            # 导演台图外阶段 2 完成（#426）：段行进快照 + 接打包 job，与
+            # ``_finish_stage2`` 的导演台收尾同一形态——两处各写一份收尾就是
+            # 两套口径，段行与 stage_state 必须同一次落盘。
+            next_job = JobSummary(
+                job_id=uuid.uuid4().hex, kind=JOB_KIND_PACK, status="running",
+                started_at=_now())
+
+            def _apply_director(detail: Any) -> dict[str, Any]:
+                jobs = self._succeed_job(detail, job_id)
+                jobs = _upsert_job(jobs, _job_dict(next_job))
+                return {
+                    "status": step_machine.STATUS_RUNNING,
+                    "stage_state": state,
+                    "jobs": jobs,
+                    "segments": result["segments"],
+                }
+
+            self.store.mutate(session_id, _apply_director, events=[
+                EventDraft("job.succeeded",
+                           {"next": step_machine.STATUS_RUNNING},
+                           job_id=job_id),
+                EventDraft("job.started", {"kind": JOB_KIND_PACK},
+                           job_id=next_job.job_id),
+            ])
+            return next_job
         checkpoint = self._mainstream_checkpoint_kind(session, state)
         if checkpoint is None:
             # 续段跑完却没有检查点事实（报告缺失）：按原判据失败收尾，而不是
@@ -6821,7 +6888,7 @@ class JobRunner:
                 session_id, job_id, "mainstream_checkpoint_missing",
                 "续段完成但找不到应挂的检查点（镜头表或词缺失）："
                 "请推进一次续跑补齐，再进入检查点。")
-            return
+            return None
         item = ActionItemOut(
             item_id=uuid.uuid4().hex, kind=checkpoint,
             status="pending", created_at=_now(),
@@ -6851,6 +6918,7 @@ class JobRunner:
                        {"item_id": item.item_id, "kind": item.kind},
                        job_id=job_id),
         ])
+        return None
 
     async def _run_director_rewrite(
         self, session_id: str, job_id: str,

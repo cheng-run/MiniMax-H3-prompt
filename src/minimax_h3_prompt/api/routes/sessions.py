@@ -124,11 +124,12 @@ class DirectorContinuityInvalid(ProblemError):
 
 
 class PipelineInvalid(ProblemError):
-    """管线开关不在声明表里，或带在不支持的路线/变体上（#406 / ADR 0045）。
+    """管线开关不在声明表里，或带在不支持的路线/变体上（#406 / #426 放行一格）。
 
     单独一码而不是折进 ``director_mode_invalid``：它选的是链不是模式，前端的出路
-    是「去掉开关走旧链」，与「选错生成方式」不是同一件事。带在帧变体/ref/director
-    上同样落这一码——静默回落旧链等于拿用户没选过的管线出词。
+    是「去掉开关走旧链」，与「选错生成方式」不是同一件事。放行面只有 base+T2VA
+    与导演台 t2v 两格（``is_mainstream_brief`` 唯一判据）；带在帧变体/ref/导演台
+    其它模式上同样落这一码——静默回落旧链等于拿用户没选过的管线出词。
     """
 
     status_code = 422
@@ -189,6 +190,8 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
     """
     from ...brief_parser import (
         PIPELINE_MAINSTREAM,
+        Brief,
+        is_mainstream_brief,
         validate_director_mode,
         validate_pipeline,
         validate_route_mode,
@@ -203,19 +206,31 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
         # 通用 422——前端要能靠 code 把「选错路线」与「剧情为空」分开。
         raise DirectorModeInvalid(str(exc)) from exc
 
-    # 管线开关（#406）：坏值与「带在不支持的组合上」同码拒绝——开关只对 base+T2VA
-    # 有意义，带到帧变体/ref/director 上去跑等于用户选了新链、系统悄悄跑旧链。
+    # 管线开关（#406 / #426）：坏值与「带在不支持的组合上」同码拒绝——开关只对
+    # base+T2VA 与导演台 t2v 两格有意义（``is_mainstream_brief`` 唯一判据），
+    # 带到帧变体/ref/导演台其它模式上去跑等于用户选了新链、系统悄悄跑旧链。
     # 放在路线合法性之后、导演台分支之前：三条路线都要过这一道，不漏 director。
+    # 判据只认 ``is_mainstream_brief`` 一份：这里另写一份组合判断，扩面时改一处
+    # 漏一处就是「创建口放行、执行器不认」（或反之）——两套口径的老形态（brief_parser）。
+    # 创建口拿的是 DTO 字段，先拼一份 Brief 再喂判据——拼装只读本请求已声明的
+    # 路线字段（mode/variant/director_mode/pipeline），不另立第二份放行名单；
+    # 判据本身不读其余字段，拼一份空 Brief 不会把别的入口条件带进来。
     pipeline_value = str(payload.pipeline or "")
     try:
         validate_pipeline(pipeline_value)
     except UserInputError as exc:
         raise PipelineInvalid(str(exc)) from exc
-    if pipeline_value == PIPELINE_MAINSTREAM and not (
-            mode == "base" and str(payload.variant).upper() == "T2VA"):
+    if pipeline_value == PIPELINE_MAINSTREAM and not is_mainstream_brief(Brief(
+            mode=mode,
+            variant=str(payload.variant or ""),
+            director_mode=str(payload.director_mode or ""),
+            pipeline=pipeline_value)):
         raise PipelineInvalid(
-            f"新主干开关只对 base+T2VA 生效（#406 / ADR 0045）：当前是 {mode} 路线、"
-            f"变体 {payload.variant!r}。去掉开关走旧链，或把变体改成 T2VA。")
+            f"新主干开关只对 base+T2VA 与导演台 t2v 两格生效（#406 / #426 / ADR 0045）："
+            f"当前是 {mode} 路线"
+            + (f"、导演台生成模式 {payload.director_mode!r}" if mode == "director"
+               else f"、变体 {payload.variant!r}")
+            + "。去掉开关走旧链，或把组合改成受支持的那一格。")
 
     if mode != "director":
         extra = [name for name in _DIRECTOR_FIELDS
@@ -283,7 +298,8 @@ class SessionCreate(BaseModel):
 
     mode: str = "base"
     variant: str = "T2VA"
-    # 管线开关（#406）：留空＝旧链，``"mainstream"``＝新主干平行链（仅 base+T2VA）。
+    # 管线开关（#406 / #426）：留空＝旧链，``"mainstream"``＝新主干（仅 base+T2VA
+    # 与导演台 t2v 两格，判据住 ``is_mainstream_brief`` 一份）。
     # 用 ``None`` 表示「没给」、空串与省略同义（落旧链），与 ``director_mode`` 的
     # 「没给」口径同形——前端不选就是不选，不许默认翻链。
     pipeline: str | None = None

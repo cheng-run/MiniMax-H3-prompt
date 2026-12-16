@@ -33,7 +33,12 @@ from .graph.pipeline import (
 )
 
 # 路线模式词表：与 ``SessionDetail.mode`` 同源（base/ref/director）。
-MODES_BASE = ("base",)
+# ``MODES_BASE`` 含 director（#426）：新主干链从此有 base+T2VA 与导演台 t2v 两格
+# 会话共走（选链判据住 ``is_mainstream_brief`` 一份），两格的进度格必须同在清单
+# 里——modes 不含 director 时前端进度条按 modes 过滤会把整条新主干链格全数藏掉。
+# 这是模式的呈现面，不是选链面：放行哪一格仍只由 ``is_mainstream_brief`` 说了算，
+# 清单这边只声明「这些模式下可能发出该节点」，与 #415 既有 modes 口径同源。
+MODES_BASE = ("base", "director")
 MODES_LEGACY = ("base", "ref", "director")
 MODES_DIRECTOR = ("director",)
 # 分段循环覆盖长片 base 与（恒走分段的）ref；导演台有自己的段循环节点。

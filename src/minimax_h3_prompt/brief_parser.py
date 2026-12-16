@@ -210,16 +210,23 @@ def validate_pipeline(value: str) -> str:
 
 
 def is_mainstream_brief(brief: "Brief") -> bool:
-    """这条 brief 是否走新主干平行链（#406）：开关 ＋ base ＋ T2VA 三条同源判据。
+    """这条 brief 是否走新主干平行链（#406 首扩基线、#426 扩 t2v 一格）。
 
     **唯一判据**，所有分叉点（链选取、节点工厂、产物落盘）都从这里取，不各写一份
     ``mode == "base" and variant == "T2VA"``——三处各写一份时少一条都是静默错链。
-    非 T2VA 变体/非 base 路线带开关时本函数返回 False：创建口已当场 422 拒掉，
-    这里的回退只兜住旧会话文件与程序内调用方，不替入口把关（那是两套口径）。
+    放行面只有两格：``base``＋``T2VA``（#406），与导演台 ``t2v``（#426，spec #414
+    导演台文生章「只放行该格」）。导演台读 ``director_mode`` 而不是 ``variant``：
+    后者恒为 T2VA 占位（ADR 0024），拿它扩面会把 i2v/fl2v/r2v 一并误放行。
+    其余组合带开关时本函数返回 False：创建口已当场 422 拒掉，这里的回退只兜住
+    旧会话文件与程序内调用方，不替入口把关（那是两套口径）。
     """
-    return (brief.pipeline == PIPELINE_MAINSTREAM
-            and brief.mode == "base"
-            and str(brief.variant).upper() == "T2VA")
+    if brief.pipeline != PIPELINE_MAINSTREAM:
+        return False
+    if brief.mode == "base":
+        return str(brief.variant).upper() == "T2VA"
+    # 导演台 t2v 一格（#426）：判据只问生成模式，不读 variant 占位值——variant
+    # 恒为 T2VA 时拿它当放行条件等于整条导演台路线全放行（ADR 0024 的错位形态）。
+    return is_director_mode(brief.mode) and brief.director_mode == "t2v"
 
 
 # 导演台里**产资产图提示词**的生成模式（设计 §4；父 spec #100「阶段 1 的产出随模式变化」）。

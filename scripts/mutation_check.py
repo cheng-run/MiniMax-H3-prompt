@@ -3898,14 +3898,43 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "pipeline_switch_accepts_non_t2va",
         # 新主干开关白名单被放行到非 T2VA 变体上：创建口的组合校验
-        # （base+T2VA 才许带开关）被绕开时，开关校验用例当场红（应 422 得 201）。
+        # （base+T2VA 与导演台 t2v 两格才许带开关，#426 扩面后判据走
+        # ``is_mainstream_brief`` 一份）被绕开时，开关校验用例当场红（应 422 得 201）。
         "src/minimax_h3_prompt/api/routes/sessions.py",
-        "    if pipeline_value == PIPELINE_MAINSTREAM and not (",
-        "    if False and pipeline_value == PIPELINE_MAINSTREAM and not (  # 变异：开关组合校验旁路（复审补）",
+        "    if pipeline_value == PIPELINE_MAINSTREAM and not is_mainstream_brief(Brief(",
+        "    if False and pipeline_value == PIPELINE_MAINSTREAM and not is_mainstream_brief(Brief(  # 变异：开关组合校验旁路（复审补）",
         ("tests/test_mainstream_pipeline_406.py"
          "::test_switch_on_non_t2va_variant_is_rejected",),
         "开关组合校验旁路＝新主干开关能带到 FL2VA 上选错链——"
-        "「开关只对 base+T2VA 生效」这条守卫必须咬住（#405 复审补）",
+        "「开关只对受支持的两格生效」这条守卫必须咬住（#405 复审补，#426 扩面改锚）",
+    ),
+    Mutation(
+        "director_t2v_mainstream_released_to_other_modes",
+        # 选链判据放行面被扩到导演台全部四模式（把生成模式判据摘掉）：i2v/fl2v/r2v
+        # 带开关在创建口得 201 而不是 422、链走新主干而不是旧链——「只放行 t2v
+        # 一格」这条守卫必须咬住（#426）。
+        "src/minimax_h3_prompt/brief_parser.py",
+        '    return is_director_mode(brief.mode) and brief.director_mode == "t2v"',
+        '    return is_director_mode(brief.mode)  # 变异：导演台整条路线全放行（复审点名）',
+        ("tests/test_director_t2v_mainstream_426.py"
+         "::test_create_other_director_modes_with_mainstream_switch_still_rejected",
+         "tests/test_director_t2v_mainstream_426.py"
+         "::test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps",),
+        "导演台判据摘掉生成模式＝四格全放行——"
+        "「只放行 t2v 一格」这条守卫必须咬住（#426）",
+    ),
+    Mutation(
+        "director_out_steps_smuggled_into_main_chain",
+        # 图外步被塞进主链图（把 director_plan/director_segment_write 追加到
+        # 新主干链尾）：链断言与图外步不在链上的断言当场红——「规划写段不收进
+        # 主链图、只在进度清单呈现」这条守卫必须咬住（#426）。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        '    "qc_sequence",         # SEQUENCE 门：拼装前序列检查\n)',
+        '    "qc_sequence",         # SEQUENCE 门：拼装前序列检查\n    "director_plan",       # 变异：图外规划步混入主链（复审点名）\n    "director_segment_write",  # 变异：图外写段步混入主链（复审点名）\n)',
+        ("tests/test_director_t2v_mainstream_426.py"
+         "::test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps",),
+        "图外步混入主链图＝进度分母与阶段 1 截断语义一起错位——"
+        "「图外步不进主链图」这条守卫必须咬住（#426）",
     ),
     Mutation(
         "pipeline_switch_accepts_unknown_value",
