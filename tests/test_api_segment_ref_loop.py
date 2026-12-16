@@ -458,6 +458,131 @@ def test_ref_segment_validation_skips_bridge_frame_and_vision(
     assert "bridge_frame_descriptions" not in harness.on_disk()["stage_state"]
 
 
+def test_ref_missing_segment_assembly_failure_names_segment(ref_app):
+    """ref 段拼接遇缺段时，点名的段号原样进 job.failed，不许泛化成「拼接失败」。
+
+    #435 后 base 不再进机械段循环，但 ref 的段循环与自动拼接仍活。把盘上
+    plan.json 换成三段表（模拟同目录 CLI 留下的另一套段表），快照里只有前两段
+    通过：末段校验通过后自动进拼接，assemble_film 看到第 3 段缺视频必须有
+    reason（点名第 3 段），且盘上不许出现半成品 final.mp4。
+    """
+    harness, _app = ref_app
+    harness.to_segment_todo(18.0, (CAT, LAMP))
+    harness.submit_segment_video(1, 9.0)
+    harness.wait_until(
+        lambda body: body["status"] != "running"
+        and [item["segment_index"] for item in body["action_items"]
+             if item["kind"] == "segment_video" and item["status"] == "pending"]
+        == [2])
+
+    extended = _two_plans(18) + [
+        SegmentPlan(index=2, start_s=18, end_s=27, shots_in_segment=(2,),
+                    summary="尾段", end_hook="灯灭", start_state="灯灭")]
+    directory = harness.root / Path(harness.session_id)
+    (directory / "segments" / "plan.json").write_text(
+        json.dumps([plan.to_dict() for plan in extended], ensure_ascii=False),
+        encoding="utf-8")
+
+    harness.submit_segment_video(2, 9.0)
+    failed = harness.wait_until(lambda body: body["status"] == "failed")
+    assert not (directory / "final.mp4").exists()
+    assert [row["status"] for row in failed["segments"]] == ["passed", "passed"]
+
+    failure = [event for event in harness.events()
+               if event["type"] == "job.failed"][-1]
+    detail = str(failure["payload"].get("detail") or "")
+    assert "第 3 段" in detail
+    assert detail != "拼接失败"
+    assert failure["payload"].get("code") == "segment_assembly_refused"
+
+
+def test_ref_resume_validating_segment_revalidates_instead_of_rewriting(ref_app):
+    """段行 status=validating 时，ref 续跑必须重跑校验，不许当成没写过重写。
+
+    快照来自真实 ref 会话（跑完第一段写词停在段视频待办），再按被杀在异步校验
+    中途时盘上应有的形状改段行：validating + 视频引用在。续跑只重跑校验并让段
+    变 passed，下一段写词才发生；若判成 write，第 1 段会被重写、段行停在
+    waiting_video（D6-AC11 / #249 的 ref 活路面）。
+    """
+    harness, _app = ref_app
+    harness.to_segment_todo(18.0, (CAT, LAMP))
+    assert harness.write_calls == [1]
+    video = write_h3_tier_mp4(harness.tmp_path / "seg-01.mp4", 9.0)
+    uploaded = harness.client.post(
+        f"/api/v1/sessions/{harness.session_id}/assets",
+        files={"file": (video.name, video.read_bytes(), "video/mp4")})
+    assert uploaded.status_code == 201, uploaded.text
+    asset_id = uploaded.json()["asset_id"]
+
+    session_file = harness.root / Path(harness.session_id) / SESSION_FILENAME
+    raw = json.loads(session_file.read_text(encoding="utf-8"))
+    row = raw["segments"][0]
+    assert row["status"] == "waiting_video"
+    row["status"] = "validating"
+    row["video_asset_id"] = asset_id
+    for item in raw["action_items"]:
+        if item["kind"] == "segment_video" and item["status"] == "pending":
+            item["status"] = "resolved"
+            item["decision"] = "submit_video"
+            item["resolved_at"] = "2026-01-01T00:00:00+00:00"
+            item["revisions"] = []
+            item["video_asset_id"] = asset_id
+            break
+    else:
+        raise AssertionError("找不到待交第 1 段的 segment_video 待办")
+    raw["status"] = "interrupted"
+    session_file.write_text(
+        json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    resumed = harness.client.post(f"/api/v1/sessions/{harness.session_id}/jobs")
+    assert resumed.status_code == 202, resumed.text
+    harness.wait_job(resumed.json()["job_id"])
+    detail = harness.wait_idle()
+    assert detail["segments"][0]["status"] == "passed"
+    assert detail["segments"][0]["video_asset_id"] == asset_id
+    # 第 1 段不重写；新写词只发生在原本轮到的第 2 段。
+    assert harness.write_calls == [1, 2]
+    assert [item["segment_index"] for item in detail["action_items"]
+            if item["kind"] == "segment_video" and item["status"] == "pending"] == [2]
+
+
+def test_ref_resume_pending_segment_rewrites_instead_of_skipping(ref_app):
+    """段行 status=pending 时，ref 续跑必须重起写词 job，不许直接 DONE 收尾。
+
+    快照模拟被杀在写词落盘前：段行 pending、段词文件不在、段视频待办还没挂出。
+    续跑要真的补写第 1 段并挂出 segment_video 待办；判成 DONE 会让会话空转成
+    awaiting_human 且段词永远缺着（spec §10 / #249 的 ref 活路面）。
+    """
+    harness, _app = ref_app
+    harness.to_segment_todo(18.0, (CAT, LAMP))
+    assert harness.write_calls == [1]
+    directory = harness.root / Path(harness.session_id)
+    session_file = directory / SESSION_FILENAME
+    raw = json.loads(session_file.read_text(encoding="utf-8"))
+    raw["segments"][0]["status"] = "pending"
+    raw["segments"][0]["prompt_artifact_id"] = ""
+    raw["action_items"] = [
+        item for item in raw["action_items"]
+        if not (item["kind"] == "segment_video" and item["status"] == "pending")]
+    raw["status"] = "interrupted"
+    session_file.write_text(
+        json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    segment_file = directory / "segments" / "segment-01.md"
+    if segment_file.exists():
+        segment_file.unlink()
+
+    resumed = harness.client.post(f"/api/v1/sessions/{harness.session_id}/jobs")
+    assert resumed.status_code == 202, resumed.text
+    harness.wait_job(resumed.json()["job_id"])
+    detail = harness.wait_idle()
+    assert detail["segments"][0]["status"] == "waiting_video"
+    assert detail["segments"][0]["prompt_artifact_id"] != ""
+    assert segment_file.is_file()
+    assert harness.write_calls == [1, 1]
+    assert [item["segment_index"] for item in detail["action_items"]
+            if item["kind"] == "segment_video" and item["status"] == "pending"] == [1]
+
+
 # ---------------------------------------------------------------------------
 # 换一段（ref 专属端点）
 # ---------------------------------------------------------------------------

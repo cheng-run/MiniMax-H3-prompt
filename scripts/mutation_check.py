@@ -1822,35 +1822,31 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_step_machine.py::test_progress_stages_derive_from_the_step_labels",),
         "进度取值另抄一份＝新加的 segmenting 只写到一半才在运行期炸（守卫形态要从常量派生）",
     ),
-    Mutation(
-        "segment_tail_anchor_dropped",
-        "src/minimax_h3_prompt/api/jobs.py",
-        # 锚点只圈一行：整块带缩进地圈会在复审重构缩进后「出现 0 次」而静默失效
-        # （2026-11-13 实测，锁内合并把缩进从 16 格推到 20 格）。
-        'anchor_state["bridge_frame_descriptions"] = anchors',
-        'pass  # 变异：不写尾帧锚',
-        ("tests/test_api_segment_loop.py"
-         "::test_pass_records_segment_and_writes_next_with_tail_anchor",),
-        "尾帧锚不写进 state＝第 N+1 段写词请求拿不到第 N 段尾帧，段间接不上而不报错"
-        "（D6-AC4 静默失守，#246）",
-    ),
+    # segment_tail_anchor_dropped 已退役（retro 2026-12-16）：锚点 jobs.py
+    # ``_finish_segment_validation`` 的尾帧锚写入只在 description 非空时执行；
+    # #435 后 base 不进机械段循环、导演台走自己的收尾，唯一进这里的 ref 路
+    # ``_validate_ref_segment`` 恒返回空 description（ref 没有下段帧锚，见
+    # test_api_segment_ref_loop 的 ``bridge_frame_descriptions`` 不落键断言）。
+    # 该写入无活路可达＝永不为红，故退役；ref 段校验不写锚仍由上面那条用例钉住。
     Mutation(
         "segment_assembly_never_starts",
         "src/minimax_h3_prompt/api/jobs.py",
         "        return (SEGMENT_STEP_ASSEMBLE, 0)",
         "        return (SEGMENT_STEP_DONE, 0)",
-        ("tests/test_api_segment_assembly.py::"
-         "test_last_segment_auto_assembles_final_film_and_completes",),
-        "末段通过后不自动拼接＝成片永远不产出、会话停在 awaiting_human（D6-AC9 静默失守，#248）",
+        ("tests/test_api_fake_pipeline_ref.py::"
+         "test_fake_ref_closed_loop_rejects_then_settles",),
+        "末段通过后不自动拼接＝成片永远不产出、会话停在 awaiting_human"
+        "（D6-AC9 静默失守，#248；ref 段循环仍活，目标自 #440 迁到桩管线 ref 闭环）",
     ),
     Mutation(
         "segment_assembly_reason_generalised",
         "src/minimax_h3_prompt/api/jobs.py",
         "            raise SegmentAssemblyRefused(film.reason)",
         '            raise SegmentAssemblyRefused("拼接失败")',
-        ("tests/test_api_segment_assembly.py::"
-         "test_missing_segment_fails_with_named_segment_and_retry_after_fix",),
-        "把 reason 改写成泛泛的「拼接失败」＝用户不知道补哪一段（D6-AC9 的点名要求，#248）",
+        ("tests/test_api_segment_ref_loop.py::"
+         "test_ref_missing_segment_assembly_failure_names_segment",),
+        "把 reason 改写成泛泛的「拼接失败」＝用户不知道补哪一段（D6-AC9 的点名要求，"
+        "#248；ref 段循环仍活，目标自 #440 迁到 ref 缺段用例）",
     ),
     Mutation(
         "segment_resume_rewrites_validating",
@@ -1859,10 +1855,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "                return (SEGMENT_STEP_VALIDATE, number)\n",
         "            if status == SEGMENT_STATUS_VALIDATING:\n"
         "                return (SEGMENT_STEP_WRITE, number)\n",
-        ("tests/test_api_segment_recovery.py"
-         "::test_killed_validation_resumes_after_interrupted_reconcile",),
+        ("tests/test_api_segment_ref_loop.py::"
+         "test_ref_resume_validating_segment_revalidates_instead_of_rewriting",),
         "重启把「已交视频、待校验」的段当成没写过＝重试丢掉用户交的素材、要求重交"
-        "（D6-AC11 断点续跑失守，#249）",
+        "（D6-AC11 断点续跑失守，#249；ref 段循环仍活，目标自 #440 迁到 ref 续跑用例）",
     ),
     Mutation(
         "segment_resume_skips_unwritten",
@@ -1871,10 +1867,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "                return (SEGMENT_STEP_WRITE, number)\n",
         "            if status == SEGMENT_STATUS_PENDING:\n"
         "                return (SEGMENT_STEP_DONE, number)\n",
-        ("tests/test_api_segment_recovery.py"
-         "::test_killed_segment_write_restarts_that_write_only",),
+        ("tests/test_api_segment_ref_loop.py::"
+         "test_ref_resume_pending_segment_rewrites_instead_of_skipping",),
         "重启不给「未写词」的段重起写词 job＝重试空转收尾、会话卡在没有待办的半截"
-        "（spec §10 恢复失守，#249）",
+        "（spec §10 恢复失守，#249；ref 段循环仍活，目标自 #440 迁到 ref 续跑用例）",
     ),
     Mutation(
         "fake_segment_frames_ignore_the_tier_table",
@@ -2915,20 +2911,12 @@ MUTATIONS: tuple[Mutation, ...] = (
         "按段修订台账串段＝重出第 2 段的首帧词会吃进第 3 段甚至其它段的意见，"
         "用户改一条、别的段跟着变（ADR 0043 决定 6 / US15）",
     ),
-    Mutation(
-        "director_api_start_frame_fact_not_passed",
-        "src/minimax_h3_prompt/api/jobs.py",
-        "                start_frame=start_frame_present,\n"
-        "                start_frame_description=context_start_description,\n"
-        "                budget=result.budget,",
-        "                start_frame=False,\n"
-        "                start_frame_description=context_start_description,\n"
-        "                budget=result.budget,",
-        ("tests/test_api_director_opening_still.py::"
-         "test_planner_and_first_write_receive_the_opening_still_fact",),
-        "工作台当轮规划后的写段上下文丢掉「盘上真有首帧图」＝请求里的起点画面块永远"
-        "不出现，而组装层矩阵用例照绿——本仓咬过六次的「规则在、接线不在」（#324／#326）",
-    ),
+    # director_api_start_frame_fact_not_passed 已退役（retro 2026-12-16）：#428 起
+    # 统一链导演台的规划/写段读图注入已关闭——所有导演台会话都命中
+    # ``is_mainstream_brief``（mode == director 不是 ref），该支恒给空描述
+    # （``context_start_description=""``）且不调 ``prepare_director_still_facts``；
+    # ``_opening_still_block`` 在描述为空时恒返空串，``start_frame=True/False``
+    # 无任何可观测差异，旧链 ``else`` 分支不可达。变异永不为红故退役。
     Mutation(
         "wizard_start_frame_fact_not_passed",
         "src/minimax_h3_prompt/ui/wizard.py",
@@ -3432,18 +3420,12 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_frame_canvas_hint.py::test_unreadable_image_is_measured_not_mismatched",),
         "读不出宽高被当成尺寸不符＝用户去改生成尺寸，实际要修的是那张坏图（#363 复审 A1）",
     ),
-    Mutation(
-        "frame_canvas_hint_not_wired_into_the_receipt",
-        # 工作台接线整段短路：判据还在、CLI 还在打，但交帧回执永远空——用户读不到提示。
-        "src/minimax_h3_prompt/api/jobs.py",
-        '    if not frame_paths:\n'
-        '        return ""\n',
-        '    if True:\n'
-        '        return ""\n',
-        ("tests/test_api_frame_canvas_receipt.py"
-         "::test_mismatch_lands_in_the_receipt_and_stage2_still_runs",),
-        "回执恒空＝判据与 CLI 都还在，工作台上却一条尺寸提示都读不到（#363 复审 A1）",
-    ),
+    # frame_canvas_hint_not_wired_into_the_receipt 已退役（retro 2026-12-16）：#435
+    # 删掉 stage1_review 卡与帧提交纵切后，``_frame_canvas_hint`` 的唯一调用方
+    # ``_frame_hint_preview`` 挡在 ``branch == _BRANCH_FRAMES and frames`` 上，
+    # 而该分支要求待办表上真有 pending ``frame_submission`` 卡——统一链没有任何
+    # 生产者（base/director 走两卡或导演台卡，ref 固定 T2VA 不走帧链），HTTP 到不了；
+    # 唯一曾钉它回执面的用例已按 #435 翻成墓碑。变异永不为红故退役。
     # ---- 零变异模块补牙（#372）：挑「秒级、结构化、已有用例能咬住」的纯函数不变式 ----
     Mutation(
         "ref_capacity_counts_pictures_on_a_multi_segment_film",

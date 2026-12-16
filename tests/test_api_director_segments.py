@@ -902,6 +902,7 @@ def test_reopen_drops_pending_todos_of_later_segments(director_app):
         # 第 1 段重跑后、切镜段双门卡是旧锚点算的：同样收掉，不许双门与视频待办并存（#430）。
         assert [item["segment_index"]
                 for item in _pending(settled, "segment_video")] == [1]
+        assert not _pending(settled, "director_firstframe_review")
 
 
 def _submit_cut_image(client, session_id: str) -> dict:

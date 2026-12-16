@@ -249,9 +249,10 @@ def test_pass_records_segment_and_writes_next_with_tail_anchor(
         loop_app):
     """#435 翻面（墓碑）：base 段 passed/尾帧锚写下一段面退役——无段 passed、
     写段桩零调用、``bridge_frame_descriptions`` 不落键（防锚链悄悄复活被误当
-    现行口径）。尾帧锚写入纯函数面在 ref 段循环（``_finish_segment_validation``
-    同一落点）仍活，由 ref 文件与变异 ``segment_tail_anchor_dropped`` 钉住，
-    不在此重钉（变异目标文件随本条改判同步迁移，见收尾报告）。
+    现行口径）。尾帧锚写入面本身也随 base 段循环停用退役：``_finish_segment_validation``
+    只在 description 非空时写锚，而唯一仍走该收尾的 ref 路 ``_validate_ref_segment``
+    恒返空 description（``test_api_segment_ref_loop.py`` 的
+    ``test_ref_segment_validation_skips_bridge_frame_and_vision`` 钉「不落键」）。
     """
     app, _model, root, captured = loop_app
 
