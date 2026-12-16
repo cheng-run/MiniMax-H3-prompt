@@ -469,12 +469,14 @@ def segment_start_descriptions_for(session_dir: str | Path,
     """从盘上取**每一段硬切段**的起点画面描述（#382／#385）。
 
     为什么改词（``e``）也要这份映射：``build_segment_request`` 对 ``hard_cut`` 段
-    只认本段自己的描述，缺了当场抛 ``ValueError``。改词若不像首写那样传进来，
-    用户按一次 e 就会得到「改词上下文不完整」——首写能写、改词不能改，两条路径
-    的口径在同一个请求组装口分家（本仓「同一契约两处口径」的教训）。
+    只认本段自己的描述。改词若不像首写那样传进来，写段请求就会少掉本段起点
+    画面块——首写能写、改词看不到起点，两条路径的口径在同一个请求组装口分家
+    （本仓「同一契约两处口径」的教训）。
 
     只收 ``hard_cut``：开场段用 ``start_frame_description``（阶段 1 那张图），
-    ``None``/空值直接略过，让组装口按段号点名报错，而不是在这里造一份空描述。
+    ``None``/空值直接略过：组装口缺项不出块（#428 删缺描述抛错），而不是在这里
+    造一份空描述。此函数仍是旧链读图口；新主干 i2v 在 ``api.jobs`` 里另取首帧词
+    文本，不走这里。
     """
     from ..director.firstframe import get_segment_first_frame_description
     from ..director.frames import needs_first_frame_image

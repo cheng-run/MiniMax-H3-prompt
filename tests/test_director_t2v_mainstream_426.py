@@ -5,8 +5,9 @@
   图 + 导演台图外规划/写段，断言选链放行面、镜头表取数面与终审走向；
 - 确定性桩管线（``MINIMAX_FAKE_PIPELINE``）跑同一闭环，断言盘面幂等两跳。
 
-选链只放行 ``pipeline="mainstream"`` 的导演台 ``t2v`` 一格；``i2v``/``fl2v``/``r2v``
-带开关仍在创建口 422（不静默跑旧链、也不静默切链）。规划与逐段写词保留图外步：
+选链只放行 ``pipeline="mainstream"`` 的导演台 ``t2v`` 一格；``fl2v``/``r2v``
+带开关仍在创建口 422（不静默跑旧链、也不静默切链）。``i2v`` 一格自 #428 起
+同放行（图生章：逐段首帧词双门与读图两关）。规划与逐段写词保留图外步：
 ``director_plan``/``director_segment_write`` 不进阶段 1 主链图，只在节点清单呈现。
 """
 from __future__ import annotations
@@ -139,10 +140,10 @@ def test_create_t2v_with_mainstream_switch_is_accepted(workbench):
     assert resp.status_code == 201, resp.text
 
 
-@pytest.mark.parametrize("director_mode", ["i2v", "fl2v", "r2v"])
+@pytest.mark.parametrize("director_mode", ["fl2v", "r2v"])
 def test_create_other_director_modes_with_mainstream_switch_still_rejected(
         workbench, director_mode):
-    """只放行 t2v：i2v/fl2v/r2v 带开关仍 422，不许顺手放行四格。"""
+    """只放行 t2v/i2v 两格：fl2v/r2v 带开关仍 422，不许顺手放行四格（#428 移出 i2v）。"""
     root, _model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
@@ -168,9 +169,14 @@ def test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps
     assert DIRECTOR_PLAN_NODE not in chain
     assert DIRECTOR_WRITE_NODE not in chain
 
+    # i2v 一格自 #428 起同走新链（选链判据同一份，图外步仍不进主链）。
+    i2v = Brief(mode="director", variant="T2VA", director_mode="i2v",
+                duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
+    assert pipeline._stage1_chain_for(i2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+
     # 同一开关带到其余导演台模式一律回退旧链（创建口已 422 拒掉，这里兜住
     # 旧会话文件与程序内调用方——回退是读接口口径，不替入口把关）。
-    for mode in ("i2v", "fl2v", "r2v"):
+    for mode in ("fl2v", "r2v"):
         other = Brief(mode="director", variant="T2VA", director_mode=mode,
                       duration=4.0, plot="雨夜街口的追逐",
                       pipeline="mainstream")

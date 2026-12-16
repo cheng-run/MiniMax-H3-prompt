@@ -234,20 +234,21 @@ def test_multi_segment_opening_does_not_claim_it_is_the_only_segment():
     ({1: _OPENING, 2: "  \n\t "}, "本段描述是纯空白"),
 ])
 def test_missing_hard_cut_description_names_the_segment(descriptions, label):
-    """缺本段描述时点名段号报错，不静默回退成开场首帧描述。
+    """缺本段描述时不出块、不回退开场描述，也不抛错（#428 删缺描述抛错判据）。
 
     ``None`` 也算缺：hard_cut 只存在于 i2v 多段（#380），它的起点画面事实没有
-    任何「全片级」兜底来源；不报错就等于让模型凭空猜 0.00 秒的画面。
+    任何「全片级」兜底来源——缺项就老实不出块，不拿开场描述顶替。齐不齐由
+    调用方的先图后词闸与帧词批准门判定（#428），组装口不再抛错替上游把关。
     """
     from minimax_h3_prompt.director.prompts import build_segment_request
 
     plan = _i2v_multi()
-    with pytest.raises(ValueError, match=r"第 2 段") as excinfo:
-        build_segment_request(
-            plan, plan.segments[1], shot_table=_SHOT_TABLE,
-            segment_start_descriptions=descriptions)
-    message = str(excinfo.value)
-    assert "起点画面描述" in message, f"{label} 的报错没说清缺的是什么：{message}"
+    request = build_segment_request(
+        plan, plan.segments[1], shot_table=_SHOT_TABLE,
+        start_frame=True, start_frame_description=_OPENING,
+        segment_start_descriptions=descriptions)
+    assert SEGMENT_STILL_BLOCK_HEAD not in request,         f"{label} 缺本段描述却拼出了起点画面块"
+    assert _OPENING not in request,         f"{label} 缺本段描述时回退用了开场描述"
 
 
 def test_a_three_segment_plan_never_leaks_another_segments_description():

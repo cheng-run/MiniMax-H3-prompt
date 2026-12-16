@@ -1070,8 +1070,8 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
         return "retry"
     film_end = facts.film_end
     # #385：改词也是写段请求，i2v 硬切段的起点描述必须与首写同源（从盘上 sidecar
-    # 取回，图没换就命中缓存不重读）。不传会在组装口被点名拒绝——首写能写、改词
-    # 不能改，两条路径就在同一个请求契约上分家了。其它模式为 None，逐字节不变。
+    # 取回，图没换就命中缓存不重读）。不传则组装口不出起点块——首写能写、改词
+    # 看不到起点，两条路径就在同一个请求契约上分家了。其它模式为 None，逐字节不变。
     segment_start_descriptions = (
         segment_start_descriptions_for(session.directory, plan)
         if plan.mode == "i2v" else None)

@@ -798,8 +798,9 @@ class _SegmentRequestContext:
     # 这里只负责把调用方给的事实带到块前面。
     start_frame: bool
     start_frame_description: str
-    # 逐段起点画面事实（#382）：段号 → 本段自己的读图结果。``None`` ＝ 调用方没接
-    # 这条线（旧路径，逐字节不变）；``hard_cut`` 段拿到 ``None`` 或空值一律点名报错，
+    # 逐段起点画面事实（#382）：段号 → 本段自己的起点文本（旧链为本段读图结果，
+    # 新主干 i2v 为本段首帧词正文，#428）。``None`` ＝ 调用方没接这条线（旧路径，
+    # 逐字节不变）；``hard_cut`` 段拿到 ``None`` 或空值不出块、不回退开场描述，
     # 见 ``_hard_cut_start_still_block``。开场段仍取 ``start_frame_description``。
     segment_start_descriptions: Mapping[int, str] | None
     budget: SegmentBudget | None
@@ -885,14 +886,17 @@ def _request_start_block(ctx: _SegmentRequestContext) -> str:
 def _hard_cut_start_still_block(ctx: _SegmentRequestContext) -> str:
     """硬切段的起点画面事实（#382 / ADR 0043 决定 5）：只认本段自己那份描述。
 
-    为什么缺了就报错、不回退到 ``start_frame_description``：后者是**开场首帧图**的
+    为什么缺了不出块、也不回退到 ``start_frame_description``：后者是**开场首帧图**的
     读图结果，属于全片第一段；硬切段的起点不在上一段终点（ADR 0043 决定 4），拿开场
     描述写出来的 0.00 秒与它自己那张段首帧图当场矛盾，而且每个硬切段都会错一次。
-    决定 5 要求「每段段词的 0.00 秒以自己那张真实首帧为准」，所以缺描述是配置错误，
-    不是可降级状态——点名段号，让调用方回去补读图结果。
+    决定 5 要求「每段段词的 0.00 秒以自己那张真实首帧为准」——#428 起这份文本
+    在新主干 i2v 改认本段首帧词正文（已批准），缺项由调用方的闸门判定，组装口
+    不再抛错。
 
-    ``segment_start_descriptions is None`` 同样算缺：hard_cut 只出现在 i2v 多段
-    （#380），这条类型没有任何全片级画面兜底；悄悄跳过块等于让模型凭空猜起点。
+    ``segment_start_descriptions is None`` 同样算缺：不拼块、也不回退到开场描述
+    ——硬切段没有「全片级」画面事实，编一份开场描述顶上只会张冠李戴。调用方的
+    先图后词闸与帧词批准门在写段之前已把「图/词齐没齐」判清（#428），组装口只
+    负责有文本就拼、没文本就不拼，不再拿抛错替上游把关。
     """
     segment = ctx.segment
     if not needs_first_frame_image(segment.type, ctx.plan.mode):
@@ -903,11 +907,10 @@ def _hard_cut_start_still_block(ctx: _SegmentRequestContext) -> str:
     if ctx.segment_start_descriptions is not None:
         raw = str(ctx.segment_start_descriptions.get(segment.index) or "")
     if not raw.strip():
-        raise ValueError(
-            f"第 {segment.index} 段（{segment.label}）缺少本段起点画面描述："
-            "写段入口需要「段号 → 起点画面描述」映射里的本段这一项。"
-            "硬切段的起点不在上一段终点，不能回退用开场首帧描述——"
-            "请先把本段首帧图的读图结果交给写段入口。")
+        # 缺描述不再抛错（#428「连带删缺描述抛错判据」）：齐不齐由先图后词闸与
+        # 帧词批准门在调用方判定，组装口缺项只不出块——抛错会把合法的无起点
+        # 文本场景（新主干以首帧词文本为准、旧链由闸门兜底）一并打死。
+        return ""
     return render_segment_still_block(raw)
 
 
@@ -1115,9 +1118,11 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
     开场段、给图契约说这模式有首帧槽、描述非空（spec #317 §5）。
 
     ``segment_start_descriptions`` 是 i2v 多段的**逐段**起点画面事实（#382）：
-    「段号 → 本段首帧图的读图结果」。``hard_cut`` 段只认自己这一项，缺了（含没传
-    映射、缺键、值全空白）抛 ``ValueError`` 并点名段号；开场段仍取
-    ``start_frame_description``。传 ``None`` 保持旧路径逐字节不变。
+    「段号 → 本段起点文本」（旧链为本段首帧图读图结果；新主干 i2v 为本段首帧词
+    正文，#428）。``hard_cut`` 段只认自己这一项，缺了（含没传映射、缺键、值全
+    空白）不出块、不回退开场描述；开场段仍取 ``start_frame_description``。
+    传 ``None`` 保持旧路径逐字节不变。齐不齐由先图后词闸与帧词批准门在调用方
+    判定（#428），不再由组装口抛错。
     """
     _require_write_mode(plan.mode)
     ctx = _SegmentRequestContext(
@@ -1367,8 +1372,9 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
     改出「首写合格、改词走样」的两套方言（「同一语义只许一处口径」）。两个上下文块
     也因此天然同源：两者都来自上游同一份上下文（画面决策块是按段求值的工厂时，
     各段仍由同一个渲染器产出），这里与首写走同一个组装（#298／#299）。
-    ``segment_start_descriptions`` 也走同一个组装（#382）：改词时若不传映射，硬切段
-    同样会按缺描述报错——首写与改词看到的是同一份起点画面事实。
+    ``segment_start_descriptions`` 也走同一个组装（#382）：改词时传不传映射，
+    请求拼法与首写同源——首写与改词看到的是同一份起点画面事实（#428 起缺项
+    不出块、不报错，见 ``build_segment_request``）。
 
     时间基那句是本请求最要紧的提示：``current_text`` 是盘上的段文件，里面的 ``At``
     时间戳已是**成片坐标**（组装器加过本段起点）；模型照抄它会被组装器再加一次、

@@ -2676,15 +2676,20 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "director_hard_cut_missing_start_still_silently_skipped",
+        # 缺项不出块是 #428 的新口径（删缺描述抛错）：把判据摘掉、缺项改走
+        # 开场描述兜底渲染——用例当场红（断言缺项时开场描述不进请求）。
+        # 锚随判据迁移（旧锚在已删的 ``raise ValueError`` 上）。
         "src/minimax_h3_prompt/director/prompts.py",
         "    if not raw.strip():\n"
-        "        raise ValueError(\n",
-        "    if False and not raw.strip():\n"
-        "        raise ValueError(\n",
+        "        # 缺描述不再抛错（#428「连带删缺描述抛错判据」）：齐不齐由先图后词闸与\n",
+        "    if not raw.strip():\n"
+        "        raw = ctx.start_frame_description  # 变异：缺项回退开场描述（复审点名）\n"
+        "    if not raw.strip():\n"
+        "        # 缺描述不再抛错（#428「连带删缺描述抛错判据」）：齐不齐由先图后词闸与\n",
         ("tests/test_director_segment_start_stills.py::"
          "test_missing_hard_cut_description_names_the_segment",),
-        "硬切段缺本段起点描述时静默跳过块＝模型凭空猜 0.00 秒画面；"
-        "回退开场描述则每段都与自己的首帧图矛盾（#382 / ADR 0043 决定 5）",
+        "硬切段缺本段起点文本时回退开场描述＝每段都与自己的首帧词矛盾"
+        "（#382 / ADR 0043 决定 5；#428 改新口径后由本变异继续咬）",
     ),
     Mutation(
         "director_i2v_allows_guidance_segment_types",
@@ -2813,11 +2818,11 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "director_api_start_frame_fact_not_passed",
         "src/minimax_h3_prompt/api/jobs.py",
-        "                start_frame=facts.start_frame,\n"
-        "                start_frame_description=facts.start_frame_description,\n"
+        "                start_frame=start_frame_present,\n"
+        "                start_frame_description=context_start_description,\n"
         "                budget=result.budget,",
         "                start_frame=False,\n"
-        "                start_frame_description=facts.start_frame_description,\n"
+        "                start_frame_description=context_start_description,\n"
         "                budget=result.budget,",
         ("tests/test_api_director_opening_still.py::"
          "test_planner_and_first_write_receive_the_opening_still_fact",),
@@ -3943,18 +3948,54 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "director_t2v_mainstream_released_to_other_modes",
-        # 选链判据放行面被扩到导演台全部四模式（把生成模式判据摘掉）：i2v/fl2v/r2v
-        # 带开关在创建口得 201 而不是 422、链走新主干而不是旧链——「只放行 t2v
-        # 一格」这条守卫必须咬住（#426）。
+        # 选链判据放行面被扩到导演台全部四模式（把生成模式判据摘掉）：fl2v/r2v
+        # 带开关在创建口得 201 而不是 422、链走新主干而不是旧链——「只放行
+        # t2v/i2v 两格」这条守卫必须咬住（#426；#428 扩 i2v 一格后锚随判据迁移）。
         "src/minimax_h3_prompt/brief_parser.py",
-        '    return is_director_mode(brief.mode) and brief.director_mode == "t2v"',
+        '    return is_director_mode(brief.mode) and brief.director_mode in DIRECTOR_MAINSTREAM_MODES',
         '    return is_director_mode(brief.mode)  # 变异：导演台整条路线全放行（复审点名）',
         ("tests/test_director_t2v_mainstream_426.py"
          "::test_create_other_director_modes_with_mainstream_switch_still_rejected",
          "tests/test_director_t2v_mainstream_426.py"
          "::test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps",),
         "导演台判据摘掉生成模式＝四格全放行——"
-        "「只放行 t2v 一格」这条守卫必须咬住（#426）",
+        "「只放行 t2v/i2v 两格」这条守卫必须咬住（#426，#428 扩面）",
+    ),
+    Mutation(
+        "director_i2v_mainstream_shrinks_to_t2v_only",
+        # 放行集塌回只剩 t2v（把 i2v 一格摘掉）：i2v 带开关在创建口得 422 而不是
+        # 201、链现推回退旧链——「i2v 一格入链」这条守卫必须咬住（#428）。
+        "src/minimax_h3_prompt/brief_parser.py",
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v")',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v",)  # 变异：放行集塌回仅 t2v（#428 点名）',
+        ("tests/test_director_i2v_mainstream_428.py"
+         "::test_mainstream_brief_releases_director_i2v_only",),
+        "放行集塌回仅 t2v＝i2v 带开关静默走旧链——"
+        "「i2v 一格入新主干」这条守卫必须咬住（#428）",
+    ),
+    Mutation(
+        "director_i2v_firstframe_approval_gate_bypassed",
+        # 帧词批准门判定摘掉（恒通过）：未批准时硬切段运动词落盘——「帧词经人
+        # 批准才允许写该段运动词」这条硬门必须咬住（#428）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "    def _director_firstframe_approved(",
+        "    def _director_firstframe_approved_disabled(",
+        ("tests/test_director_i2v_mainstream_428.py"
+         "::test_fake_director_i2v_mainstream_both_gates_and_firstframe_text_start",),
+        "批准门旁路＝未批先写运动词——"
+        "「帧词经人批准才允许写」这条硬门必须咬住（#428）",
+    ),
+    Mutation(
+        "director_i2v_mainstream_reads_still_text_again",
+        # 起点映射改回读图描述（不再取首帧词正文）：写段请求带回读图描述、
+        # 不带首帧词原文——「硬切起点以首帧词文本为准、读图两关」必须咬住（#428）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                descriptions[segment.index] = text",
+        "                descriptions[segment.index] = get_segment_first_frame_description(directory, segment.index, image_path=still) or text  # 变异：起点改回读图描述（#428 点名）",
+        ("tests/test_director_i2v_mainstream_428.py"
+         "::test_fake_director_i2v_mainstream_both_gates_and_firstframe_text_start",),
+        "起点改回读图描述＝主流链读图复活——"
+        "「以首帧词文本为准」这条口径必须咬住（#428）",
     ),
     Mutation(
         "director_out_steps_smuggled_into_main_chain",

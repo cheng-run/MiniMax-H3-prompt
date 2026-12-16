@@ -2034,6 +2034,13 @@ class JobRunner:
                     if mismatch_note:
                         # 已确认的画幅超差要「有地方可读」：与开场首帧同口径落 reason。
                         holder["reason"] = mismatch_note
+                    else:
+                        # 画幅相符：清掉挂卡时的闸门点名文案（#428 先图后词闸
+                        # reason 是「未通过」态的说明，交图后不再成立）——留着
+                        # 会让已决议待办带着「未通过」字样误读成还有警告；
+                        # 决议面无警告时默认 ``holder["reason"]`` 不动字段，
+                        # 这里显式给空串走同一回写口清掉。
+                        holder["reason"] = ""
                     recorded_decision = (
                         step_machine.DECISION_SUBMIT_SEGMENT_IMAGE)
                 elif target.kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
@@ -2066,11 +2073,16 @@ class JobRunner:
                                 or end_asset_id is not None):
                             raise FrameInvalid(
                                 "段首帧词审批不交图：approve 之后会挂出本段段图待办。")
+                        # 交图卡 reason 点名先图后词闸（#428 两门分列）：批准门已过、
+                        # 只差图存在性事实——与收尾门 ``_director_firstframe_gate``
+                        # 同一句话，不在这里另写一份含糊文案。
                         new_item = ActionItemOut(
                             item_id=created_item_id,
                             kind=step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE,
                             status="pending", created_at=now,
-                            segment_index=int(number))
+                            segment_index=int(number),
+                            reason="先图后词闸未通过：本段首帧图还没交回"
+                                   "（图存在性事实），交图后才写该段运动词。")
                         recorded_decision = step_machine.DECISION_APPROVE
                     elif decision == step_machine.DECISION_REVISE:
                         if not revisions:
@@ -2212,10 +2224,13 @@ class JobRunner:
                     "resolved_at": now,
                     "revisions": recorded_revisions,
                 }
-                if holder.get("reason"):
+                if "reason" in holder:
                     # 画幅警告落在待办上（D8 §7.2 的「有地方可读」）：决议响应是
-                    # ``JobSummary``，不给它长一个只服务导演台的字段。没有警告时
-                    # **不动** reason——段被拒/校对差异那几类的历史文本要留着。
+                    # ``JobSummary``，不给它长一个只服务导演台的字段。键在≠值
+                    # 非空：段图交回且画幅相符时 holder 给空串，作用是清掉挂卡
+                    # 时「先图后词闸未通过」的点名文案（#428）——交图后该句已
+                    # 不成立，留着会让已决议待办读起来像还有警告。无键时**不
+                    # 动** reason，段被拒/校对差异那几类的历史文本原样保留。
                     resolved_update["reason"] = holder["reason"]
                 for key in ("start_asset_id", "end_asset_id",
                             "video_asset_id", "pack_asset_id"):
@@ -3032,6 +3047,35 @@ class JobRunner:
             and str(item.get("status")) == "resolved"
             and str(item.get("decision")) == step_machine.DECISION_APPROVE
             for item in session.action_items)
+        # 新主干 i2v（#428）：阶段 1 的闸门是镜头审＋词终审两张卡，不走
+        # ``stage1_review`` 一卡——只认旧卡会把已过终审的主流 i2v 会话在交完
+        # 段图后的续跑（走 ``_run`` 通用分派、不是续段 job）判回阶段 1，
+        # 段 2 词永远写不出来。判据与分流同一份：两卡都已决议且无 pending
+        # 才算阶段 1 已完成，与 ``_decide`` 的 QC 复核同一条线，不另抄一份
+        # 「已决议」口径。只对主流 i2v 开（t2v 单段在 #426 的收尾路径上不
+        # 依赖此判据，扩到 t2v 会动既有落点）；旧链与 t2v 该支恒假、行为不变。
+        if (is_mainstream_brief(session.brief)
+                and str(session.brief.director_mode or "") == "i2v"):
+            _ms_kinds = (step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
+                         step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW)
+            _ms_pending = any(
+                str(item.get("kind")) in _ms_kinds
+                and str(item.get("status")) == "pending"
+                for item in session.action_items)
+            _ms_seen = {
+                str(item.get("kind")) for item in session.action_items
+                if str(item.get("kind")) in _ms_kinds}
+            _ms_approved = all(
+                any(str(item.get("kind")) == kind
+                    and str(item.get("status")) == "resolved"
+                    and str(item.get("decision"))
+                    == step_machine.DECISION_APPROVE
+                    for item in session.action_items)
+                for kind in _ms_kinds)
+            if _ms_seen == set(_ms_kinds) and _ms_approved and not _ms_pending:
+                reviewed = True
+                approved = True
+                pending = False
         if reviewed and approved and not pending:
             # 素材循环（D7 §5.3 / §14）：走台账的路线在阶段 1 与阶段 2 之间多一档。
             # 判据只读台账——重启后照样能重建「在等第几件」，不依赖 job 历史。
@@ -4020,10 +4064,18 @@ class JobRunner:
         if hard_cuts:
             # 先图后词的顺序是契约（ADR 0043）：段 2..N 的**首帧词**先批量产出、挂
             # 审批待办；段图齐了、读完图，才拿逐段起点描述去写它们的段词。
+            # 新主干 i2v（#428）两道门分列：先行核对帧词批准门（文字裁定事实），
+            # 未批准的段不写运动词、只写开场段；批准后才取首帧词文本作起点。
             self._write_director_firstframe_batch(
                 session_id, job_id, cancel_event, session, plan, directory)
-            descriptions = self._director_segment_start_descriptions(
-                session_id, plan, directory)
+            firstframe_approved = True
+            if is_mainstream_brief(session.brief):
+                firstframe_approved = self._director_firstframe_approved(
+                    session_id, plan, directory)
+            descriptions = (
+                self._director_segment_start_descriptions(
+                    session_id, plan, directory, brief=session.brief)
+                if firstframe_approved else None)
         written = self._write_director_project(
             session_id, job_id, cancel_event, session, state, mode,
             directory, plan, context,
@@ -4138,24 +4190,49 @@ class JobRunner:
         else:
             from ..ui.wizard_director import prepare_director_still_facts
 
-            # #324：两张用户交来的图一次取齐，盘面判断与描述同源（与 CLI 规划前
-            # 共用 ``prepare_director_still_facts``，同一场失败不在两处说成两件事）。
-            facts = prepare_director_still_facts(directory, mode)
-            if not facts.ok:
-                # 点名是哪张图、原样带回病因：用户手上两张可换，只说「读图失败」
-                # 等于没给病因。兜底与拼装住 ``_still_failure_reason`` 一处。
-                reason = _still_failure_reason(facts)
-                raise RuntimeError(f"{reason}：没有做段规划、没有写段")
+            # 新主干 i2v（#428）：开场读图注入关闭——规划师不看开场读图描述，
+            # 起点画面以本段首帧词文本为准（#419 base 首帧章同口径）。判据只问
+            # ``is_mainstream_brief`` 一份，不按 director_mode 字面量分叉：旧链
+            # i2v 的规划/写段读图口径一字不变。关闭面要连「读图取数」一起关掉，
+            # 只把描述清空仍会为一张根本不用的图付视觉调用、且读图失败还会把
+            # 已关的路重新拦死；图存在性仍从盘上事实取（给图行要点名真图）。
+            mainstream_i2v = is_mainstream_brief(session.brief)
+            if mainstream_i2v:
+                from ..director.frames import FIRST_SEGMENT_TYPE, needs_first_frame_image
+                from ..director.pack import film_end_still, start_still
+
+                start_frame_present = (
+                    needs_first_frame_image(FIRST_SEGMENT_TYPE, mode)
+                    and start_still(directory, position=1) is not None)
+                # 全片尾帧与开场首帧同一取数口的另一半：i2v 无全片尾帧槽，
+                # 描述恒空（与旧链 i2v 该槽恒空同形），不读图、不落 sidecar。
+                film_end_present = mode == "fl2v" and film_end_still(directory) is not None
+                planning_start_description = ""
+                context_start_description = ""
+                context_film_end = film_end_present
+                context_film_end_description = ""
+            else:
+                # #324：两张用户交来的图一次取齐，盘面判断与描述同源（与 CLI 规划前
+                # 共用 ``prepare_director_still_facts``，同一场失败不在两处说成两件事）。
+                facts = prepare_director_still_facts(directory, mode)
+                if not facts.ok:
+                    # 点名是哪张图、原样带回病因：用户手上两张可换，只说「读图失败」
+                    # 等于没给病因。兜底与拼装住 ``_still_failure_reason`` 一处。
+                    reason = _still_failure_reason(facts)
+                    raise RuntimeError(f"{reason}：没有做段规划、没有写段")
+                start_frame_present = facts.start_frame
+                planning_start_description = facts.start_frame_description
+                context_start_description = facts.start_frame_description
+                context_film_end = facts.film_end
+                context_film_end_description = facts.film_end_description
             result = plan_director_segments(
                 shot_table, session.brief.duration, build_chat_model(),
                 mode=mode,
                 # 与 base 的规划调用同源：真实关键帧画面压过分镜表、修订按优先序注入。
                 frame_context=frame_anchor_context(state),
                 revision_context=render_revision_context(state),
-                film_end_description=facts.film_end_description,
-                # #324：规划师也看见开场首帧的画面事实，第一段的边界与落定画面才与
-                # 成片第一帧对齐（spec #317 §6／§7）。
-                start_frame_description=facts.start_frame_description,
+                film_end_description=context_film_end_description,
+                start_frame_description=planning_start_description,
                 registry=registry,
                 subject_definitions=subject_definitions,
             )
@@ -4164,12 +4241,14 @@ class JobRunner:
                 shot_table=shot_table,
                 sections=sections,
                 registry=registry,
-                film_end=facts.film_end,
-                film_end_description=facts.film_end_description,
+                film_end=context_film_end,
+                film_end_description=context_film_end_description,
                 # #324：当轮规划这个构造点把起点画面事实填进上下文；写段出口与
                 # 续跑重建都从这份显式上下文取值，不读任何实例级残留。
-                start_frame=facts.start_frame,
-                start_frame_description=facts.start_frame_description,
+                # 新主干 i2v（#428）：起点画面以本段首帧词文本为准——上下文只带
+                # 「盘上有首帧图」这一事实槽，描述恒空、不读图（#419 同口径）。
+                start_frame=start_frame_present,
+                start_frame_description=context_start_description,
                 budget=result.budget,
                 # #298／#299／#300：两个上下文块都从本会话阶段 1 产物渲染；修订块
                 # 只取待落地那部分（共享渲染器的判据，这里不另判一次）。
@@ -4202,6 +4281,8 @@ class JobRunner:
             session, session.stage_state, directory, mode)
         # #324：起点/终点画面事实与当轮规划同一个取数口（描述命中 sidecar 不重读）。
         # 续写缺段必须与首写看到**同一份**描述，否则续写段词会悄悄换口径。
+        # 新主干 i2v（#428）续跑同口径关闭读图：与当轮规划同一个分叉点，
+        # 不在这里另判一份「是不是新主干」。
         if self.fake_pipeline:
             # 桩模式不读图（无视觉模型）：与当轮规划的桩分支同形——「盘上没有图、
             # 没有描述」。i2v 多段的完整写段（#379 复审 B）会走到这条续跑路径，不能
@@ -4209,6 +4290,16 @@ class JobRunner:
             film_end = False
             film_end_description = ""
             start_frame = False
+            start_frame_description = ""
+        elif is_mainstream_brief(session.brief):
+            from ..director.frames import FIRST_SEGMENT_TYPE, needs_first_frame_image
+            from ..director.pack import film_end_still, start_still
+
+            film_end = mode == "fl2v" and film_end_still(directory) is not None
+            film_end_description = ""
+            start_frame = (
+                needs_first_frame_image(FIRST_SEGMENT_TYPE, mode)
+                and start_still(directory, position=1) is not None)
             start_frame_description = ""
         else:
             facts = prepare_director_still_facts(directory, mode)
@@ -4252,8 +4343,9 @@ class JobRunner:
         还没交，硬切段词缺「本段起点画面」事实，写不了也不该写。这里只写第 1 段；
         用户在各自图交回、读完图后，下一次阶段 2 再把缺的硬切段一次补齐。
 
-        ``segment_start_descriptions`` 是硬切段的逐段起点描述（#382）；只在图都齐了
-        之后由调用方传进来，缺项由写段入口点名报错，这里不兜底猜。
+        ``segment_start_descriptions`` 是硬切段的逐段起点文本（#382/#428）：只在
+        图与词都齐了之后由调用方传进来；缺项时组装口不出块（#428 删缺描述抛错），
+        这里不兜底猜、不回退开场描述。
         """
         from ..director.prompts import segment_path, write_director_segments
 
@@ -4317,8 +4409,8 @@ class JobRunner:
                 llm = build_chat_model()
             if opening_only:
                 # i2v 多段首轮只写第 1 段（#386）。不能走
-                # ``write_director_segments``——它按整表逐段写，硬切段缺起点描述会
-                # 点名报错；也不能传「只含第 1 段的子 plan」——表头与开场句都读
+                # ``write_director_segments``——它按整表逐段写，硬切段缺齐了图与
+                # 词时起点文本不齐、块成不了形；也不能传「只含第 1 段的子 plan」——表头与开场句都读
                 # ``len(plan.segments)``，子 plan 会把「Segment 1/2」写成「1/1」、
                 # 把「用户提供的首帧图」写成「全片只有这一段」。
                 written = self._write_director_opening_segment(
@@ -4343,7 +4435,7 @@ class JobRunner:
                 # 各自的那一份），首写与续写同源、互不串味。
                 start_frame=context.start_frame,
                 start_frame_description=context.start_frame_description,
-                # #382：硬切段只认映射里本段自己的起点描述；缺项由组装口点名。
+                # #382/#428：硬切段只认映射里本段自己的起点文本；缺项组装口不出块。
                 segment_start_descriptions=segment_start_descriptions,
                 # #298：两个上下文块从**同一份**写段上下文取值，首写与续跑同源。
                 revision_context=context.revision_context,
@@ -4442,26 +4534,73 @@ class JobRunner:
             stage=step_machine.STEP_STAGE2)
         return written
 
+    def _director_firstframe_approved(
+        self, session_id: str, plan: Any, directory: Path,
+    ) -> bool:
+        """帧词批准门（#428）：新主干 i2v 写硬切段运动词前，该段首帧词必须经人批准。
+
+        返回 ``False`` ＝ 帧词批准门未通过（文字裁定事实）：没有审批记录、仍
+        pending、或最近一次是 revise（重出未落地）的段，本轮不写其运动词，只
+        写开场段；批准事实只认快照里的 ``director_firstframe_review`` 最近裁定
+        （与阶段 2 收尾门同一份记录，不另造审批状态）。与先图后词闸（图存在性
+        事实，见 ``_director_segment_start_descriptions`` 返回 ``None``）分列：
+        用户在阶段 2 收尾看到的是哪一张待办卡，就知道是哪一条门在拦。
+        """
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"帧词批准门：会话文件读不到：{session_id}")
+        latest: dict[int, dict[str, Any]] = {}
+        for item in session.action_items:
+            if str(item.get("kind") or "") != \
+                    step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
+                continue
+            number = item.get("segment_index")
+            if number is None:
+                continue
+            latest[int(number)] = dict(item)
+        for segment in self._director_hard_cut_segments(plan):
+            review = latest.get(segment.index)
+            if review is None or str(review.get("status")) == "pending" \
+                    or str(review.get("decision")) != step_machine.DECISION_APPROVE:
+                return False
+        return True
+
     def _director_segment_start_descriptions(
         self, session_id: str, plan: Any, directory: Path,
+        brief: Any = None,
     ) -> dict[int, str] | None:
-        """硬切段的逐段起点画面描述（#382）：**每一段**的段图都交回并读到了才返回。
+        """硬切段的逐段起点画面文本（#382 起点映射，#428 改以首帧词文本为准）。
 
-        任何一段缺图就返回 ``None``——调用方据此只写第 1 段，等用户在各自图交回后
-        再续写。返回时每段一项；读图失败（模型/图片坏了）照常抛错，阶段 2 job 失败，
-        绝不带着「起点靠猜」的硬切段词往下走。
+        **每一段**的段图都交回才返回；新主干 i2v（#428）映射值改取本段已批准
+        首帧词正文（``director/firstframe-NN.md``）——批准事实由调用方的帧词批
+        准门先行核对，这里只负责把文本取齐。旧链 i2v 仍走逐段读图描述，口径
+        一字不变。任一段缺图（或旧链读图为空）返回 ``None``，调用方只写第 1 段。
         """
-        from ..director.firstframe import get_segment_first_frame_description
+        from ..director.firstframe import (
+            firstframe_path,
+            get_segment_first_frame_description,
+        )
         from ..director.pack import start_still
 
         segments = self._director_hard_cut_segments(plan)
         if not segments:
             return None
+        mainstream_i2v = brief is not None and is_mainstream_brief(brief)
         descriptions: dict[int, str] = {}
         for segment in segments:
             still = start_still(directory, segment.index)
             if still is None:
                 return None
+            if mainstream_i2v:
+                # 起点文本以批准后的首帧词正文为准（#428）：不再读图取描述。
+                text_path = firstframe_path(directory, segment.index)
+                if not text_path.is_file():
+                    return None
+                text = text_path.read_text(encoding="utf-8").strip()
+                if not text:
+                    return None
+                descriptions[segment.index] = text
+                continue
             if self.fake_pipeline:
                 from . import fake_pipeline
 
@@ -6675,11 +6814,16 @@ class JobRunner:
             if session.brief.is_director:
                 result = self._execute_director_stage2(
                     session_id, job_id, cancel_event, session)
+                # ``brief``/``variant_downgraded`` 同捎：双门收尾
+                # （``_finish_director_stage2_gate``）与 ``_finish_stage2`` 同形
+                # 取这三键，漏带 ``brief`` 会在收尾 mutate 时 KeyError 死端（#428）。
                 return {
                     "state": result["state"],
                     "complete": False,
                     "director": True,
                     "segments": result["segments"],
+                    "brief": result["brief"],
+                    "variant_downgraded": result["variant_downgraded"],
                 }
             self._emit_progress(session_id, job_id, node, "done",
                                 stage=step_machine.STEP_STAGE1)
@@ -6835,6 +6979,13 @@ class JobRunner:
         恰好一条的纪律同样成立（段行整表替换来自 ``_execute_director_stage2``
         的盘面现推）。``_run_mainstream_continue`` 的收尾通道要把这个新任务
         起起来（见该方法的 else 分支调用方），故本函数返回新任务而非 ``None``。
+
+        新主干 i2v（#428）在接打包之前先过同一份双门收尾闸
+        （``_director_firstframe_gate``，与 ``_finish_stage2`` 同一入口）：未批/
+        无图的硬切段先挂审批或交图卡停在 awaiting_human，不直接接打包——
+        直接接打包会让打包器因缺段词/段图当场失败、会话落 failed 死端，
+        而不是停在「等人批词/交图」的合法等待态。两处收尾必须同一口径，
+        不在 ``_finish_mainstream_continue`` 里另判一份双门。
         """
         state = dict(result.get("state") or {})
         complete = bool(result.get("complete"))
@@ -6855,6 +7006,62 @@ class JobRunner:
                            job_id=job_id)])
             return None
         if result.get("director"):
+            # 新主干 i2v 开场首帧闸（#428）：终审转图外阶段 2 的线程体只做规划
+            # 与写第 1 段词，不经 ``director_start_image`` 交图卡；开场图缺失
+            # 时打包器会当场点名失败、落 failed 死端。判定复用同一份
+            # ``opening_start_still_missing``（与起跑闸、打包器同源），缺图时
+            # 先挂开场交图卡停 awaiting_human——交图决议走既有
+            # ``_BRANCH_DIRECTOR_START_IMAGE`` 通用分派续跑阶段 2，不新开卡。
+            # t2v 无开场首帧槽（``PRECHECK_MODES`` 不含），该支恒假、行为不变。
+            _start_missing = None
+            if (is_mainstream_brief(session.brief)
+                    and str(session.brief.director_mode or "") == "i2v"):
+                from ..director.pack import opening_start_still_missing
+
+                _start_missing = opening_start_still_missing(
+                    self.store.session_directory(session_id), "i2v")
+            if _start_missing is not None:
+                start_item = ActionItemOut(
+                    item_id=uuid.uuid4().hex,
+                    kind=step_machine.ACTION_DIRECTOR_START_IMAGE,
+                    status="pending", created_at=_now())
+
+                def _apply_start(detail: Any) -> dict[str, Any]:
+                    items = [
+                        existing.model_dump(mode="json")
+                        for existing in detail.action_items
+                        if not (existing.kind
+                                == step_machine.ACTION_DIRECTOR_START_IMAGE
+                                and existing.status == "pending")]
+                    items.append(start_item.model_dump(mode="json"))
+                    return {
+                        "status": step_machine.STATUS_AWAITING_HUMAN,
+                        "stage_state": state,
+                        "jobs": self._succeed_job(detail, job_id),
+                        "segments": result["segments"],
+                        "action_items": items,
+                    }
+
+                self.store.mutate(session_id, _apply_start, events=[
+                    EventDraft("job.succeeded",
+                               {"next": step_machine.STATUS_AWAITING_HUMAN},
+                               job_id=job_id),
+                    EventDraft("action_item.created",
+                               {"item_id": start_item.item_id,
+                                "kind": start_item.kind},
+                               job_id=job_id),
+                ])
+                return None
+            # 新主干 i2v（#428）：接打包前先过双门收尾闸（与 ``_finish_stage2``
+            # 同一入口 ``_director_firstframe_gate``）：任一硬切段未批或无图时
+            # 先挂审批/交图卡停 awaiting_human，不接打包——直连打包会让缺少段
+            # 词与段图的盘面在打包器当场失败、落 failed 死端。t2v 单段无硬切段，
+            # 该闸恒返回 None、行为与 #426 逐字相同。
+            gate_items = self._director_firstframe_gate(session_id)
+            if gate_items is not None:
+                self._finish_director_stage2_gate(
+                    session_id, job_id, result, gate_items)
+                return None
             # 导演台图外阶段 2 完成（#426）：段行进快照 + 接打包 job，与
             # ``_finish_stage2`` 的导演台收尾同一形态——两处各写一份收尾就是
             # 两套口径，段行与 stage_state 必须同一次落盘。
@@ -7043,6 +7250,31 @@ class JobRunner:
             start_frame = False
             start_frame_description = ""
             segment_start_descriptions = None
+        elif is_mainstream_brief(session.brief):
+            # 新主干 i2v 改词与首写同口径关读图（#428）：起点画面以本段首帧词
+            # 文本为准，就从盘上取词正文组装映射；不调准备读图、不落 sidecar——
+            # 只把描述清空仍会为不用的图付视觉调用且失败会误拦改词。批准事实
+            # 已由首写时的帧词批准门判定，改词不再重复设门（改的是运动词本身）。
+            from ..director.firstframe import firstframe_path
+            from ..director.frames import FIRST_SEGMENT_TYPE, needs_first_frame_image
+            from ..director.pack import film_end_still, start_still
+
+            film_end = plan.mode == "fl2v" and film_end_still(directory) is not None
+            film_end_description = ""
+            start_frame = (
+                needs_first_frame_image(FIRST_SEGMENT_TYPE, plan.mode)
+                and start_still(directory, position=1) is not None)
+            start_frame_description = ""
+            if plan.mode == "i2v":
+                segment_start_descriptions = {}
+                for hard_cut in self._director_hard_cut_segments(plan):
+                    text_path = firstframe_path(directory, hard_cut.index)
+                    if text_path.is_file():
+                        segment_start_descriptions[hard_cut.index] = (
+                            text_path.read_text(encoding="utf-8").strip())
+            else:
+                segment_start_descriptions = None
+            llm = build_chat_model()
         else:
             facts = prepare_director_still_facts(directory, plan.mode)
             if not facts.ok:
@@ -7052,8 +7284,8 @@ class JobRunner:
             film_end_description = facts.film_end_description
             start_frame = facts.start_frame
             start_frame_description = facts.start_frame_description
-            # i2v 硬切段的起点描述必须与首写同源（#385）：不传会在组装口被点名
-            # 拒绝——首写能写、改词不能改，两条路径就在同一个请求契约上分家了。
+            # i2v 硬切段的起点描述必须与首写同源（#385）：不传则组装口不出起点
+            # 块——首写能写、改词看不到起点，两条路径就在同一个请求契约上分家了。
             segment_start_descriptions = (
                 segment_start_descriptions_for(directory, plan)
                 if plan.mode == "i2v" else None)
@@ -7867,15 +8099,18 @@ class JobRunner:
     def _director_firstframe_gate(
         self, session_id: str,
     ) -> list[ActionItemOut] | None:
-        """i2v 多段阶段 2 的「先图后词」闸门：还缺什么待办，返回什么；齐了返回 None。
+        """i2v 多段阶段 2 的双门收尾（#428 两道门分列）：还缺什么待办，返回什么；齐了返回 None。
 
-        判据全在盘上（段首帧词、段图、读图后写出的段词）与快照的审批记录：
-        - 没有审批记录的硬切段 → 挂 ``director_firstframe_review``；
-        - 已 approve 但段图还没交 → 挂（或已在等的）``director_segment_image``；
-        - 审批仍 pending → 等；
+        两条门各管一类事实，失败待办的 ``reason`` 点名是哪一条，不合成一条：
+        - 帧词批准门（文字裁定事实）：没有审批记录的硬切段 → 挂
+          ``director_firstframe_review``，reason 点名「帧词批准门」；
+        - 先图后词闸（图存在性事实）：已 approve 但段图还没交 → 挂（或已在等的）
+          ``director_segment_image``，reason 点名「先图后词闸」；
+        - 审批仍 pending → 等（该卡本身即批准门的待办）；
         - 最近一次是 revise（重出作业失败/被取消）→ 重新挂审批，不让会话死在一张
           已决议的卡上。
 
+        判据全在盘上（段首帧词、段图）与快照的审批记录。
         返回 ``None`` 表示闸门全部放行（可以打包）；返回``[]`` 表示仍需等待但这次
         没有新待办要挂。两者语义不同，调用方不能把它当同一个真假值用。
         """
@@ -7923,7 +8158,9 @@ class JobRunner:
                     item_id=uuid.uuid4().hex,
                     kind=step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
                     status="pending", created_at=_now(),
-                    segment_index=segment.index))
+                    segment_index=segment.index,
+                    reason="帧词批准门未通过：本段首帧词未经人批准（文字裁定事实），"
+                           "批准后才允许写该段运动词。"))
                 continue
             if str(review.get("status")) == "pending":
                 blocking = True
@@ -7936,7 +8173,9 @@ class JobRunner:
                             item_id=uuid.uuid4().hex,
                             kind=step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE,
                             status="pending", created_at=_now(),
-                            segment_index=segment.index))
+                            segment_index=segment.index,
+                            reason="先图后词闸未通过：本段首帧图还没交回"
+                                   "（图存在性事实），交图后才写该段运动词。"))
                 continue
             # 最近一次是 revise：重出没落地（作业失败/取消）。再挂一次审批——用户
             # 可以再审一次或重新提意见，会话不能停在一张已决议、没有出路的卡上。
