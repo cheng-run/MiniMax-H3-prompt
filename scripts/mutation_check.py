@@ -4659,6 +4659,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「配置面零旧圆桌键」守卫必须咬住（#435）",
     ),
     Mutation(
+        "shipped_config_roundtable_key_regrows",
+        # 出货 agent.yaml 写回旧圆桌死键：导入期 Config 构造即 ConfigError，
+        # 出货配置漂移守卫（test_shipped_config_passes_validation）必须当场红。
+        "config/agent.yaml",
+        "  max_clarification_rounds: 3  # 起步前置澄清最多问几个问题（0 = 关闭澄清）\n",
+        "  max_clarification_rounds: 3  # 起步前置澄清最多问几个问题（0 = 关闭澄清）\n"
+        "  roundtable_max_rounds: 2   # 变异：旧圆桌配置键回流出货配置（2026-12-16）\n",
+        ("tests/test_config_schema.py::test_shipped_config_passes_validation",),
+        "出货 config 留旧圆桌死键＝start_web 启动 import 期就 ConfigError、"
+        "工作台打不开（2026-12-16 实测）——出货配置漂移守卫必须咬住",
+    ),
+    Mutation(
         "legacy_frontend_chain_label_regrows",
         # 前端生产代码重新认旧链链名：前端旧链展示面扫描当场红。
         "frontend/src/features/sessions/progress.ts",

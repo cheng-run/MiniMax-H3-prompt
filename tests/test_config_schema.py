@@ -17,7 +17,8 @@ import pytest
 import yaml
 
 from minimax_h3_prompt import config as config_module
-from minimax_h3_prompt.config import CONFIG_PATH, Config, validate_schema
+from minimax_h3_prompt.config import (
+    CONFIG_PATH, Config, validate_agent_semantics, validate_schema)
 from minimax_h3_prompt.errors import ConfigError
 
 
@@ -58,9 +59,15 @@ def test_empty_sections_and_none_values_are_allowed():
 
 
 def test_shipped_config_passes_validation():
-    """盘点一遍出货文件：加新键必须同步 ``_KNOWN_*``，否则这里先红。"""
+    """盘点一遍出货文件：schema 改了漏改 ``config/agent.yaml`` 必须在这里先红。
+
+    2026-12-16 实测：``roundtable_max_rounds`` 已从 ``_KNOWN_SECTIONS`` 删掉但
+    ``config/agent.yaml`` 仍留着它，``start_web.py`` 在 import 期就抛
+    ``ConfigError``、工作台打不开。这里直接对出货文件跑 ``validate_agent_semantics``
+    （与 ``Config.__init__`` 构造期同口径，不只 schema），把漂移钉在用例层。
+    """
     raw = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
-    validate_schema(raw)
+    validate_agent_semantics(raw)
     assert "provider" not in (raw.get("models", {}).get("vision") or {}), (
         "出货 agent.yaml 又写回了视觉档 provider：它已退役，写了会报错")
 

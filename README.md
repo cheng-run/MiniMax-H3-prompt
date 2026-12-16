@@ -214,7 +214,7 @@ director：帧网格段规划 → 导演包 → 逐段数帧验收 → 最终包
 
 | 文件 | 管什么 |
 |---|---|
-| `config/agent.yaml` | 模型（`models.primary` / `models.vision`）、成本单价、`max_qa_iterations`、`roundtable_max_rounds`、`max_clarification_rounds`、`sessions_root`、导演台打包参数（画布/参考图尺寸/ComfyUI 输出目录/帧容差） |
+| `config/agent.yaml` | 模型（`models.primary` / `models.vision`）、成本单价、`max_qa_iterations`、`max_clarification_rounds`、`sessions_root`、导演台打包参数（画布/参考图尺寸/ComfyUI 输出目录/帧容差） |
 | `config/workflow.yaml` | 多参登记工作流名与槽位数（V2：图 9 / 视频 3 / 音频 3）；`refs_per_segment`（默认 9，且不会超过官方 9 图上限） |
 | `config/library.yaml` | 多参素材库根目录（默认 `D:\素材库`，必须是绝对路径） |
 | `config/image.yaml` | 资产图四档生图模型（人物 `qwen`、道具/场景 `z_image`，另有 `moss` / `krea2` 可选）＋关键帧档 `frame`（默认 `qwen`） |
