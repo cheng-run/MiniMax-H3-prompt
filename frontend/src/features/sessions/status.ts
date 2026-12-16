@@ -84,63 +84,7 @@ export function stepLabel(step: string | null | undefined): string | null {
   return STEP_LABELS[step] ?? null
 }
 
-// 内部节点名 → 中文标签的**唯一映射**（#272）：节点名来自 `job.progress` 的
-// `node`，取值与后端 `graph.pipeline._STAGE1_CHAIN` / `_MAIN_STREAM_STAGE1_CHAIN`
-// 及各 `*_NODE` 常量同源。未知节点一律回退原名（不隐藏），所以这张表只补
-// 「认得出来的」。整片组装两节点（``prompt_engineer`` / ``finalize``）已随
-// #410 全删，标签同批摘除——留着只会让已完成会话的旧进度事件还翻得出中文名，
-// 看起来像这两个节点还在管线里。
-const NODE_LABELS: Record<string, string> = {
-  producer: '制片',
-  director: '导演',
-  screenwriter: '编剧',
-  parallel_designers: '人物与场景设计',
-  art_director: '美术指导',
-  parallel_image_prompts: '资产图提示词',
-  storyboard: '分镜',
-  parallel_visual: '视听设计',
-  fl2va_frame_prompts: '首尾帧提示词',
-  // 新主干链（#406/#407）：镜头表定版 → QC 三门 → 逐镜写词，节点名与
-  // ``_MAIN_STREAM_STAGE1_CHAIN`` 同源；缺标签时进度行只剩英文原名。
-  mainstream_shots: '镜头表定版',
-  qc_pre: 'QC 前检',
-  qc_post: 'QC 词检',
-  qc_sequence: 'QC 序列检',
-  per_shot_prompts: '逐镜写词',
-  asset_write: '素材出词',
-  asset_proofread: '素材校对',
-  asset_reword: '素材改词',
-  asset_restore: '恢复原文',
-  segment_plan: '分段规划',
-  segment_assemble: '拼接',
-  director_plan: '段规划',
-  director_firstframe_batch: '批量段首帧词',
-  director_segment_write: '段写词',
-  director_pack: '打包',
-  director_delivery: '交付归档',
-}
-
-// 带段号的节点名（`segment_write-01`、`director_tailframe-03`）：段号进标签，
-// 让人看得出「卡在第几段」。模式与后端拼节点名的那几处逐字对应。
-const SUFFIXED_NODE_LABELS: { pattern: RegExp; label: (number: number) => string }[] = [
-  { pattern: /^segment_write-(\d+)$/, label: (number) => `第 ${number} 段写词` },
-  { pattern: /^segment_validate-(\d+)$/, label: (number) => `第 ${number} 段校验` },
-  { pattern: /^director_firstframe-(\d+)$/, label: (number) => `第 ${number} 段首帧词` },
-  { pattern: /^director_tailframe-(\d+)$/, label: (number) => `第 ${number} 段尾帧词` },
-  { pattern: /^director_finalize-(\d+)$/, label: (number) => `第 ${number} 段收尾` },
-]
-
-/** 进度节点 → 给人看的名字；未知节点回退原名（不隐藏，否则界面像卡死了）。 */
-export function nodeLabel(node: string): string {
-  const exact = NODE_LABELS[node]
-  if (exact) {
-    return exact
-  }
-  for (const { pattern, label } of SUFFIXED_NODE_LABELS) {
-    const match = pattern.exec(node)
-    if (match) {
-      return label(Number(match[1]))
-    }
-  }
-  return node
-}
+// 内节点名 → 中文标签的那张手抄表已删除（#415 / spec #414 共享章）：节点清单的唯一
+// 真源在后端链定义（``node_manifest``），经 ``GET /api/v1/pipeline-nodes`` 下发进契约，
+// 前端只渲染（见 ``nodeLabels.ts``）。手抄表必然漂移——改词节点 ``director_rewrite-NN``
+// 一直显示英文原名就是因为它只加进了后端、没同步这张表。

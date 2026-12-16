@@ -93,6 +93,133 @@ const settingsHandler = http.get('http://localhost/api/v1/settings', () =>
   }),
 )
 
+// 节点清单（#415 / spec #414）：详情页每次挂载都会拉一次，用来把 `job.progress.node`
+// 翻成中文。默认桩只放几枚进度用例会打到的节点，其余用例需要具体节点时自己
+// server.use 覆盖成更全的表——**标签只在服务端**，前端不再有第二份。
+const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-nodes', () =>
+  HttpResponse.json({
+    nodes: [
+      {
+        code: 'producer',
+        label: '制片',
+        modes: ['base', 'ref', 'director'],
+        chain: 'stage1_legacy',
+        children: [],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'director',
+        label: '导演',
+        modes: ['base', 'ref', 'director'],
+        chain: 'stage1_legacy',
+        children: [],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'screenwriter',
+        label: '编剧',
+        modes: ['base', 'ref', 'director'],
+        chain: 'stage1_legacy',
+        children: [],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'storyboard',
+        label: '分镜',
+        modes: ['base', 'ref', 'director'],
+        chain: 'stage1_legacy',
+        children: [],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'parallel_visual',
+        label: '视听设计',
+        modes: ['base', 'ref', 'director'],
+        chain: 'stage1_legacy',
+        children: ['cinematographer', 'reference_consistency'],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'segment_write',
+        label: '第 {n} 段写词',
+        modes: ['base', 'ref'],
+        chain: 'segment',
+        children: [],
+        skip_when: '',
+        per_segment: true,
+      },
+      {
+        code: 'segment_validate',
+        label: '第 {n} 段校验',
+        modes: ['base', 'ref'],
+        chain: 'segment',
+        children: [],
+        skip_when: '',
+        per_segment: true,
+      },
+      {
+        code: 'director_plan',
+        label: '段规划',
+        modes: ['director'],
+        chain: 'director',
+        children: [],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'director_segment_write',
+        label: '段写词',
+        modes: ['director'],
+        chain: 'director',
+        children: [],
+        skip_when: '',
+        per_segment: false,
+      },
+      {
+        code: 'director_firstframe',
+        label: '第 {n} 段首帧词',
+        modes: ['director'],
+        chain: 'director',
+        children: [],
+        skip_when: '',
+        per_segment: true,
+      },
+      {
+        code: 'director_tailframe',
+        label: '第 {n} 段尾帧词',
+        modes: ['director'],
+        chain: 'director',
+        children: [],
+        skip_when: '',
+        per_segment: true,
+      },
+      {
+        code: 'director_finalize',
+        label: '第 {n} 段收尾',
+        modes: ['director'],
+        chain: 'director',
+        children: [],
+        skip_when: '',
+        per_segment: true,
+      },
+      {
+        code: 'director_rewrite',
+        label: '第 {n} 段改词',
+        modes: ['director'],
+        chain: 'director',
+        children: [],
+        skip_when: '',
+        per_segment: true,
+      },
+    ],
+  }),
+)
+
 // MSW 服务器：默认只放行引导端点、空会话列表、健康资源、空澄清问题、最小画布档表
 // 与四份设置配置，其余请求由测试用 server.use(...) 逐条注入。
 export const server = setupServer(
@@ -102,4 +229,5 @@ export const server = setupServer(
   emptyClarificationsHandler,
   minimalCanvasPresetsHandler,
   settingsHandler,
+  minimalPipelineNodesHandler,
 )

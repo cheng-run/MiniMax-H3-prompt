@@ -154,6 +154,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pipeline-nodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Pipeline Nodes
+         * @description 节点清单（只读：现取链常量与标签表，不建会话、不落盘）。
+         */
+        get: operations["list_pipeline_nodes_api_v1_pipeline_nodes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -894,6 +914,37 @@ export interface components {
             started_at: string;
             /** Status */
             status: string;
+        };
+        /**
+         * PipelineNodeOut
+         * @description 一个进度节点（``node_manifest.NodeSpec`` 的投影）。
+         *
+         *     ``per_segment`` 为真时 ``label`` 是带 ``{n}`` 占位的模板（进度事件里的节点名带
+         *     两位段号，如 ``segment_write-02``）；前端按段号展开，不在两边各写一份正则。
+         */
+        PipelineNodeOut: {
+            /** Chain */
+            chain: string;
+            /** Children */
+            children: string[];
+            /** Code */
+            code: string;
+            /** Label */
+            label: string;
+            /** Modes */
+            modes: string[];
+            /** Per Segment */
+            per_segment: boolean;
+            /** Skip When */
+            skip_when: string;
+        };
+        /**
+         * PipelineNodesOut
+         * @description 节点清单：链定义导出的全部节点（顺序即进度条的展示顺序）。
+         */
+        PipelineNodesOut: {
+            /** Nodes */
+            nodes: components["schemas"]["PipelineNodeOut"][];
         };
         /**
          * ProblemDetail
@@ -2153,6 +2204,71 @@ export interface operations {
             };
             /** @description Range 越界、语法非法或多段（problem+json）；带 Content-Range: bytes *\/<len> */
             416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 请求参数校验失败（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_pipeline_nodes_api_v1_pipeline_nodes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineNodesOut"];
+                };
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 资源不存在（problem+json） */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

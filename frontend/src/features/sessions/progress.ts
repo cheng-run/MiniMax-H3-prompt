@@ -1,6 +1,6 @@
 import type { ActionItemOut, ArtifactInfo, RefOut, SegmentOut, SessionDetail } from '@/api/client'
 
-import { nodeLabel } from './status'
+import type { NodeLabelLookup } from './nodeLabels'
 
 // 概览分区顶部的步骤带（#272）：把「这条路线一共要经过哪些步骤、现在到哪一步」
 // 从快照与流上进度算成一份**纯数据**。没有 DOM、没有定时器、没有全局状态——
@@ -56,6 +56,8 @@ export interface ProgressInput {
   /** 参考素材台账摘要（`brief.refs`）：素材循环的 `n` 从这里数 Picture。 */
   refs: RefOut[]
   progress: JobProgressView | null
+  /** 节点名 → 中文标签的查询口（来自契约 `/api/v1/pipeline-nodes`，见 nodeLabels.ts）。 */
+  nodeLabels: NodeLabelLookup
   /** 计算已耗时的「现在」（epoch ms）；由调用方给，保持函数纯。 */
   now: number
 }
@@ -459,8 +461,9 @@ function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
   const completed = input.status === 'completed'
   return {
     steps,
-    nodeLabel: !completed && progress?.node ? nodeLabel(progress.node) : null,
-    previousLabel: !completed && progress?.previousNode ? nodeLabel(progress.previousNode) : null,
+    nodeLabel: !completed && progress?.node ? input.nodeLabels(progress.node) : null,
+    previousLabel:
+      !completed && progress?.previousNode ? input.nodeLabels(progress.previousNode) : null,
     elapsedMs,
   }
 }

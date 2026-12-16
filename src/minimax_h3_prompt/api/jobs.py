@@ -158,6 +158,9 @@ SEGMENT_STEP_DONE = "done"
 # 只是「pending 的下一步」比 base/ref 多：按需词、段首图、尾帧词都发生在等视频之前。
 # 这些名字只进分派，不进 job 记录——判据依旧是**已落盘的段状态与词文件**。
 DIRECTOR_STEP_FIRSTFRAME = "director_firstframe"
+# 批量补齐段首帧词（#386）：它是一次独立 job 的进度节点名（不带段号），与上面
+# 逐段的 ``director_firstframe-NN`` 分属两种呈现，别合并成一个常量。
+DIRECTOR_FIRSTFRAME_BATCH_NODE = "director_firstframe_batch"
 DIRECTOR_STEP_SEGMENT_IMAGE = "director_segment_image"
 DIRECTOR_STEP_TAILFRAME = "director_tailframe"
 DIRECTOR_STEP_WAIT_VIDEO = "director_wait_video"
@@ -316,6 +319,9 @@ _BRANCH_DIRECTOR_DELIVERY = step_machine.ACTION_DIRECTOR_DELIVERY
 _BRANCH_MAINSTREAM_SHOT_REVIEW = step_machine.ACTION_MAINSTREAM_SHOT_REVIEW
 _BRANCH_MAINSTREAM_PROMPT_REVIEW = step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW
 _JOB_KIND_MAINSTREAM = "mainstream_continue"
+# 新主干续段 job 的进度节点名（#407）：镜头表审/词终审决议后的写镜与收尾都跑它。
+# 与 job kind 同值但用途不同（一个是任务账、一个是进度事件），别把两处合成一处。
+MAINSTREAM_CONTINUE_NODE = "mainstream_continue"
 
 
 def _asset_step_of(
@@ -4206,7 +4212,7 @@ class JobRunner:
         segments = self._director_hard_cut_segments(plan)
         if not segments:
             return []
-        node = "director_firstframe_batch"
+        node = DIRECTOR_FIRSTFRAME_BATCH_NODE
         self._emit_progress(
             session_id, job_id, node, "started",
             stage=step_machine.STEP_STAGE2)
@@ -6232,7 +6238,7 @@ class JobRunner:
         if path.is_file():
             return {"number": number, "skipped": True}
         _plan, segment = self._director_plan_segment(directory, number)
-        node = f"director_firstframe-{number:02d}"
+        node = f"{DIRECTOR_STEP_FIRSTFRAME}-{number:02d}"
         self._emit_progress(
             session_id, job_id, node, "started",
             stage=step_machine.STEP_SEGMENTING)
@@ -6317,7 +6323,7 @@ class JobRunner:
         if not path.is_file():
             raise RuntimeError(
                 f"第 {number} 段的段首帧词文件不见了：没有可修订的底稿")
-        node = f"director_firstframe-{number:02d}"
+        node = f"{DIRECTOR_STEP_FIRSTFRAME}-{number:02d}"
         self._emit_progress(
             session_id, job_id, node, "started",
             stage=step_machine.STEP_STAGE2)
@@ -6403,7 +6409,7 @@ class JobRunner:
             raise RuntimeError(f"会话文件读不到：{session_id}")
         brief = self._stage1_brief(session)
         state = dict(session.stage_state)
-        node = "mainstream_continue"
+        node = MAINSTREAM_CONTINUE_NODE
         self._emit_progress(session_id, job_id, node, "started",
                             stage=step_machine.STEP_STAGE1)
         self._write_active_job(session_id, job_id, node)
@@ -7075,7 +7081,7 @@ class JobRunner:
         if path.is_file():
             return {"number": number, "skipped": True}
         start_image = self._director_start_image(directory, plan, segment)
-        node = f"director_tailframe-{number:02d}"
+        node = f"{DIRECTOR_STEP_TAILFRAME}-{number:02d}"
         self._emit_progress(
             session_id, job_id, node, "started",
             stage=step_machine.STEP_SEGMENTING)
@@ -7147,7 +7153,7 @@ class JobRunner:
         _plan, segment = self._director_plan_segment(directory, number)
         actual, _verdict = self._judge_director_segment_video(
             session_id, number, resource.path)
-        node = f"director_finalize-{number:02d}"
+        node = f"{DIRECTOR_STEP_FINALIZE}-{number:02d}"
         self._emit_progress(
             session_id, job_id, node, "started",
             stage=step_machine.STEP_SEGMENTING)

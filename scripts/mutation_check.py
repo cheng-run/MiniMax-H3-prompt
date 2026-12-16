@@ -3941,6 +3941,39 @@ MUTATIONS: tuple[Mutation, ...] = (
         "整片组装回流 _LINEAR_CHAIN＝已删链位复活——"
         "「新链序钉合」这条守卫必须咬住（#411）",
     ),
+    Mutation(
+        "node_manifest_drops_emitted_node",
+        # 清单漏一个真正会发给进度事件的节点名：前端又只剩英文原名（#415 的原始缺陷）。
+        "src/minimax_h3_prompt/node_manifest.py",
+        '    "asset_write": "素材出词",\n',
+        '    "asset_writ": "素材出词",\n',
+        ("tests/test_node_manifest.py"
+         "::test_every_emitted_progress_node_is_in_the_manifest",),
+        "清单漏登记 jobs 真正发出的节点＝进度条又显示英文原名——"
+        "「发出节点反查」这条守卫必须咬住（#415）",
+    ),
+    Mutation(
+        "node_manifest_per_segment_flag_off",
+        # 带段号节点没标 per_segment：前端不展开模板，进度条显示 ``segment_write-02``。
+        "src/minimax_h3_prompt/node_manifest.py",
+        '    add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=True))\n',
+        '    add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=False))\n',
+        ("tests/test_node_manifest.py"
+         "::test_per_segment_nodes_are_flagged_for_template_expansion",),
+        "带段号节点漏标 per_segment＝段号模板不展开、进度条又回英文原名（#415）",
+    ),
+    Mutation(
+        "frontend_regrows_handwritten_node_labels",
+        # 在前端生产代码里塞回一张「节点代码 → 中文标签」的手抄表：标签双写复活。
+        "frontend/src/features/sessions/status.ts",
+        "/** 进度阶段 → 给人看的步骤名；未知/缺席返回 null（不猜）。 */",
+        "const NODE_LABELS = { producer: '制片' }\n\n"
+        "/** 进度阶段 → 给人看的步骤名；未知/缺席返回 null（不猜）。 */",
+        ("tests/test_node_manifest.py"
+         "::test_frontend_has_no_handwritten_node_label_table",),
+        "前端重新手抄节点标签表＝两份真相必然漂移（改词节点显示英文原名的成因）——"
+        "「前端零手写节点表」这条守卫必须咬住（#415）",
+    ),
 )
 
 

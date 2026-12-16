@@ -7,6 +7,7 @@ import {
   pendingCountsByTarget,
   type ProgressInput,
 } from './progress'
+import type { NodeLabelLookup } from './nodeLabels'
 
 const start = Date.UTC(2026, 10, 14, 2, 0, 0)
 
@@ -80,6 +81,27 @@ function artifact(kind: string, name: string): ProgressInput['artifacts'][number
   }
 }
 
+/** 节点清单来自契约（#415）：这里给一份与契约同形的夹具，不再依赖前端手抄表。 */
+const nodeLabels: NodeLabelLookup = (node) => {
+  const exact: Record<string, string> = {
+    producer: '制片',
+    storyboard: '分镜',
+    director: '导演',
+    parallel_visual: '视听设计',
+  }
+  if (exact[node]) {
+    return exact[node]!
+  }
+  const match = /^(.+)-(\d+)$/.exec(node)
+  if (match && match[1] === 'segment_write') {
+    return `第 ${Number(match[2])} 段写词`
+  }
+  if (match && match[1] === 'segment_validate') {
+    return `第 ${Number(match[2])} 段校验`
+  }
+  return node
+}
+
 function input(overrides: Partial<ProgressInput> = {}): ProgressInput {
   return {
     route: 'base',
@@ -92,6 +114,7 @@ function input(overrides: Partial<ProgressInput> = {}): ProgressInput {
     segments: [],
     refs: [],
     progress: null,
+    nodeLabels,
     now: start,
     ...overrides,
   }

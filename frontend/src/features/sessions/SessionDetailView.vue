@@ -8,6 +8,7 @@ import {
   ApiError,
   cancelSessionJob,
   getSession,
+  listPipelineNodes,
   startSessionJob,
   type ArtifactInfo,
 } from '@/api/client'
@@ -33,6 +34,7 @@ import { canvasFact, filmSizeFact } from './facts'
 import FrameSubmissionCard from './FrameSubmissionCard.vue'
 import FrameSubmissionReceipt from './FrameSubmissionReceipt.vue'
 import { newIdempotencyKey } from './keys'
+import { createNodeLabel } from './nodeLabels'
 import {
   buildProgress,
   pendingAction,
@@ -44,7 +46,7 @@ import ProgressBand from './ProgressBand.vue'
 import { isRefSettled } from './refCapacity'
 import ReviewTab from './ReviewTab.vue'
 import SegmentsTab from './SegmentsTab.vue'
-import { canDeleteSession, nodeLabel, statusLabel, statusTone, stepLabel } from './status'
+import { canDeleteSession, statusLabel, statusTone, stepLabel } from './status'
 import { SESSION_STREAM_FETCH, useSessionStream } from './useSessionStream'
 
 // 工作台单页（D4 spec §4）：四分区是页内 tab、不进 URL，刷新回概览。
@@ -70,6 +72,14 @@ const { data, isPending, isError, error } = useQuery({
   enabled: computed(() => sessionId.value.length > 0),
   retry: false,
 })
+
+// 节点清单来自契约（#415）：进度条的节点中文名只从这里翻译，前端没有手抄表。
+// 清单是全局常量、与会话无关，和详情分开查——它在没拉到会话时也能先把标签备好。
+const { data: pipelineNodes } = useQuery({
+  queryKey: ['pipeline-nodes'],
+  queryFn: listPipelineNodes,
+})
+const nodeLabels = computed(() => createNodeLabel(pipelineNodes.value?.nodes ?? []))
 
 const BASE_TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: '概览与进度' },
@@ -267,6 +277,7 @@ const progressView = computed<ProgressView>(() => {
     segments: detail.segments ?? [],
     refs: detail.brief.refs ?? [],
     progress: streamProgress.value,
+    nodeLabels: nodeLabels.value,
     now: now.value,
   })
 })
@@ -421,7 +432,7 @@ const canRetry = computed(
 // 业务状态（业务状态永远来自快照）。节点名翻成中文再显示（#272），与步骤带同一份
 // 映射；未知节点回退原名，不隐藏。
 const runningNode = computed(() =>
-  status.value === 'running' && currentNode.value ? nodeLabel(currentNode.value) : null,
+  status.value === 'running' && currentNode.value ? nodeLabels.value(currentNode.value) : null,
 )
 // 步骤标签来自同一条进度事件（stage）：素材循环期间这里显示「素材循环」，
 // 而状态徽章仍是七态之一（D7 §5.1：SSE 与徽章都不新增分支）。
@@ -471,7 +482,7 @@ const stopReason = computed(() => {
   if (status.value === 'cancelled') {
     const node = job?.cancelled_at_node
     return node
-      ? `原因：你在「${nodeLabel(node)}」这一步之后取消了它。`
+      ? `原因：你在「${nodeLabels.value(node)}」这一步之后取消了它。`
       : '原因：你取消了这次运行。'
   }
   return '原因：服务重启或连接中断导致这次运行被标记为中断，服务端没有记录具体原因。'

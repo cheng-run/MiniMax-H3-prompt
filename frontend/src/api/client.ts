@@ -33,6 +33,10 @@ export type SettingsFile = components['schemas']['SettingsFile']
 export type SettingsList = components['schemas']['SettingsList']
 export type SettingsPutResponse = components['schemas']['SettingsPutResponse']
 export type RollbackItem = components['schemas']['RollbackItem']
+// 节点清单（#415 / spec #414）：进度条节点名、中文标签、所属模式、并行子项与条件
+// 跳过判据全部来自后端链定义，前端只渲染、不手抄（形状同样来自契约）。
+export type PipelineNode = components['schemas']['PipelineNodeOut']
+export type PipelineNodes = components['schemas']['PipelineNodesOut']
 
 /**
  * 统一 API 错误。组件只处理这一种错误，不各自识别 FastAPI 默认的 ``detail``。
@@ -329,6 +333,19 @@ export async function listClarificationQuestions(topic: string, limit?: number):
  */
 export async function listCanvasPresets(): Promise<CanvasPresets> {
   const { data } = await apiClient.GET('/api/v1/canvas-presets')
+  if (data === undefined) {
+    throw new ApiError(0, null)
+  }
+  return data
+}
+
+/**
+ * 取节点清单（#415 / spec #414）：进度条节点名与中文标签的唯一来源。
+ *
+ * 只读、与会话无关；前端据它把 `job.progress.node` 翻成中文，不再维护手抄标签表。
+ */
+export async function listPipelineNodes(): Promise<PipelineNodes> {
+  const { data } = await apiClient.GET('/api/v1/pipeline-nodes')
   if (data === undefined) {
     throw new ApiError(0, null)
   }
