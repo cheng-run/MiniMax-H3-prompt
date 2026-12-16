@@ -1,26 +1,18 @@
 """高质量判据清单的唯一可写来源（#402，父 spec #400）。
 
-为什么要有这个模块：判据清单要同时进**导演阐述**（定骨架）与**创意圆桌**（三方
-评审口径、主持人核对锁定决策）。按 AGENTS.md「同一语义只许一处口径」，清单不能在
-`prompts/director.md` 与 `graph/roundtable.py` 各抄一份——抄一份改一份漏一份，正是
-spec #400 要堵的形态（判据来源与逐项清单见父票 #400 的调研记录）。
+为什么要有这个模块：判据清单要进**导演阐述**（定骨架）。按 AGENTS.md「同一语义
+只许一处口径」，清单不能在 ``prompts/director.md`` 里另抄一份——抄一份改一份漏
+一份，正是 spec #400 要堵的形态（判据来源与逐项清单见父票 #400 的调研记录）。
 
-三个消费方：
-
-- ``agents.load_role_prompt`` 把导演角色提示词里的 ``{{QUALITY_CRITERIA}}`` 替换成
-  ``render_checklist()``（#312 起本仓的惯例：文本住 Python 真源，.md 只留占位符）；
-- ``graph.roundtable`` 的创意圆桌三方 persona 各取 ``PERSONA_CRITERIA`` 的一句判据句
-  ——Q18 明确否决让发言者背完整生产提示词（成本翻倍且纪律互相冲突）；
-- 创意圆桌主持人收束时用 ``missing_criteria`` 核对锁定决策：缺项续轮并点名，最后一轮
-  把 ``render_audit`` 的「【判据核对】」附在锁定决策末尾，不静默放行。
+唯一消费方（#435 收口）：``agents.load_role_prompt`` 把导演角色提示词里的
+``{{QUALITY_CRITERIA}}`` 替换成 ``render_checklist()``（#312 起本仓的惯例：文本住
+Python 真源，.md 只留占位符）。原创意圆桌的第二消费面（persona 判据句与主持人
+核对）已随子图本体删除；替代判据是导演阐述前置与 QC 三门人终审（#407）。
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-# 锁定决策里那段核对结果的标题。检测与追加都认这一行，改它要连测试一起改。
-AUDIT_HEADER = "【判据核对】"
-
 
 @dataclass(frozen=True)
 class Criterion:
@@ -67,54 +59,9 @@ CRITERIA: tuple[Criterion, ...] = (
     )),
 )
 
-# 创意圆桌三方各带一句判据句（Q18：只带判据，不背各自完整生产提示词）。
-# 分工按角色职责：制片看交付与成本、导演看基调与节奏、编剧看逻辑与动机。
-PERSONA_CRITERIA: dict[str, str] = {
-    "producer": (
-        "判据句（可拍性·类型完成度）：场景是否集中、预算是否友好、"
-        "类型规则是否玩熟且有新意；缺哪项就在表态里点名，空泛评价不算表态。"
-    ),
-    "director": (
-        "判据句（节奏·主题）：是否张弛有度、场场有推进，立意是否从故事里长出来；"
-        "缺哪项就在表态里点名，空泛评价不算表态。"
-    ),
-    "screenwriter": (
-        "判据句（结构·人物·台词）：每场是否有转向、关键动作能否指回触发点、"
-        "动机是否可信、台词是否有潜台词；缺哪项就在表态里点名，空泛评价不算表态。"
-    ),
-}
-
-
 def render_checklist() -> str:
     """渲染整份清单：一行一项判据，条目用「；」连接。"""
     return "\n".join(
         f"{criterion.label}：" + "；".join(criterion.items) + "。"
         for criterion in CRITERIA
     )
-
-
-def missing_criteria(text: str) -> tuple[str, ...]:
-    """锁定决策里没被提到的判据名（按清单顺序返回）。
-
-    判据名是主持人被要求逐项点名的词（如「结构：已核对」），按子串判定足够且不
-    依赖模型格式；没提＝没结论，交给主持人续轮或最后一轮点名。
-    """
-    return tuple(criterion.label for criterion in CRITERIA
-                 if criterion.label not in text)
-
-
-def render_audit(text: str) -> str:
-    """按锁定决策文本生成「【判据核对】」段：每项标已核对或缺项。"""
-    missing = set(missing_criteria(text))
-    lines = [AUDIT_HEADER]
-    for criterion in CRITERIA:
-        status = "缺项（锁定决策未覆盖）" if criterion.label in missing else "已核对"
-        lines.append(f"- {criterion.label}：{status}")
-    return "\n".join(lines)
-
-
-def ensure_audit(text: str) -> str:
-    """锁定决策末尾没有核对段时补上（模型自己写过就不重复追加）。"""
-    if AUDIT_HEADER in text:
-        return text
-    return f"{text.rstrip()}\n\n{render_audit(text)}"

@@ -23,7 +23,8 @@ from fastapi.testclient import TestClient
 from minimax_h3_prompt import model_factory
 from minimax_h3_prompt.api import jobs as jobs_module
 from minimax_h3_prompt.api.app import create_app
-from minimax_h3_prompt.brief_parser import Brief
+from minimax_h3_prompt.brief_parser import Brief, is_mainstream_brief
+from minimax_h3_prompt.director.pack import DirectorPackSettings
 from minimax_h3_prompt.director.planning import plan_path
 from minimax_h3_prompt.director.prompts import segment_path
 from minimax_h3_prompt.graph import pipeline
@@ -31,8 +32,13 @@ from minimax_h3_prompt.session_store import SESSION_FILENAME
 from workbench_client import workbench_client
 from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
+# #435 续跑经统一链两卡已批后落到 packing：打包会读 director_settings，
+# 补上与 #428/#430 同形的打包设置（桩管线测试不建真实 Config）。
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0,
+    director_settings=lambda: DirectorPackSettings(
+        width=736, height=1280, ref_max_size=864, ref_image_size="match"),
+    director_frame_tolerance=lambda: 5)
 ENV = "MINIMAX_FAKE_PIPELINE"
 
 # 新链镜头表回复：带动作的镜行（PRE 门的动作缺失是阻断项，无动作的桩行会在
@@ -56,7 +62,7 @@ _PER_SHOT_REPLY = (
 
 
 def _director_body(director_mode: str = "t2v", **extra) -> dict:
-    """导演台创建体：t2v 必带 pipeline=mainstream 才走本票放行面。"""
+    """导演台创建体（#435 删开关后无需显式 pipeline 字段）。"""
     body = {
         "mode": "director",
         "variant": "T2VA",
@@ -64,7 +70,6 @@ def _director_body(director_mode: str = "t2v", **extra) -> dict:
         "plot": "雨夜街口的追逐",
         "director_mode": director_mode,
         "director_node_id": "node-42",
-        "pipeline": "mainstream",
         "canvases": {},
     }
     body.update(extra)
@@ -156,43 +161,17 @@ def test_create_other_director_modes_with_mainstream_switch_still_rejected(
 
 
 def test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps():
-    """选链现推认新主干链；导演台图外步（规划/写段）不进主链图。
-
-    图外步不进链是本票的硬约束：``director_plan`` 与 ``director_segment_write``
-    若被塞进 ``_stage1_chain_for`` 的返回，进度分母与阶段 1 截断语义会一起错位
-    （#416 的发射点现推口径要求链外步不入链）。后者的代码名取 ``api.jobs`` 常量，
-    与真实发射点同源——手抄字面量会在常量改名时静默指向旧名。
-    """
+    """#435 收口：统一链恒含帧词节点，导演台图外步（规划/写段）不进主链图。"""
     from minimax_h3_prompt.api.jobs import DIRECTOR_PLAN_NODE, DIRECTOR_WRITE_NODE
 
-    t2v = Brief(mode="director", variant="T2VA", director_mode="t2v",
-                duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
-    chain = pipeline._stage1_chain_for(t2v)
-    assert chain == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    chain = list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    assert "fl2va_frame_prompts" in chain
     assert DIRECTOR_PLAN_NODE not in chain
     assert DIRECTOR_WRITE_NODE not in chain
-
-    # i2v 一格自 #428 起同走新链（选链判据同一份，图外步仍不进主链）。
-    i2v = Brief(mode="director", variant="T2VA", director_mode="i2v",
-                duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
-    assert pipeline._stage1_chain_for(i2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-
-    # fl2v 一格自 #430 起同走新链（选链判据同一份，图外步仍不进主链）。
-    fl2v = Brief(mode="director", variant="T2VA", director_mode="fl2v",
-                 duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
-    assert pipeline._stage1_chain_for(fl2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-
-    # r2v 一格自 #432 起同走新链（选链判据同一份，素材格仍是图外步不进主链）。
-    r2v = Brief(mode="director", variant="T2VA", director_mode="r2v",
-                duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
-    assert pipeline._stage1_chain_for(r2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-
-    # 四格全入链后同一开关带到任何导演台模式都走新链（创建口拦截面只剩坏值）。
-    for mode in ():
-        other = Brief(mode="director", variant="T2VA", director_mode=mode,
-                      duration=4.0, plot="雨夜街口的追逐",
-                      pipeline="mainstream")
-        assert pipeline._stage1_chain_for(other) == list(pipeline._STAGE1_CHAIN), mode
+    for mode in ("t2v", "i2v", "fl2v", "r2v"):
+        brief = Brief(mode="director", variant="T2VA", director_mode=mode,
+                      duration=4.0, plot="雨夜街口的追逐")
+        assert is_mainstream_brief(brief) is True
 
 
 def test_node_manifest_director_t2v_entries_stay_off_main_chain():
@@ -228,7 +207,7 @@ def test_node_manifest_director_t2v_entries_stay_off_main_chain():
 def test_director_t2v_mainstream_runs_stage1_then_off_graph_stage2(workbench):
     """真实接缝全程：阶段 1 新主干链（镜头审→词终审）→ 图外规划+写段 → 打包。
 
-    规划师吃的镜头表必须来自新链的 ``mainstream_shot_table``（本票接缝 #2）：
+    规划师吃的镜头表来自统一镜头表键 ``shot_table``（#435 收口）：
     阶段 2 执行器原本只读旧链键 ``shot_table``，新链会话两键同给时规划师会
     悄悄吃旧表（两份表同名同形、内容分叉时才露馅）。本条在假管线桩上无法
     区分（桩两键同文），故走真实记录型桩断言模型确实被规划师调用过、且盘面

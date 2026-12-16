@@ -105,67 +105,27 @@ def _qa_upstream_sources(state: dict) -> dict[str, str]:
         "全片锁定卡": render_card_text(FilmLockCard.from_state(state)),
     }
 
-# 线性执行顺序（独立子任务在组合节点内并发，整图保持线性、每个节点恰好一次）
-# 阶段 1：设计 → 分镜 → 首尾帧生图提示词；整片组装出口已随 #410 全删。
-# 三场圆桌与独立声音‖配乐已下线（#409 / ADR 0045）：两条链共用同一份删除面，
-# 不留「旧链还跑圆桌」的第二口径；旧链保留的是资产图/关键帧等模式步。
-_STAGE1_CHAIN = [
-    "producer",
-    "director",
-    "screenwriter",
-    "parallel_designers",  # character ‖ background ‖ prop designers
-    "art_director",
-    "parallel_image_prompts",  # 人物 ‖ 道具 ‖ 场景 资产图生图提示词（issue #36）
-    "storyboard",
-    "parallel_visual",     # cinematographer ‖ reference_consistency
-    "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词
-]
-# 整片先写再拆的出口（原 ``_STAGE2_CHAIN``：组装＋终检）于 #410 全删：ADR 0045
-# 决定 1/4 是全称删除、没有「旧路线保留整片」的例外款，#409 已选两条链同步删，
-# 留一份旧链整片出口就是第二份口径。终检收尾只剩确定性拼装交付（``finalize``
-# 的确定性修复在各写词路径的落盘/交付点保留，见 ``output.assembler``）。
-_LINEAR_CHAIN = list(_STAGE1_CHAIN)
-
-# 新主干平行链（#406 / ADR 0045）：制片→导演→编剧→设计→美术统筹（含全片锁定登记，
-# 旧链的 ``art_director`` 节点同时登记 film_lock）→镜头表定版→逐镜全量词。
-# **expand 平行接入**：这条链与旧 ``_STAGE1_CHAIN`` 并列存在，只有
-# ``is_mainstream_brief`` 为真（开关＋base＋base 三档变体，#419 扩口）时阶段 1
-# 才走它；整片组装出口于 #410 删除（#408 已停用），新链没有阶段 2 节点：
-# 逐镜产物即最终产物。
-#
-# QC 三门（#407）：PRE 在镜头表后、逐镜写词前；POST 在逐镜词写完后；SEQUENCE
-# 随后（拼装发生在 #408 的整片组装停用之后，这里先把序列检查放在链尾——拼装
-# 出口的最终位置等 #408 定版，本票只保证三门在新链上真实执行并落盘报告）。
-#
-# 帧词条件节点（#419）：排在镜头表定版之后、画面描述核查门（PRE）之前——帧错了
-# 在最便宜的阶段被拦下（spec #414 US11）。条件判据复用 ``route_emits_frame_prompts``：
-# 工厂在不产帧时返回空更新，进度据此报「已跳过」、不静默少一格；I2VA/FL2VA 真产。
+# 统一阶段 1 链（#435 收口，ADR 0045）：旧 _STAGE1_CHAIN 与其选链开关已删，
+# 产品只剩这一条主干。资产图提示词与视听设计组照旧接在镜头表前后：ref/r2v
+# 的资产台账与帧词/段词仍消费它们；base/导演台 T2V 等路线由节点自己早退。
+# 旧 storyboard 节点已被 mainstream_shots 取代（同一分镜师角色，镜头表定期）。
+# QC 三门只对主干路线生效，ref 在节点内早退（保持其分段循环与素材台账行为）。
 _MAIN_STREAM_STAGE1_CHAIN = (
     "producer",
     "director",
     "screenwriter",
     "parallel_designers",  # 全局身份设计：人物‖背景‖道具（产一次、跨镜复用）
     "art_director",        # 美术统筹＋全片锁定登记（同一节点，ADR 0045 设计分两层）
-    "mainstream_shots",    # 镜头表定版（在写任何逐镜提示词之前）
+    "parallel_image_prompts",  # 人物‖道具‖场景 资产图生图提示词（仅素材台账路线产）
+    "mainstream_shots",    # 镜头表定版（定版后逐镜写词/分段规划只读 shot_table）
+    "parallel_visual",     # cinematographer ‖ reference_consistency
     "fl2va_frame_prompts",  # 帧词条件节点（#419）：镜头表后、PRE 门之前；T2VA 早退报跳过
     "qc_pre",              # PRE 门：镜头表检查（风险列在此落盘）
-    "per_shot_prompts",    # 逐镜全量词：每镜一条自包含提示词
+    "per_shot_prompts",    # 逐镜全量词：每镜一条自包含提示词（ref 早退）
     "qc_post",             # POST 门：逐镜词写完后的确定性项＋语义自评
     "qc_sequence",         # SEQUENCE 门：拼装前序列检查
 )
 
-
-def _stage1_chain_for(brief: Brief) -> list[str]:
-    """按 brief 选阶段 1 链（#406）：新主干开关只认 ``is_mainstream_brief`` 一处。
-
-    返回新列表（调用方会切片截断，改元组会抛错）。其余组合一律旧链——包括
-    帧变体带开关的旧会话文件（创建口已 422 拒掉，这里只兜住读回后的回退）。
-    """
-    from ..brief_parser import is_mainstream_brief
-
-    if is_mainstream_brief(brief):
-        return list(_MAIN_STREAM_STAGE1_CHAIN)
-    return list(_STAGE1_CHAIN)
 
 # 组合节点 → 它折叠的子节点名（``make_nodes`` 里的键）。**折叠这件事只声明在这里一处**：
 # ``_combined_node`` 据此组装并行组合、``_FOLDED_NODES`` 由它现推。理由是这张清单曾经**说谎**：
@@ -203,14 +163,14 @@ def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,
 
     if chain is None:
         if stage == 1:
-            # 阶段 1 按 brief 选链（#406）：新主干会话走新链，其余走旧链。
-            chain = _stage1_chain_for(brief)
+            # 统一链（#435）：旧链与选链开关已删，stage=1 恒走这一条。
+            chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         elif stage == 2:
             # 阶段 2（整片组装＋终检）于 #410 全删：传 stage=2 不再有图可建，
             # 显式失败而不是静默建成阶段 1 图冒充——调用方的旧接线会当场报出。
             raise ValueError("stage=2 已删除（#410）：整片组装出口不再存在，图只剩阶段 1")
         else:
-            chain = _LINEAR_CHAIN
+            chain = list(_MAIN_STREAM_STAGE1_CHAIN)
 
     g = StateGraph(PipelineState)
     for name in chain:
@@ -312,12 +272,9 @@ _NODE_ARTIFACTS: dict[str, tuple[str, ...]] = {
     # 三类**资产图**的生图提示词（人物/道具/场景），与「关键帧生图提示词」是两件事：
     # 前者是拿去生成资产参考图的，后者是视频首尾帧（人物/道具/场景已融合在一张里）。
     "parallel_image_prompts": ("人物资产图提示词", "道具资产图提示词", "场景资产图提示词"),
-    "storyboard": ("分镜表",),
     "parallel_visual": ("画面细化", "参考一致性素材"),
     "fl2va_frame_prompts": ("关键帧生图提示词（首/尾帧）",),
-    # 新主干两节点（#406）：不在任何设定级重跑计划的起点切片里（重跑计划只对旧链
-    # 的节点面成立，见 ``stage1_rerun_plan`` 的链上现推）——但标签表与链面必须
-    # 对齐：新链加了节点而这里没加，确认门念的替换清单就会少报（同上条纪律）。
+    # 镜头表定版（#435 统一链）：取代旧 storyboard 节点的同一产物标签。
     "mainstream_shots": ("镜头表",),
     "per_shot_prompts": ("逐镜全量描述词",),
     # QC 三门（#407）：报告是检查点要看的件，与逐镜词同批被整段重跑替换——
@@ -366,31 +323,24 @@ def stage1_rerun_plan(layer: str, *, mode: str = "base",
     「替换哪些产物」都从链上现推，不另手写——手写的清单在链变了之后不报错，只会让确认门
     少报一件产物。
 
-    链按「所选链」现推（#418）：给了 ``brief`` 就走 ``_stage1_chain_for`` 的选链判据，
-    新主干会话的切片与替换集跟着新链（镜头表/QC 三门），旧链会话与改动前逐字相同；
-    都不给时回退旧链（双链维护期保留，无判据不改行为）。显式 ``chain`` 优先于
-    ``brief``——它是给测试与特殊装配的注入点，不是第二份选链判据。层次起点落所选链
-    之外必须大声拒绝：静默回退旧链会让同一入口对新旧链会话给出两套数、且没人报错。
+    链按统一阶段 1 链现推（#435 收口）：旧链已删，切片与替换集恒按
+    ``_MAIN_STREAM_STAGE1_CHAIN``（镜头表/资产图/QC 三门）。显式 ``chain`` 是测试与
+    特殊装配的注入点；层次起点落所选链之外必须大声拒绝（静默回退会让同一入口给出
+    两套数）。
     """
     spec = LAYER_SPECS.get(str(layer))
     if spec is None:
         raise ValueError(f"不是设定级层次：{layer!r}")
     if chain is None:
-        # 所选链只有 ``_stage1_chain_for`` 一处判据；无 brief 时回退旧链，
-        # 是票面「无判据回退旧链、双链维护期保留」的明写口径，不另抄一份名单。
-        chain = _stage1_chain_for(brief) if brief is not None else list(_STAGE1_CHAIN)
+        chain = list(_MAIN_STREAM_STAGE1_CHAIN)
     plan_chain = list(chain)
     if spec.resume_from not in plan_chain:
         raise ValueError(f"层次的起点不在所选阶段 1 链上：{spec.resume_from}")
     nodes = tuple(plan_chain[plan_chain.index(spec.resume_from):])
-    # 帧词条件节点（#419）：新主干链上且 brief 不产帧（T2VA）时，帧词标签不进
-    # 「会被替换」（向用户报告不存在的产物就是说谎，同 ``_REF_ONLY_ARTIFACTS``
-    # 的纪律）；旧链与无判据回退口径一字不变（标签照旧）。条件判据复用
-    # ``route_emits_frame_prompts``，不按变体在计划层另写一份组合判断。
-    in_mainstream_chain = plan_chain == list(_MAIN_STREAM_STAGE1_CHAIN)
+    # 帧词条件节点（#419）：brief 不产帧（T2VA/ref）时帧词标签不进「会被替换」
+    # （向用户报告不存在的产物就是说谎，同 ``_REF_ONLY_ARTIFACTS`` 的纪律）。
     skip_frame_labels = (
-        in_mainstream_chain and brief is not None
-        and not route_emits_frame_prompts(brief))
+        brief is not None and not route_emits_frame_prompts(brief))
     artifacts = tuple(
         label
         for name in nodes
@@ -423,10 +373,9 @@ def _run_stage1(brief: Brief, config: Config, *, on_node=None,
     model = build_chat_model()
     ref_meta = to_tuple(brief.refs)
 
-    # 确定从哪个节点开始跑；中断续跑时跳过已完成节点。链按 brief 选（#406）：
-    # 新主干会话走新链，旧链会话走旧链——``resume_from_node`` 的合法性也按所选
-    # 链判（在别条链上的节点名进来必须报错，不静默当成从头跑）。
-    chain = _stage1_chain_for(brief)
+    # 统一链（#435）：旧链与选链开关已删；``resume_from_node`` 的合法性仍按
+    # 这条链判（不在链上的节点名进来必须报错，不静默当成从头跑）。
+    chain = list(_MAIN_STREAM_STAGE1_CHAIN)
     if resume_from_node:
         if resume_from_node not in chain:
             raise ValueError(f"resume_from_node 不在阶段 1 链中：{resume_from_node}")

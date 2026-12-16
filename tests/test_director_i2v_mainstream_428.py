@@ -113,8 +113,6 @@ def _create(client, *, mainstream: bool) -> str:
         "director_mode": "i2v", "director_node_id": "node-i2v",
         "canvas": {"width": FILM_SIZE[0], "height": FILM_SIZE[1]},
     }
-    if mainstream:
-        body["pipeline"] = "mainstream"
     resp = client.post("/api/v1/sessions", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()["session_id"]
@@ -204,10 +202,9 @@ def _submit_segment_image(client, session_id: str, item_id: str, seed: int) -> d
 # 选链与节点位：放行面只扩 i2v 一格，帧词节点位复用 #419，图外步不进主链
 # ---------------------------------------------------------------------------
 
-def _brief(director_mode: str, *, pipeline_value: str = "mainstream") -> Brief:
+def _brief(director_mode: str) -> Brief:
     return Brief(mode="director", variant="T2VA", director_mode=director_mode,
-                 duration=14.0, plot="雨夜街口的分段追逐",
-                 pipeline=pipeline_value)
+                 duration=14.0, plot="雨夜街口的分段追逐")
 
 
 @pytest.mark.parametrize("director_mode,expected", [
@@ -222,30 +219,18 @@ def test_mainstream_brief_releases_director_i2v_only(director_mode, expected):
 
 
 def test_stage1_chain_for_director_i2v_mainstream_keeps_frame_node_off_graph_steps():
-    """i2v+mainstream 走新主干链：帧词条件节点位在链内，图外规划/写段不进链。
-
-    帧词节点位复用 #419 的 ``fl2va_frame_prompts``（同链下标），不新开节点位；
-    ``director_plan`` 等图外步若被塞进主链，进度分母与截断语义会一起错位。
-    """
+    """#435 收口：统一链含帧词节点，导演台图外规划/写段步不进链。"""
     from minimax_h3_prompt.api.jobs import (
         DIRECTOR_PLAN_NODE,
         DIRECTOR_WRITE_NODE,
     )
 
-    chain = pipeline._stage1_chain_for(_brief("i2v"))
-    assert chain == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    chain = list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
     assert "fl2va_frame_prompts" in chain
     assert DIRECTOR_PLAN_NODE not in chain
     assert DIRECTOR_WRITE_NODE not in chain
-    # fl2v 自 #430、r2v 自 #432 起同走新链（选链判据同一份；创建口已放行，这里
-    # 钉现推面不回退旧链）。
-    assert pipeline._stage1_chain_for(_brief("fl2v")) == \
-        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-    assert pipeline._stage1_chain_for(_brief("r2v")) == \
-        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-    for mode in ():
-        assert pipeline._stage1_chain_for(_brief(mode)) == \
-            list(pipeline._STAGE1_CHAIN), mode
+    for mode in ("i2v", "fl2v", "r2v"):
+        assert is_mainstream_brief(_brief(mode)) is True
 
 
 # ---------------------------------------------------------------------------

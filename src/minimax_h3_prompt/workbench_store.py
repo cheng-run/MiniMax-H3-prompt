@@ -1533,9 +1533,6 @@ class BriefOut(BaseModel):
     mode: str
     variant: str
     director_mode: str = ""
-    # 管线开关（#406）：创建时显式选的新链在详情里回显，空串＝旧链。前端据此决定
-    # 要不要等逐镜产物；不回显时新链会话和旧链会话在界面上长得一模一样。
-    pipeline: str = ""
     # 导演台三个打包参数（D8 §4.2）：创建时问齐、落 Brief，详情页据此回显。空串＝
     # 不是导演台路线（非 director 带它们会在创建口被 422 拒掉）。
     director_node_id: str = ""
@@ -2232,7 +2229,6 @@ def _brief_out(brief: Brief,
         mode=brief.mode,
         variant=brief.variant,
         director_mode=brief.director_mode,
-        pipeline=brief.pipeline,
         director_node_id=brief.director_node_id,
         director_cache_name=brief.director_cache_name,
         director_continuity_mode=brief.director_continuity_mode,

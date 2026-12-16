@@ -346,7 +346,7 @@ def test_resume_director_session_skips_base_revision_loop(tmp_path, monkeypatch)
     否则停止点在「阶段 1 完成、等帧图」的导演台会话会被当成首尾帧链续接：补展
     fl2va 提示词、要用户交帧图——正是父 spec #100 风险清单里「拿另一条路线跑它」。
     """
-    from minimax_h3_prompt.graph.pipeline import _STAGE1_CHAIN
+    from minimax_h3_prompt.graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
     from minimax_h3_prompt.session_store import (
         STATUS_AWAITING_FRAMES, STATUS_STAGE1_RUNNING, load_session, save_session,
     )
@@ -367,7 +367,7 @@ def test_resume_director_session_skips_base_revision_loop(tmp_path, monkeypatch)
     running_dir = tmp_path / "running" / "GEN001"
     save_session(running_dir,
                  Brief(mode="director", variant="T2VA", director_mode="fl2v", plot=TOPIC),
-                 {"_progress": {"last_completed_node": _STAGE1_CHAIN[-1]}},
+                 {"_progress": {"last_completed_node": _MAIN_STREAM_STAGE1_CHAIN[-1]}},
                  status=STATUS_STAGE1_RUNNING)
     assert wizard._resume_stage1(_cfg(tmp_path), load_session(running_dir)) is not None
 

@@ -135,49 +135,34 @@ def test_mainstream_chain_order_is_the_adr0045_order():
     assert chain == (
         "producer", "director", "screenwriter",
         "parallel_designers", "art_director",
-        "mainstream_shots", "fl2va_frame_prompts", "qc_pre", "per_shot_prompts",
+        "parallel_image_prompts", "mainstream_shots", "parallel_visual",
+        "fl2va_frame_prompts", "qc_pre", "per_shot_prompts",
         "qc_post", "qc_sequence",
     )
     # #409 全删裁定：旧链的圆桌/独立声音链位一并摘除（共用主干只有一份实现）。
     # #410 翻转（expand 期纪律「执行时翻转」）：整片组装（prompt_engineer）留 #410
     # 的占位断言已按裁定翻转为「不在链上」——全删不许旧链留第二份口径（#410 证据）。
     for name in ("creative_rt", "parallel_decisions", "parallel_sound"):
-        assert name not in pipeline._LINEAR_CHAIN
-    assert "prompt_engineer" not in pipeline._LINEAR_CHAIN, (
+        assert name not in pipeline._MAIN_STREAM_STAGE1_CHAIN
+    assert "prompt_engineer" not in pipeline._MAIN_STREAM_STAGE1_CHAIN, (
         "整片组装链位随 #410 全删——断言翻转为不在链上（expand 期占位）"
     )
 
 
 def test_mainstream_graph_builds_and_routes_only_t2va():
-    """构建图不炸、且只有 base 三档变体＋显式开关才走新链；其余组合一律回退旧链。
-
-    #419 扩口后 FL2VA 也进新链（选链面放行，帧词条件节点产出首尾帧）；
-    拒面改为 L2VA（已决定去除，不在 ``MAINSTREAM_VARIANTS`` 集内）。
-    """
+    """#435 收口：旧链与选链开关已删，所有路线只有一条统一链（ref 节点内早退）。"""
     from minimax_h3_prompt.config import Config
 
     config = Config()
     model = DeterministicChatModel()
-    base = Brief(mode="base", variant="T2VA", duration=4.0, plot="雨夜旧信")
-    new_brief = Brief(mode="base", variant="T2VA", duration=4.0,
-                      plot="雨夜旧信", pipeline="mainstream")
-    nodes = make_nodes({}, model, new_brief, config)
-    assert "mainstream_shots" in nodes and "per_shot_prompts" in nodes
-    assert pipeline._stage1_chain_for(new_brief) == \
-        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-    assert pipeline._stage1_chain_for(base) == list(pipeline._STAGE1_CHAIN)
-    frame_brief = Brief(mode="base", variant="I2VA", duration=4.0,
-                        plot="雨夜旧信", pipeline="mainstream")
-    assert pipeline._stage1_chain_for(frame_brief) == \
-        list(pipeline._MAIN_STREAM_STAGE1_CHAIN), \
-        "I2VA 带开关必须进新链（#419 扩口）——回退旧链就是静默错链"
-    l2va_brief = Brief(mode="base", variant="L2VA", duration=4.0,
-                       plot="雨夜旧信", pipeline="mainstream")
-    assert pipeline._stage1_chain_for(l2va_brief) == \
-        list(pipeline._STAGE1_CHAIN), "L2VA 不在新主干变体集内，带开关回退旧链"
-    ref_brief = Brief(mode="ref", variant="T2VA", duration=4.0,
-                      plot="雨夜旧信", pipeline="mainstream")
-    assert pipeline._stage1_chain_for(ref_brief) == list(pipeline._STAGE1_CHAIN)
+    for mode, variant in (("base", "T2VA"), ("base", "I2VA"), ("base", "L2VA")):
+        brief = Brief(mode=mode, variant=variant, duration=4.0, plot="雨夜旧信")
+        nodes = make_nodes({}, model, brief, config)
+        assert "mainstream_shots" in nodes and "per_shot_prompts" in nodes
+    ref_brief = Brief(mode="ref", variant="T2VA", duration=4.0, plot="雨夜旧信")
+    assert pipeline._MAIN_STREAM_STAGE1_CHAIN[-1] == "qc_sequence"
+    assert "storyboard" not in pipeline._MAIN_STREAM_STAGE1_CHAIN
+    assert "storyboard" not in make_nodes({}, model, ref_brief, config)
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +175,7 @@ def test_mainstream_t2va_real_graph_produces_per_shot_files(workbench):
     with workbench_client(app) as client:
         session = client.post(
             "/api/v1/sessions",
-            json=_brief_body("T2VA", pipeline="mainstream"))
+            json=_brief_body("T2VA"))
         assert session.status_code == 201, session.text
         session_id = session.json()["session_id"]
         _advance_to_gate(client, session_id)
@@ -223,7 +208,7 @@ def test_mainstream_requests_carry_no_deleted_role_system_prompts(workbench):
     with workbench_client(app) as client:
         session = client.post(
             "/api/v1/sessions",
-            json=_brief_body("T2VA", pipeline="mainstream")).json()
+            json=_brief_body("T2VA")).json()
         _advance_to_gate(client, session["session_id"])
         _approve_shot_review(client, session["session_id"])
 
@@ -244,32 +229,31 @@ def test_mainstream_requests_carry_no_deleted_role_system_prompts(workbench):
 
 
 def test_old_chain_t2va_without_switch_still_runs_old_chain(workbench):
-    """expand 不断链（#409 修订）：不带开关的 T2VA 会话仍走旧链产物面（无逐镜文件），
-    但圆桌口径已随 #409 全删下线——不断的是模式步链面，不是已删节点。"""
+    """#435 收口：无开关的 T2VA 现在也走统一链并产逐镜文件（旧链已删）。"""
     root, model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
         session = client.post("/api/v1/sessions", json=_brief_body("T2VA")).json()
-        detail = _advance_to_gate(client, session["session_id"])
+        _advance_to_gate(client, session["session_id"])
+        detail = _approve_shot_review(client, session["session_id"])
 
     names = {item["name"] for item in detail["artifacts"]}
     assert {"script.md", "shot-table.md"} <= names
-    assert not any(name.startswith("shots/") for name in names), \
-        "旧链会话不许长出逐镜文件（那是新链的产物形态，混在一起就是两套口径）"
-    assert not any("圆桌主持人" in body for body in model.requests), \
-        "旧链出站仍混圆桌口径＝#409 全删没落到旧链（两套口径）"
+    assert {"shots/shot-01.md", "shots/shot-02.md"} <= names
+    assert not any("圆桌主持人" in body for body in model.requests)
 
 
 def test_switch_on_non_t2va_variant_is_rejected(workbench):
-    # #419 扩口后拒面换成 L2VA（已决定去除、不在 MAINSTREAM_VARIANTS 集内）；
-    # FL2VA/I2VA 带开关已放行（见 test_mainstream_graph_builds_and_routes_only_t2va）。
+    # #435 删除旧链与 pipeline 开关后：任何变体带旧 ``pipeline`` 字段一律 422，
+    # 不再存在「按变体白名单放行开关」；原 L2VA 用例的断言面转为旧字段拒绝面。
     root, _model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
-        resp = client.post(
-            "/api/v1/sessions",
-            json=_brief_body("L2VA", pipeline="mainstream"))
-    assert resp.status_code == 422, resp.text
+        for variant in ("T2VA", "L2VA", "FL2VA", "I2VA"):
+            resp = client.post(
+                "/api/v1/sessions",
+                json=_brief_body(variant, pipeline="mainstream"))
+            assert resp.status_code == 422, (variant, resp.text)
 
 
 def test_unknown_pipeline_value_is_rejected(workbench):
@@ -293,7 +277,7 @@ def test_fake_pipeline_mainstream_produces_per_shot_files(workbench, monkeypatch
     with workbench_client(app) as client:
         session = client.post(
             "/api/v1/sessions",
-            json=_brief_body("T2VA", pipeline="mainstream"))
+            json=_brief_body("T2VA"))
         assert session.status_code == 201, session.text
         session_id = session.json()["session_id"]
         _advance_to_gate(client, session_id)

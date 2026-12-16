@@ -1087,7 +1087,7 @@ class JobRunner:
         取消/收尾写互斥——两道锁管的是两类并发，缺一都会丢更新或双跑。
 
         ``retry_from``（#417）：非空时本次推进从该节点截断续跑（已完成不重跑），
-        落点合法性按**所选链**判、与执行器同一份判定（``_stage1_chain_for``），
+        落点合法性按**所选链**判、与执行器同一份判定（``_MAIN_STREAM_STAGE1_CHAIN``），
         链外大声拒绝（409 ``retry_node_not_in_chain``）——静默降级回普通续跑会
         悄悄改掉用户点名的落点。落点只对阶段 1 有效：非阶段 1 起点的会话拒绝
         不是本票范围，执行器仍会拒绝并落成任务失败（见 ``_execute_stage1``）。
@@ -1156,16 +1156,16 @@ class JobRunner:
           落点被静默忽略——用户以为从指定节点重试，实际跑的是另一条步进；
           这条静默路径比直接拒绝更坏（余额与时间一起烧错地方）。
 
-        判据只有 ``_stage1_chain_for`` 与 ``_resume_step`` 两处既有真源——
+        判据只有 ``_MAIN_STREAM_STAGE1_CHAIN`` 与 ``_resume_step`` 两处既有真源——
         在这里另抄一份链名单或步进判据，链一变就会静默说错。读会话走正常
         加载口，会话不存在时由存储层抛 404，与普通 advance 同一条路。
         """
-        from ..graph.pipeline import _stage1_chain_for
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 
         session = load_session(self.store.session_directory(session_id))
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
-        chain = _stage1_chain_for(session.brief)
+        chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         if node not in chain:
             raise RetryNodeNotInChain(
                 f"节点 {node!r} 不在本次所选链上"
@@ -4232,20 +4232,10 @@ class JobRunner:
             and str(item.get("status")) == "resolved"
             and str(item.get("decision")) == step_machine.DECISION_APPROVE
             for item in session.action_items)
-        # 新主干 i2v（#428）：阶段 1 的闸门是镜头审＋词终审两张卡，不走
-        # ``stage1_review`` 一卡——只认旧卡会把已过终审的主流 i2v 会话在交完
-        # 段图后的续跑（走 ``_run`` 通用分派、不是续段 job）判回阶段 1，
-        # 段 2 词永远写不出来。判据与分流同一份：两卡都已决议且无 pending
-        # 才算阶段 1 已完成，与 ``_decide`` 的 QC 复核同一条线，不另抄一份
-        # 「已决议」口径。只对主流 i2v 开（t2v 单段在 #426 的收尾路径上不
-        # 依赖此判据，扩到 t2v 会动既有落点）；旧链与 t2v 该支恒假、行为不变。
-        # 主流 fl2v（#430）走下面独立判据支：不能简单扩 ``is_mainstream_brief``
-        # ——t2v 单段会吃到另一条完成口径（#426 两卡已决议后它按旧口径仍属
-        # 阶段 1、等收尾推进到打包；扩支曾实测 #426 幂等续跑断在打包配置面）。
-        _ms_fl2v = (is_mainstream_brief(session.brief)
-                    and str(session.brief.director_mode or "") == "fl2v")
-        if (is_mainstream_brief(session.brief)
-                and str(session.brief.director_mode or "") == "i2v") or _ms_fl2v:
+        # #435 旧链删除后统一链是唯一阶段 1 链：阶段 1 闸门一律是镜头审＋词终审
+        # 两张卡，不再有 ``stage1_review`` 一卡。两卡都已批准且无 pending 即阶段 1
+        # 完成——续跑据此进入素材循环（r2v）或阶段 2，不因旧卡判据不存在而跌回重跑。
+        if is_mainstream_brief(session.brief):
             _ms_kinds = (step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
                          step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW)
             _ms_pending = any(
@@ -4538,7 +4528,7 @@ class JobRunner:
         """
         if self.fake_pipeline:
             return self._execute_stage1_fake(session_id, job_id, cancel_event)
-        from ..graph.pipeline import _stage1_chain_for, run_stage1
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN, run_stage1
 
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
@@ -4547,7 +4537,7 @@ class JobRunner:
         # 链按 brief 选（#406）：续跑落点、进度节拍与真实图必须认同一条链。
         # 这份链还被 ``_resume_step`` 的事实判定复用（同一函数、同一份数据），
         # 只在执行点选链会让进度条认旧链、图认新链（两套口径）。
-        full_chain = _stage1_chain_for(session.brief)
+        full_chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         retry_node = self._retry_from.get(job_id, "")
         if retry_node and retry_node not in full_chain:
             raise ValueError(
@@ -4704,7 +4694,7 @@ class JobRunner:
         真的在动；节点名取自所选链（#406 新链会话报新链名），不另写一份名字清单。
         """
         from ..brief_parser import is_mainstream_brief
-        from ..graph.pipeline import _stage1_chain_for
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
         from .fake_pipeline import stage1_state
 
         directory = self.store.session_directory(session_id)
@@ -4722,7 +4712,7 @@ class JobRunner:
             is_mainstream_brief(session.brief)
             and not decided_shot
             and not (session.stage_state.get("per_shot_prompts") or []))
-        chain_names = _stage1_chain_for(session.brief)
+        chain_names = list(_MAIN_STREAM_STAGE1_CHAIN)
         # 「从此节点重试」在桩上同样截断（#417）：桩与真实只许「怎么跑」不同，
         # 「从哪一格跑」必须同源——桩不截断的话，E2E 验到的就是一条假续跑。
         # 落点在截断之前先判：链外的名字在桩上同样大声拒绝，不靠入口那一层兜。
@@ -4777,13 +4767,8 @@ class JobRunner:
             text = str(state.get(key) or "")
             if text.strip():
                 self.store.write_text_artifact(session_id, name, text, job_id=job_id)
-        # 新主干镜头表与逐镜词（#406）：镜头表在新链上住独立键，落到同一个
-        # ``shot-table.md`` 产物名——前端审查面读的是产物不是 state 键，新旧链
-        # 的分镜表在界面上同名同形，不需要第二套读取。逐镜词按镜一份落盘。
-        mainstream_table = str(state.get("mainstream_shot_table") or "")
-        if mainstream_table.strip():
-            self.store.write_text_artifact(
-                session_id, ARTIFACT_SHOT_TABLE, mainstream_table, job_id=job_id)
+        # #435：镜头表统一住 ``shot_table`` 一键（上面的循环已写），逐镜词按镜
+        # 各落一份；旧双键镜像写入已删，避免同一产物重复登记。
         self._write_per_shot_artifacts(session_id, job_id, state)
         bundle = state.get("fl2va_prompt_bundle")
         if not isinstance(bundle, dict):
@@ -5242,13 +5227,9 @@ class JobRunner:
                 session_id, job_id, DIRECTOR_OPENING_NODE, "skipped",
                 stage=step_machine.STEP_STAGE2)
         state = dict(session.stage_state)
-        # 新主干镜头表优先（#426）：t2v 入链后阶段 1 定版表住独立键
-        # ``mainstream_shot_table``，旧键 ``shot_table`` 是主链分镜表的同一件产物
-        # 的镜像写法——两键同给时规划师必须吃定版表那一份，吃镜像会让规划器
-        # 以为在用旧分镜表（两键内容分叉时才露馅，假管线桩两键同文测不出来）。
-        # 无新主干键的旧链会话回退旧键，行为与改动前逐字相同。
-        shot_table = (str(state.get("mainstream_shot_table") or "").strip()
-                      or str(state.get("shot_table") or ""))
+        # #435：定版镜头表只有 ``shot_table`` 一键（旧 ``mainstream_shot_table``
+        # 已删），这里直接读唯一键，不再有「优先/回退」两路口径。
+        shot_table = str(state.get("shot_table") or "").strip()
         if not shot_table.strip():
             # 没有分镜表就没有可规划的叙事单元（与向导同一道前置闸）：不拿空表让
             # 模型自由发挥，也不假装成功。
@@ -5645,11 +5626,9 @@ class JobRunner:
                 written.append(SimpleNamespace(index=segment.index, path=path))
         else:
             if context is None:
-                # 续写上下文的镜头表与规划期同源（#426）：新主干键优先、旧键回退，
-                # 与 ``_execute_director_stage2`` 的取数逐字同口径——续写段吃旧表
-                # 会让首写与续写看两张表，段词口径悄悄分家。
-                resume_table = (str(state.get("mainstream_shot_table") or "").strip()
-                                or str(state.get("shot_table") or ""))
+                # 续写上下文的镜头表与规划期同源（#435）：唯一键 ``shot_table``，
+                # 与 ``_execute_director_stage2`` 取数同口径，避免首写/续写分家。
+                resume_table = str(state.get("shot_table") or "").strip()
                 context = self._director_resume_context(
                     directory, session, mode, resume_table)
             sections = context.sections
@@ -7532,7 +7511,7 @@ class JobRunner:
         """
         if self.fake_pipeline:
             return self._execute_revise_fake(session_id, job_id, cancel_event)
-        from ..graph.pipeline import _stage1_chain_for
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
         from ..user_revisions import (
             LAYER_FRAME,
             LAYER_SPECS,
@@ -7550,7 +7529,7 @@ class JobRunner:
         state = dict(session.stage_state)
         # 链按「所选链」现推（#418）：排序、分工与重跑切片都认这次修订实际走的那条链——
         # 钉死旧链常量时新主干会话会在第一层就被送进旧链切片（#416 跨票约束点名在案）。
-        chain = _stage1_chain_for(session.brief)
+        chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         setting_entries = [entry for entry in entries if entry["layer"] in LAYER_SPECS]
         setting_entries.sort(key=lambda entry: chain.index(
             LAYER_SPECS[entry["layer"]].resume_from))
@@ -7597,7 +7576,7 @@ class JobRunner:
         内容是假的不等于形状是假的：state 里仍带累积修订（``_decide`` 已写入），
         产物仍走同一个落盘入口——浏览器 E2E 要验的是「重跑后看到新稿」。
         """
-        from ..graph.pipeline import _stage1_chain_for
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
         from .fake_pipeline import stage1_state
 
         directory = self.store.session_directory(session_id)
@@ -7606,7 +7585,7 @@ class JobRunner:
             raise RuntimeError(f"会话文件读不到：{session_id}")
         # 桩修订只报链首/链尾两条：计划仍登记实际会报的那条链，序号总数才对得上（#416）。
         # 链按所选链现推（#418）：新主干会话报新链首尾、旧链会话报旧链首尾，不钉常量。
-        chain = _stage1_chain_for(session.brief)
+        chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         self._set_run_plan(job_id, chain)
         self._emit_progress(session_id, job_id, chain[0], "started")
         if cancel_event.is_set():
@@ -7627,11 +7606,11 @@ class JobRunner:
                       initial_state: dict[str, Any],
                       start_node: str) -> dict[str, Any]:
         """从 ``start_node`` 截断重跑阶段 1（复用 ``run_stage1(resume_from_node=...)``）。"""
-        from ..graph.pipeline import _stage1_chain_for, run_stage1
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN, run_stage1
 
         # 切片与应跑总数都从「所选链」现推（#418）：brief 是这次修订真实的执行面，
         # 链外起点让 ``chain.index`` 当场抛错（大声拒绝），而不是钉死旧链静默降级。
-        chain = _stage1_chain_for(brief)
+        chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         steps = chain[chain.index(start_node):]
         # 本次重跑真正会边走边报的节点序列（#416）：来自切出来的 steps，不另抄链表。
         self._set_run_plan(job_id, steps)
@@ -7861,7 +7840,7 @@ class JobRunner:
 
         if not is_mainstream_brief(session.brief):
             return None
-        if not str(stage_state.get("mainstream_shot_table") or "").strip():
+        if not str(stage_state.get("shot_table") or "").strip():
             return None
         if not (stage_state.get("per_shot_prompts") or []):
             return step_machine.ACTION_MAINSTREAM_SHOT_REVIEW
@@ -8536,6 +8515,12 @@ class JobRunner:
             # 产物，后面还有图外规划＋逐段写词＋打包三段（#426）——这里转
             # ``_execute_director_stage2``（与总分派 ``_execute_stage2`` 的导演台
             # 分叉同一条路），不新开平行执行体。
+            # #435 r2v 也进统一链：它有素材台账，阶段 1 过了先走素材循环，走完
+            # 再由续跑分派转导演台阶段 2（旧链靠 stage1_review 转 _BRANCH_ASSET_LOOP，
+            # 该卡已不存在，若此处直接规划会跳过素材写词/交图）。
+            if (route_uses_asset_ledger(session.brief)
+                    and _asset_step_of(session.asset_ledger)[0] != ASSET_STEP_DONE):
+                return {"state": state, "asset_loop_pending": True}
             if session.brief.is_director:
                 result = self._execute_director_stage2(
                     session_id, job_id, cancel_event, session)
@@ -8612,7 +8597,7 @@ class JobRunner:
 
                 card = FilmLockCard.from_state(state)
                 reports = dict(state.get("qc_reports") or {})
-                table_text = str(state.get("mainstream_shot_table") or "")
+                table_text = str(state.get("shot_table") or "")
                 prompts = list(state.get("per_shot_prompts") or [])
                 # 续段复算走同一派生口（#420）：返工改词后条目形态可能变，
                 # 形状现推而不是沿用首轮入参——沿用一份旧入参就是第二份口径。
@@ -8650,7 +8635,7 @@ class JobRunner:
         # 真实路径：装配与 ``run_stage1`` 同源（同一份 agent 表），只多一件事——
         # 按裁定只调被点名镜的那一次请求。
         from ..agents import build_role_agents
-        from ..graph.pipeline import _stage1_chain_for
+        from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 
         model = build_chat_model()
         agents = build_role_agents(
@@ -8668,7 +8653,7 @@ class JobRunner:
 
         graph_state = _cast(_PipelineState, dict(state))
         graph_state["brief"] = brief
-        chain = _stage1_chain_for(brief)
+        chain = list(_MAIN_STREAM_STAGE1_CHAIN)
         if gate == "pre" and decision == step_machine.DECISION_APPROVE:
             # 镜头审通过：从写词节点续跑到链尾（POST/SEQUENCE 在图上）。
             from ..graph.pipeline import build_pipeline_graph
@@ -8757,7 +8742,7 @@ class JobRunner:
 
             targets = shots or sorted(existing) or [
                 n for n, _s, _t in _ms_blocks(
-                    str(state.get("mainstream_shot_table") or ""))]
+                    str(state.get("shot_table") or ""))]
             for number in targets:
                 if cancel_event.is_set():
                     raise JobCancelled(node)
@@ -8770,7 +8755,7 @@ class JobRunner:
                 existing[n] for n in sorted(existing)]
             card = FilmLockCard.from_state(state)
             reports = dict(state.get("qc_reports") or {})
-            table_text = str(state.get("mainstream_shot_table") or "")
+            table_text = str(state.get("shot_table") or "")
             # 语义项同一口径（#407）：返工后照样走一次 qa 自评给人终审看分数，
             # 与图内 qc_post 节点的入参同一条路（图节点侧 ``_qc_semantic_scores``）。
             from ..graph.nodes import _qc_semantic_scores
@@ -8847,6 +8832,30 @@ class JobRunner:
         session = load_session(self.store.session_directory(session_id))
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
+        if result.get("asset_loop_pending"):
+            # #435 r2v 统一链终审通过后先接素材循环（与旧 stage1_review 批准同一去向）；
+            # 新任务与 succeeded 同笔落盘，_run 据 _resume_step 进入 STEP_ASSET_LOOP。
+            next_job = JobSummary(
+                job_id=uuid.uuid4().hex, kind=JOB_KIND_ASSET_LOOP,
+                status="running", started_at=_now())
+
+            def _apply_asset_loop(detail: Any) -> dict[str, Any]:
+                jobs = self._succeed_job(detail, job_id)
+                jobs = _upsert_job(jobs, _job_dict(next_job))
+                return {
+                    "status": step_machine.STATUS_RUNNING,
+                    "stage_state": state,
+                    "jobs": jobs,
+                }
+
+            self.store.mutate(session_id, _apply_asset_loop, events=[
+                EventDraft("job.succeeded",
+                           {"next": step_machine.STATUS_RUNNING},
+                           job_id=job_id),
+                EventDraft("job.started", {"kind": JOB_KIND_ASSET_LOOP},
+                           job_id=next_job.job_id),
+            ])
+            return next_job
         if complete:
             def _apply_complete(detail: Any) -> dict[str, Any]:
                 return {

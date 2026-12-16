@@ -116,7 +116,9 @@ _CASES = [
     ("producer", lambda a: nodes._make_producer_node({"producer": a}), _BASE),
     ("director", lambda a: nodes._make_director_node({"director": a}), _BASE),
     ("screenwriter", lambda a: nodes._make_screenwriter_node({"screenwriter": a}), _BASE),
-    ("storyboard", lambda a: nodes._make_storyboard_node({"storyboard": a}), _BASE),
+    # #435 旧 storyboard 节点已删：角色文件 storyboard.md 现由统一链
+    # mainstream_shots 节点消费，标记角色名保留 storyboard 以对上提示词文件。
+    ("storyboard", lambda a: nodes._make_mainstream_shots_node({"storyboard": a}), _BASE),
     ("cinematographer",
      lambda a: nodes._make_cinematographer_node({"cinematographer": a}), _BASE),
     ("art_director", lambda a: nodes._make_art_director_node({"art_director": a}), _BASE),

@@ -74,11 +74,6 @@ class Brief:
     # （T2VA/I2VA/FL2VA/L2VA），导演台模式是导演包的任务类型（t2v/i2v/fl2v/r2v）。混用会让
     # 帧链判据（``FRAME_VARIANTS``）把一条导演台会话读成首尾帧（ADR 0024）。
     director_mode: str = ""
-    # 管线开关（#406 / spec #405 / ADR 0045）：``""``＝旧链（缺省，不带开关的会话行为
-    # 逐字不变）；``"mainstream"``＝新主干平行链，只对 base+T2VA 生效。**必须住 Brief**
-    # 而不是 state——它与 mode/variant/director_mode 同族，是「这条会话走哪条链」的
-    # 路线级选择，落一份进 stage_state 就是同一契约两处口径（同 ``director_mode`` 条）。
-    pipeline: str = ""
     # 导演台打包与会话参数（issue #104，设计 §4）：节点 id 与缓存名决定段缓存目录名
     # （插件口径是 ``<缓存名>_<节点id>``，#105 按它找段缓存），引导模式是包内
     # ``continuityMode``。三个值**只住 Brief**——复制进 state 就是第二份会变旧的真相
@@ -194,55 +189,17 @@ def validate_director_mode(value: str) -> str:
     return value
 
 
-# 管线开关的合法值（#406 / ADR 0045）：只有「新主干」这一档，缺省空串＝旧链。
-# 与 ``DIRECTOR_MODES`` 同纪律：拼错值在入口当场报错，不静默回落旧链（回落等于
-# 拿用户没选过的管线出词），也不靠大小写扶正（``Mainstream`` 不是用户选过的值）。
-PIPELINE_MODES = ("mainstream",)
-PIPELINE_MAINSTREAM = "mainstream"
-
-# 新主干放行的 base 变体集（#419 / spec #414 base 首帧章）：文生（T2VA）已跑通，
-# 本票放首帧（I2VA）；FL2VA 同票放行（双帧齐备收口在 FL2VA 章，本票只扩选链面）。
-# **唯一声明**：选链判据（``is_mainstream_brief``）与创建口校验都从这里取——
-# 两处各写一份变体集时，加一档总漏一处（首帧章实测：只改 select 不改校验＝前端
-# 放行、后端 422）。L2VA 已决定去除，不在集内，创建口当场拒绝不静默回落。
-MAINSTREAM_VARIANTS = ("T2VA", "I2VA", "FL2VA")
-
-
-def validate_pipeline(value: str) -> str:
-    """校验管线开关；空串（旧链）与声明值原样返回，坏值大声报错（#406）。"""
-    if value and value not in PIPELINE_MODES:
-        raise UserInputError(
-            f"管线开关无效：{value!r}（应为 {'/'.join(PIPELINE_MODES)} 之一或留空，精确小写）")
-    return value
-
-
-# 新主干放行的导演台模式集（#426 t2v、#428 i2v、#430 fl2v、#432 r2v，四格全入）：
-# 与 ``MAINSTREAM_VARIANTS`` 并列的**唯一声明**，选链判据只从这里取，不在创建口或
-# 执行器另抄一份名单——两处各写一份时加一格总漏一处（#419 首帧章实测）。
-# 四格全入链后带开关不存在「集外导演台模式」形态，创建口拦截面只剩坏开关值与
-# 非导演台/集外变体组合，不静默回落旧链。
-DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v", "r2v")
-
-
+# 链选择开关已于 #435 收口删除：全产品只剩一条阶段 1 主干（ADR 0045）。
+# 这里保留路线判据，供检查点/逐镜词/QC 门等按会话路线分流；ref 仍走自己的
+# 分段循环与素材台账（不走逐镜词与 QC 检查点），base 与导演台全走主干。
 def is_mainstream_brief(brief: "Brief") -> bool:
-    """这条 brief 是否走新主干平行链（#406 基线、#419 扩 base 三档、#426 扩 t2v 格、#428 扩 i2v 格、#430 扩 fl2v 格、#432 扩 r2v 格）。
+    """这条 brief 是否走主干逐镜/QC 行为面（#435 收口后无开关，按路线判别）。
 
-    **唯一判据**，所有分叉点（链选取、节点工厂、产物落盘）都从这里取，不各写一份
-    选择条件——三处各写一份时少一条都是静默错链。
-    放行面三类：``base`` 三档变体（#419，集见 ``MAINSTREAM_VARIANTS`` 单点声明）与
-    导演台 ``t2v``／``i2v``／``fl2v``／``r2v`` 四格（#426/#428/#430/#432，集见 ``DIRECTOR_MAINSTREAM_MODES``）。
-    导演台读 ``director_mode`` 而不是 ``variant``：
-    后者恒为 T2VA 占位（ADR 0024），拿它扩面会绕过生成模式判据而误放行。
-    其余组合带开关时本函数返回 False：创建口已当场 422 拒掉，这里的回退只兜住
-    旧会话文件与程序内调用方，不替入口把关（那是两套口径）。
+    旧链已删、只剩一条阶段 1 链；ref 仍在统一链上跑自己的分段循环与素材台账，
+    不需要逐镜词与 QC 检查点，所以返回 False；base 与导演台全走主干。
+    **唯一判据**：分叉点从这里取，不各写 mode 名单。
     """
-    if brief.pipeline != PIPELINE_MAINSTREAM:
-        return False
-    if brief.mode == "base":
-        return str(brief.variant).upper() in MAINSTREAM_VARIANTS
-    # 导演台 t2v/i2v/fl2v/r2v 四格（#426/#428/#430/#432）：判据只问生成模式，不读 variant 占位值——
-    # variant 恒为 T2VA 时拿它当放行条件等于放行条件失效（ADR 0024 的错位形态）。
-    return is_director_mode(brief.mode) and brief.director_mode in DIRECTOR_MAINSTREAM_MODES
+    return not is_ref_mode(brief.mode)
 
 
 # 导演台里**产资产图提示词**的生成模式（设计 §4；父 spec #100「阶段 1 的产出随模式变化」）。

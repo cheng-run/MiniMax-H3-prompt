@@ -315,7 +315,7 @@ _TOPIC_NODE_CASES: list[tuple[str, Callable[[], Callable], dict, str]] = [
      lambda: nodes._make_image_prompt_node(_AGENTS, "人物", "character_design", "character_image_prompts"),
      {}, _IMAGE_JSON),
     ("art_director", lambda: nodes._make_art_director_node(_AGENTS), {}, "美术统筹正文"),
-    ("storyboard", lambda: nodes._make_storyboard_node(_AGENTS), {}, "[Shot 1] 庭院空镜，橘猫入画\n"),
+    ("mainstream_shots", lambda: nodes._make_mainstream_shots_node(_AGENTS), {}, "[Shot 1] 庭院空镜，橘猫入画\n"),
     ("cinematographer", lambda: nodes._make_cinematographer_node(_AGENTS), {}, "画面细化正文"),
     ("fl2va_frame_prompts", lambda: nodes._make_fl2va_frame_prompt_node(_AGENTS),
      {}, json.dumps(_bundle_payload())),
@@ -323,7 +323,7 @@ _TOPIC_NODE_CASES: list[tuple[str, Callable[[], Callable], dict, str]] = [
     # 接班人——节点工厂现住 graph.nodes._make_per_shot_prompts_node，
     # 造节点这一步在参数表里直接构造成带镜头表的 state（见下面 helper）。
     ("per_shot_writer", lambda: nodes._make_per_shot_prompts_node(_AGENTS),
-     {"mainstream_shot_table": "[Shot 1] 庭院空镜，橘猫入画。"}, "逐镜提示词英文正文"),
+     {"shot_table": "[Shot 1] 庭院空镜，橘猫入画。"}, "逐镜提示词英文正文"),
 ]
 
 

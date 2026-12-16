@@ -50,11 +50,10 @@ def test_every_chain_node_is_listed_with_a_chinese_label() -> None:
     """链常量的每个节点名都在清单里，且标签非空、含中文（英文原名＝没翻译）。"""
     from minimax_h3_prompt.graph.pipeline import (
         _MAIN_STREAM_STAGE1_CHAIN,
-        _STAGE1_CHAIN,
     )
 
     nodes = _by_code(_manifest())
-    for code in (*_STAGE1_CHAIN, *_MAIN_STREAM_STAGE1_CHAIN):
+    for code in (*_MAIN_STREAM_STAGE1_CHAIN, *_MAIN_STREAM_STAGE1_CHAIN):
         assert code in nodes, f"链上节点 {code} 不在节点清单里"
         assert _CJK.search(nodes[code]["label"]), f"{code} 的标签不是中文：{nodes[code]['label']!r}"
 

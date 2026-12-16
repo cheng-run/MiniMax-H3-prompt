@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from minimax_h3_prompt.graph.pipeline import _STAGE1_CHAIN
+from minimax_h3_prompt.graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 from minimax_h3_prompt.user_revisions import (
     FRAME_ROUNDS_FILENAME,
     LAYER_ART,
@@ -274,7 +274,7 @@ def test_four_layers_with_settings_ones_carrying_their_rerun_start():
     assert set(LAYER_SPECS) == {spec.value for spec in SETTING_LAYERS}
     assert LAYER_FRAME not in LAYER_SPECS, "画面级不走截断重跑（它的重跑起点就是首帧节点本身）"
     for spec in SETTING_LAYERS:
-        assert spec.resume_from in _STAGE1_CHAIN, f"{spec.value} 的重跑起点不在阶段 1 链上"
+        assert spec.resume_from in _MAIN_STREAM_STAGE1_CHAIN, f"{spec.value} 的重跑起点不在阶段 1 链上"
 
 
 def test_applied_revisions_leave_the_injection_channels():

@@ -269,14 +269,12 @@ def _open_app(tmp_path: Path, monkeypatch, *, fake: bool):
     return create_app(sessions_root=root, runtime_config=RUNTIME), root
 
 
-def _create(client, *, variant: str = "T2VA", pipeline_value: str | None = None,
+def _create(client, *, variant: str = "T2VA", mode: str = "base",
             duration: float = 4.0) -> str:
     body = {
-        "mode": "base", "variant": variant, "duration": duration,
+        "mode": mode, "variant": variant, "duration": duration,
         "style": "写实", "language": "Chinese", "plot": "雨夜旧信",
     }
-    if pipeline_value is not None:
-        body["pipeline"] = pipeline_value
     resp = client.post("/api/v1/sessions", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()["session_id"]
@@ -304,18 +302,17 @@ def test_mainstream_stage1_reports_index_and_total_from_the_selected_chain(
     """新主干会话的应跑总数＝**所选链**截到检查点的长度，不是旧链常量。"""
     from minimax_h3_prompt.graph.pipeline import (
         _MAIN_STREAM_STAGE1_CHAIN,
-        _STAGE1_CHAIN,
     )
 
     app, root = _open_app(tmp_path, monkeypatch, fake=True)
     with workbench_client(app) as client:
-        session_id = _create(client, pipeline_value="mainstream")
+        session_id = _create(client)
         started = client.post(f"/api/v1/sessions/{session_id}/jobs")
         assert started.status_code == 202, started.text
         _wait_job(client, session_id, started.json()["job_id"])
 
         expected_total = _MAIN_STREAM_STAGE1_CHAIN.index("qc_pre") + 1
-        assert expected_total != len(_STAGE1_CHAIN), (
+        assert expected_total != len(_MAIN_STREAM_STAGE1_CHAIN), (
             "判别失效：所选链恰好与旧链等长时，这条守卫分不出「钉死链常量」的写法")
 
         progress = _progress_events(root, session_id)
@@ -340,21 +337,22 @@ def test_mainstream_stage1_reports_index_and_total_from_the_selected_chain(
         assert states["qc_pre"] == "waiting_checkpoint"
 
 
-def test_legacy_stage1_reports_the_old_chain_length(tmp_path, monkeypatch):
-    """旧链会话（FL2VA）的应跑总数＝旧链长度：选链不同，分母跟着不同。"""
-    from minimax_h3_prompt.graph.pipeline import _STAGE1_CHAIN
+def test_base_fl2va_runs_the_same_unified_chain_to_pre_checkpoint(tmp_path, monkeypatch):
+    """#435 收口：旧链删除后 FL2VA 等 base 变体也走统一链，停在 PRE 检查点。"""
+    from minimax_h3_prompt.graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 
     app, root = _open_app(tmp_path, monkeypatch, fake=True)
     with workbench_client(app) as client:
         session_id = _create(client, variant="FL2VA")
         started = client.post(f"/api/v1/sessions/{session_id}/jobs")
         _wait_job(client, session_id, started.json()["job_id"])
-
+        expected_total = _MAIN_STREAM_STAGE1_CHAIN.index("qc_pre") + 1
         progress = _progress_events(root, session_id)
-        assert {row["payload"]["node_total"] for row in progress} == {len(_STAGE1_CHAIN)}
+        assert {row["payload"]["node_total"] for row in progress} == {expected_total}
         detail = client.get(f"/api/v1/sessions/{session_id}").json()
-        assert detail["progress"]["total"] == len(_STAGE1_CHAIN)
-        assert {node["state"] for node in detail["progress"]["nodes"]} == {"done"}
+        assert detail["progress"]["total"] == expected_total
+        states = {node["code"]: node["state"] for node in detail["progress"]["nodes"]}
+        assert states["qc_pre"] == "waiting_checkpoint"
 
 
 def test_skipped_chain_nodes_are_reported_as_skipped(tmp_path, monkeypatch):

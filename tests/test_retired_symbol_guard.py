@@ -58,6 +58,7 @@ RETIRED_SYMBOLS: tuple[str, ...] = (
     "_make_finalize_node",    # 整片终检工厂，#410 删除
     "sound_designer",         # 独立声音角色，#409 随独立声音步下线
     "composer",               # 独立配乐角色，#409 随独立声音步下线
+    "build_roundtable",       # 圆桌子图本体工厂，#435 删除（ADR 0045 决定 3）
 )
 
 # tests/ 白名单：墓碑断言文件——已删符号只许在这里以「断言不存在 / 断言大声失败」

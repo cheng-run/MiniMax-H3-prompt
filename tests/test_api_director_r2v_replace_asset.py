@@ -153,11 +153,16 @@ def _drive_to_packed(client, session_id: str) -> dict:
     """素材循环 → 三段写段 → 打包，停在等段视频。"""
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
     assert started.status_code == 202, started.text
-    detail = _wait_until(
-        client, session_id, lambda body: _pending(body, "stage1_review"))
-    review = _pending(detail, "stage1_review")[0]
-    assert _resolve(client, session_id, review["item_id"],
-                    {"decision": "approve"})["kind"] == "asset_loop"
+    # #435 旧链删除后 r2v 也走统一链两卡（镜头审→词终审），终审通过才进素材循环；
+    # 旧 ``stage1_review`` 单卡路径不存在，逐卡 approve 到素材待办出现。
+    for gate in ("mainstream_shot_review", "mainstream_prompt_review"):
+        detail = _wait_until(
+            client, session_id, lambda body, g=gate: _pending(body, g))
+        review = _pending(detail, gate)[0]
+        resolved = _resolve(client, session_id, review["item_id"],
+                            {"decision": "approve"})
+        assert "job_id" in resolved, resolved
+        _wait_idle(client, session_id)
     detail = _wait_until(
         client, session_id, lambda body: _pending(body, "asset_image"))
     # 第 1 件同号重交一次（桩校对第一轮判不过，与单段闭环同一条）。

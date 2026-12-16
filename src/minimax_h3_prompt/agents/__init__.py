@@ -4,7 +4,7 @@
 deepagents 的 base stack 无条件注入文件系统/execute/task 等内建工具（`ls`、`write_file`、
 `execute` 等）。对本项目"单次产出文本"的角色这是负资产——模型会去调 `write_file`/`ls`
 而不是直接返回文本，导致空产出。create_agent 是同一 LangChain 栈、无默认工具、轻量；
-deepagents 的"有界圆桌/讨论"思想已用 LangGraph 子图实现（graph/roundtable.py）。
+deepagents 的"有界圆桌/讨论"子图已随三场圆桌下线删除（#435，ADR 0045 决定 3）。
 """
 from __future__ import annotations
 
@@ -194,8 +194,8 @@ def load_role_prompt(role: str, *, image_model: str | None = None) -> str:
     改成「正文语言按出图档」是一次显式决定，两条路线的系统提示词同时变，基哈希一并更新，
     见 ``tests/test_base_prompt_bytes.py``）。
 
-    ``{{QUALITY_CRITERIA}}`` 也在加载处替换（#402）：判据清单同时供导演阐述与创意
-    圆桌使用，抄进 ``director.md`` 就是第二份口径；与 #312 的写段纪律同一形态——
+    ``{{QUALITY_CRITERIA}}`` 也在加载处替换（#402）：判据清单供导演阐述使用
+    （创意圆桌的第二消费方已随子图删除，#435），抄进 ``director.md`` 就是第二份口径；与 #312 的写段纪律同一形态——
     .md 只留占位符，文本住 ``quality_criteria.py``。
     """
     prompt = (PROMPTS_DIR / f"{role}.md").read_text(encoding="utf-8")

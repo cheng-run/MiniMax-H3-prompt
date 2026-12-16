@@ -9,10 +9,10 @@ import pytest
 
 from minimax_h3_prompt import step_machine as m
 from minimax_h3_prompt.brief_parser import Brief
-from minimax_h3_prompt.graph.pipeline import _STAGE1_CHAIN
+from minimax_h3_prompt.graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 from minimax_h3_prompt.user_revisions import LAYER_FRAME, LAYER_SPECS
 
-CHAIN = tuple(_STAGE1_CHAIN)
+CHAIN = tuple(_MAIN_STREAM_STAGE1_CHAIN)
 
 
 # ---------------------------------------------------------------------------

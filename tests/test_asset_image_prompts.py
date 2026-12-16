@@ -36,7 +36,7 @@ from minimax_h3_prompt.generation import (
     render_generation,
     result_from_state,
 )
-from minimax_h3_prompt.graph import nodes, pipeline, roundtable
+from minimax_h3_prompt.graph import nodes, pipeline
 from minimax_h3_prompt.topic_generation import save_generation
 
 TOPIC = "秋日庭院里的橘猫"
@@ -138,6 +138,13 @@ def _run_stage1(tmp_path, monkeypatch, brief: Brief | None = None
     def fake_run_agent(agent, message):
         requests.append(message)
         roles.append(getattr(agent, "role", "?"))
+        if "请给出镜头表" in message:
+            return ("[Shot 1] At 00:00.000, an orange cat walks across the autumn yard.\n"
+                    "[Shot 2] At 00:02.000, it sits beside the stone lantern.")
+        if "请为第" in message and "逐镜全量描述提示词" in message:
+            return "integrated_multimodal_description:\n逐镜产物正文"
+        if "请对下面每一镜" in message:
+            return "{}"
         for _node, kind, _design_field, _design, _out, assets in _ASSETS:
             if _ASSET_HEAD in message and f"请为{kind}" in message:
                 return _assets_json(assets)
@@ -160,8 +167,6 @@ def _run_stage1(tmp_path, monkeypatch, brief: Brief | None = None
         "character: qwen\nprop: z_image\nscene: z_image\nframe: qwen\n",
         encoding="utf-8")
     monkeypatch.setattr(image_config, "IMAGE_CONFIG_PATH", image_path)
-    # 圆桌节点不走 nodes.run_agent（它自己调 roundtable._invoke）
-    monkeypatch.setattr(roundtable, "_invoke", lambda role, model, msgs: "已锁定")
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 节点落盘目录不在本票题目里：别往仓库的 output/ 里写东西
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
@@ -212,14 +217,14 @@ def test_base_stage1_sends_no_asset_prompt_request(tmp_path, monkeypatch, capsys
     """
     state, requests, roles = _run_stage1(tmp_path, monkeypatch, brief=_brief())
 
-    # 圆桌与独立声音下线（#409）后的调用水平：10 次、角色固定。用集合断言是因为
-    # 设计两组在组合节点里并发跑，追加顺序不保证。
-    assert len(roles) == 10, f"首尾帧阶段 1 的模型调用数不是 10：{sorted(roles)}"
+    # #435 统一链：主干镜头表/逐镜词/QC 语义自评也在这条唯一链上。用集合断言是因为
+    # 设计两组与逐镜写词并发跑，追加顺序不保证；调用清单钉角色级形态。
+    assert len(roles) == 13, f"首尾帧阶段 1 的模型调用数不是 13：{sorted(roles)}"
     assert set(roles) == {
         "producer", "director", "screenwriter",
         "character_designer", "background_designer", "prop_designer",
         "art_director", "storyboard", "cinematographer",
-        "frame_prompt_engineer",
+        "frame_prompt_engineer", "per_shot_writer", "qa",
     }, f"首尾帧阶段 1 的调用清单变了：{sorted(set(roles))}"
     assert "image_prompt_engineer" not in roles, "首尾帧阶段 1 仍在校资产图提示词"
     assert not any(_ASSET_HEAD in request for request in requests), \
@@ -632,16 +637,16 @@ def test_folded_node_list_matches_the_real_folding():
     - 被折叠的子节点不许再作为独立图节点出现在链上——两处都跑等于同一个角色跑两遍。
     """
     for group, subs in pipeline._PARALLEL_GROUPS.items():
-        assert group in pipeline._STAGE1_CHAIN, f"{group} 没接进阶段 1 链——它折叠的节点没人跑"
+        assert group in pipeline._MAIN_STREAM_STAGE1_CHAIN, f"{group} 没接进阶段 1 链——它折叠的节点没人跑"
         for sub in subs:
-            assert sub not in pipeline._STAGE1_CHAIN, f"{sub} 既在组合里又独立成节点（会跑两遍）"
+            assert sub not in pipeline._MAIN_STREAM_STAGE1_CHAIN, f"{sub} 既在组合里又独立成节点（会跑两遍）"
 
     # 本链上的那三个：组合声明的就是这三个节点，且组合排在美术指导之后
     # （它要读美术统筹这一轮的产出）——「真的跑到」由上面那条真图用例另证。
     assert pipeline._PARALLEL_GROUPS["parallel_image_prompts"] == tuple(
         node_name for node_name, *_ in _ASSETS)
-    assert pipeline._STAGE1_CHAIN.index("parallel_image_prompts") > \
-        pipeline._STAGE1_CHAIN.index("art_director"), \
+    assert pipeline._MAIN_STREAM_STAGE1_CHAIN.index("parallel_image_prompts") > \
+        pipeline._MAIN_STREAM_STAGE1_CHAIN.index("art_director"), \
         "资产图提示词跑在美术指导之前——它要读美术统筹这一轮的产出"
 
 

@@ -52,8 +52,8 @@ const form = reactive({
   duration: DEFAULT_DURATION as number,
   // 路线：base = 首尾帧链，ref = 多参，director = 导演台。创建时定死，中途不切换。
   mode: 'base' as 'base' | 'ref' | 'director',
-  // 变体：base 三档（#419 扩口）——T2VA 已跑通，I2VA 首帧与 FL2VA 首尾帧同票放行；
-  // pipeline 开关恒随三档一起发（见提交处），后端 ``MAINSTREAM_VARIANTS`` 是同一份集。
+  // 变体：base 三档（#419 扩口）——T2VA/I2VA/FL2VA 同票放行（#435 删除管线开关，
+  // 创建请求不再发送 pipeline 字段，后端统一链按路线分流）。
   variant: DEFAULT_VARIANT as 'T2VA' | 'I2VA' | 'FL2VA',
   style: 'Cinematic',
   language: 'Chinese',
@@ -448,9 +448,6 @@ async function createWithClarifications(
         plot: form.plot.trim(),
         duration: Number(form.duration),
         variant: hidesVariant.value ? 'T2VA' : form.variant,
-        // 新主干开关（#419）：base 三档都在同一份 ``MAINSTREAM_VARIANTS`` 集里，
-        // 选了任一档就带开关走新主干；ref/director 不带（后端校验对它们拒绝）。
-        ...(!hidesVariant.value ? { pipeline: 'mainstream' as const } : {}),
         style: form.style.trim() || 'Cinematic',
         language: form.language.trim() || 'Chinese',
         clarifications: form.clarifications,

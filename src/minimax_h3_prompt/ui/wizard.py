@@ -1510,7 +1510,7 @@ def _offer_resume(config: Config) -> SessionState | None:
 
 def _resume_stage1(config: Config, session: SessionState) -> SessionState | None:
     """阶段 1 中断续跑：从上次最后一个完成节点的下一阶段继续。"""
-    from ..graph.pipeline import _stage1_chain_for
+    from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
     from ..step_machine import (
         RESUME_EXHAUSTED,
         RESUME_NO_CHECKPOINT,
@@ -1524,7 +1524,7 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
     # 不同的落点（本仓「同一个契约两处口径」的老形态）。链按所选链现推（#418）：
     # 新主干会话的断点要在新链上判，钉死旧链会把新链断点误报成「不在链上」、
     # 静默从头重跑整条链——已完成节点被重付而没人报错。
-    resume = stage1_resume(tuple(_stage1_chain_for(session.brief)), last_node)
+    resume = stage1_resume(tuple(_MAIN_STREAM_STAGE1_CHAIN), last_node)
     if resume.reason == RESUME_NO_CHECKPOINT:
         print("[提示] 会话没有记录阶段 1 断点位置，从头开始跑。")
         # 直接走阶段 1 全新跑法
@@ -1535,7 +1535,7 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
         # 抛错点名，调用方（向导主循环）据此停住，不替用户把一册脏会话跑成新会话。
         raise ValueError(
             f"阶段 1 断点节点 {last_node!r} 不在所选链上"
-            f"（所选链：{' → '.join(_stage1_chain_for(session.brief))}）："
+            f"（所选链：{' → '.join(_MAIN_STREAM_STAGE1_CHAIN)}）："
             "拒绝从头重付整条链——会话文件与所选链对不上，请先核对会话状态。")
     brief = session.brief
     generation_dir = session.directory

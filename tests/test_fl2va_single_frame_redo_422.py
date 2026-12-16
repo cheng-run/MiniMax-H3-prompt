@@ -69,7 +69,6 @@ def _brief_body(**extra) -> dict:
     body = {
         "mode": "base", "variant": "FL2VA", "duration": 4.0,
         "style": "写实", "language": "Chinese", "plot": "雨夜旧信",
-        "pipeline": "mainstream",
     }
     body.update(extra)
     return body
@@ -311,14 +310,13 @@ def test_final_segment_promise_after_single_frame_last_redo(workbench):
     assert "段计划" in request
 
 
-def test_old_chain_stage1_review_single_frame_redo_replaces_only_first(workbench):
-    """旧链端到端（#422 缺口补）：stage1_review revise 带「首帧重出」→ 只换首帧。
+def test_unified_chain_prompt_review_single_frame_redo_replaces_only_first(workbench):
+    """统一链端到端（#435 改造）：词终审 revise 带「首帧重出」→ 只换首帧。
 
-    旧链（base FL2VA、非 mainstream）走 ``_rerun_frame_prompts`` 的单帧化分支：
-    帧节点重出整包后经同一合并纯函数只换点名一帧。走法与 ``test_api_action_items``
-    的 revise 回路同形（建会话 → advance 到闸门 → revise layer=frame），差别只在
-    本文件桩多了主流的两个回复键、且变体是 FL2VA。新稿首帧带新标记、尾帧正文
-    不同（应被丢弃），断言尾帧文件逐字节不变、帧节点恰一次。
+    原用例走旧链 base FL2VA 的 ``stage1_review`` revise；#435 删旧链后 base
+    FL2VA 也停统一链的镜头审/词终审，故按主流既有两跳走到词终审，再沿
+    ``_rerun_frame_prompts`` 单帧化分支验首帧更新、尾帧逐字节不变、帧节点恰
+    一次。
     """
     root, model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
@@ -329,10 +327,11 @@ def test_old_chain_stage1_review_single_frame_redo_replaces_only_first(workbench
                   "style": "写实", "language": "Chinese", "plot": "雨夜旧信"})
         assert resp.status_code == 201, resp.text
         session_id = resp.json()["session_id"]
-        _advance(client, session_id)
+        _advance_to_prompt_review(client, session_id)
         detail = client.get(f"/api/v1/sessions/{session_id}").json()
         pending = [i for i in detail["action_items"]
-                   if i["kind"] == "stage1_review" and i["status"] == "pending"]
+                   if i["kind"] == "mainstream_prompt_review"
+                   and i["status"] == "pending"]
         assert len(pending) == 1, detail
 
         first_before = client.get(
@@ -348,12 +347,11 @@ def test_old_chain_stage1_review_single_frame_redo_replaces_only_first(workbench
         model.replies["frame_prompt_engineer"] = json.dumps(
             new_json, ensure_ascii=False)
 
-        revised = client.post(
-            f"/api/v1/sessions/{session_id}/action-items/"
-            f"{pending[0]['item_id']}/resolve",
-            json={"decision": "revise",
-                  "revisions": [{"layer": "frame",
-                                 "text": "首帧重出：把开场改成她站在旧楼门前"}]})
+        revised = _resolve(
+            client, session_id, "mainstream_prompt_review",
+            decision="revise",
+            revisions=[{"layer": "frame",
+                        "text": "首帧重出：把开场改成她站在旧楼门前"}])
         assert revised.status_code == 202, revised.text
         _wait_job(client, session_id, revised.json()["job_id"])
 
@@ -364,7 +362,7 @@ def test_old_chain_stage1_review_single_frame_redo_replaces_only_first(workbench
 
     assert "首帧重出标记" in first_after
     assert first_after != first_before
-    assert last_after == last_before  # 另一帧逐字节不动（旧链单帧化合并口）
+    assert last_after == last_before  # 另一帧逐字节不动（单帧化合并口）
     assert "尾帧重出稿不应落盘" not in last_after
     new_calls = model.calls[len(calls_before):]
     assert new_calls.count("frame_prompt_engineer") == 1

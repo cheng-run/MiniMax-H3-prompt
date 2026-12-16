@@ -55,7 +55,7 @@ LAYER_LABELS = {
 class LayerSpec:
     """一档**设定级**层次：回灌哪些产物、从阶段 1 链的哪个节点起跑。
 
-    ``resume_from`` 就是 ``graph.pipeline._STAGE1_CHAIN`` 里的节点名：层次**直接等于**
+    ``resume_from`` 就是 ``graph.pipeline._MAIN_STREAM_STAGE1_CHAIN`` 里的节点名：层次**直接等于**
     重跑起点，不另造一套映射（另造一套的话「重跑哪一段」要再判一次，两张表迟早对不上）。
     在这里写字面量而不是导入链：本模块是项目最底层的域概念（管线反过来导入它），
     导入会把依赖方向倒过来。有测试逐个核对起点确实在链上。

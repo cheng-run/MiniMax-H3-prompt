@@ -162,7 +162,7 @@ def test_mainstream_chain_has_no_roundtable_or_sound_nodes():
     for name in chain:
         assert "roundtable" not in name and "_rt" not in name
     for name in ("creative_rt", "parallel_decisions", "parallel_sound"):
-        assert name not in pipeline._STAGE1_CHAIN, f"旧链链位未摘除：{name}"
+        assert name not in pipeline._MAIN_STREAM_STAGE1_CHAIN, f"旧链链位未摘除：{name}"
     assert "parallel_sound" not in pipeline._PARALLEL_GROUPS
     assert "sound_designer" not in pipeline._FOLDED_NODES
     assert "composer" not in pipeline._FOLDED_NODES
@@ -185,7 +185,7 @@ def test_mainstream_session_state_carries_no_retired_fields(workbench, tmp_path)
     with workbench_client(app) as client:
         session = client.post(
             "/api/v1/sessions",
-            json=_brief_body("T2VA", pipeline="mainstream"))
+            json=_brief_body("T2VA"))
         assert session.status_code == 201, session.text
         session_id = session.json()["session_id"]
         _run_mainstream_to_completion(client, session_id)
@@ -207,7 +207,7 @@ def test_mainstream_outbound_requests_carry_no_retired_system(workbench):
     with workbench_client(app) as client:
         session = client.post(
             "/api/v1/sessions",
-            json=_brief_body("T2VA", pipeline="mainstream")).json()
+            json=_brief_body("T2VA")).json()
         _run_mainstream_to_completion(client, session["session_id"])
 
     assert model.requests, "桩模型一条请求都没记到（夹具坏了，不许空断言蒙混）"
@@ -227,7 +227,7 @@ def test_fake_pipeline_mainstream_state_has_no_retired_fields(workbench, monkeyp
     with workbench_client(app) as client:
         session = client.post(
             "/api/v1/sessions",
-            json=_brief_body("T2VA", pipeline="mainstream"))
+            json=_brief_body("T2VA"))
         assert session.status_code == 201, session.text
         session_id = session.json()["session_id"]
         _run_mainstream_to_completion(client, session_id)

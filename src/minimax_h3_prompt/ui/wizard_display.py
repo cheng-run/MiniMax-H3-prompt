@@ -402,9 +402,14 @@ NODE_LABELS = {
     "parallel_designers": "人物/场景/道具设计",
     "art_director": "美术指导",
     "parallel_image_prompts": "资产图生图提示词",
-    "storyboard": "分镜设计",
     "parallel_visual": "摄影与一致性校验",
     "fl2va_frame_prompts": "首尾帧生图提示词",
+    # 统一链新增节点（#435 收口后旧 storyboard 标签随旧节点删除）
+    "mainstream_shots": "镜头表定版",
+    "per_shot_prompts": "逐镜写词",
+    "qc_pre": "QC 前检",
+    "qc_post": "QC 词检",
+    "qc_sequence": "QC 序列检",
     # prompt_engineer/finalize 两节点随 #410 整片出口全删：标签残留等于给
     # 已删环节留一个可达的显示口（NODE_LABELS 有读者才有意义，见 report_node）。
     "finalize": "终检收尾",

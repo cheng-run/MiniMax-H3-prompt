@@ -68,6 +68,8 @@ def test_finalize_is_gone_since_410():
 def test_storyboard_warns_on_console_and_writes_no_warning_field(monkeypatch, capsys):
     """均分重试仍失败：警告打到控制台，state 里不许再出现 ``shot_duration_warning``。
 
+    #435 旧 ``_make_storyboard_node`` 已删，同一警告行为由统一链 ``mainstream_shots`` 承接。
+
     变异检验：删掉 ``print`` 那一行 → 控制台断言的红色；把字段塞回返回值 →
     「更新里只有 shot_table」的红色。
     """
@@ -75,7 +77,8 @@ def test_storyboard_warns_on_console_and_writes_no_warning_field(monkeypatch, ca
     monkeypatch.setattr(nodes, "run_agent", lambda agent, message: next(replies))
     brief = Brief(mode="base", duration=15.0, plot="庭院里的橘猫")
 
-    update = nodes._make_storyboard_node(_STORYBOARD_AGENTS)({"brief": brief})
+    # #435 旧 storyboard 节点删除，均分重试与警告行为收编进统一链镜头表节点。
+    update = nodes._make_mainstream_shots_node(_STORYBOARD_AGENTS)({"brief": brief})
 
     assert set(update) == {"shot_table"}, f"分镜节点写了多余字段：{sorted(update)}"
     out = capsys.readouterr().out

@@ -19,7 +19,7 @@ function node(
 ): PipelineNode {
   return {
     modes: ['base'],
-    chain: 'stage1_legacy',
+    chain: 'stage1_mainstream',
     children: [],
     skip_when: '',
     per_segment: false,

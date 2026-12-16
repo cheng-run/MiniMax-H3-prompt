@@ -117,8 +117,6 @@ def _create(client, *, mainstream: bool = True, director_mode: str = "i2v",
         "director_mode": director_mode, "director_node_id": "node-i2v",
         "canvas": {"width": FILM_SIZE[0], "height": FILM_SIZE[1]},
     }
-    if mainstream:
-        body["pipeline"] = "mainstream"
     resp = client.post("/api/v1/sessions", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()["session_id"]

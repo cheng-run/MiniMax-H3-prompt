@@ -3060,17 +3060,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         "同一格式两处口径且不报错（#338 / spec #332「渲染只在后端一处」）",
     ),
     Mutation(
-        "roundtable_graph_structure_changed",
-        # 把「最后一位发言者接主持人」改成「第一位」：非空清单的图结构断言当场红。
-        "src/minimax_h3_prompt/graph/roundtable.py",
-        '    g.add_edge(f"speak_{participants[-1]}", "moderator")\n',
-        '    g.add_edge(f"speak_{participants[0]}", "moderator")\n',
-        ("tests/test_roundtable.py::"
-         "test_non_empty_participants_still_build_the_same_graph",),
-        "主持人接错发言者＝修空清单时顺手改掉了正常路径的接线，"
-        "圆桌从「最后一位发言后收束」变成「第一位发言后就收束」（#333 的护栏失效）",
-    ),
-    Mutation(
         "removed_state_keys_are_still_read",
         # 在分镜节点里加回一句读 ``qa_issues``（赋给一个不使用的局部变量，不改变行为）：
         # 锚必须带到设定级修订行（#406）：新链分镜节点与旧节点同形，单行 ``shot_table = run_agent(...)`` 已经不唯一。
@@ -3078,14 +3067,12 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 当场红——它按 AST 找字符串常量，不看这段代码有没有副作用。
         "src/minimax_h3_prompt/graph/nodes.py",
         '                   设定级修订=setting_revision_block(state, LAYER_STORY),\n'
-        '                   分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),\n'
         '                   人物设计=state.get("character_design", ""),\n'
         '                   背景设计=state.get("background_design", ""),\n'
         '                   道具设计=state.get("prop_design", ""))\n'
         '        )\n'
         '        shot_table = run_agent(agents["storyboard"], msg)\n',
         '                   设定级修订=setting_revision_block(state, LAYER_STORY),\n'
-        '                   分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),\n'
         '                   人物设计=state.get("character_design", ""),\n'
         '                   背景设计=state.get("background_design", ""),\n'
         '                   道具设计=state.get("prop_design", ""))\n'
@@ -3707,57 +3694,6 @@ MUTATIONS: tuple[Mutation, ...] = (
          "test_director_prompt_carries_the_checklist_from_the_single_source",),
         "占位符不替换＝导演角色提示词收到 {{QUALITY_CRITERIA}} 字面量，清单到不了模型眼前（#402）",
     ),
-    Mutation(
-        "quality_criteria_persona_sentence_not_wired",
-        "src/minimax_h3_prompt/graph/roundtable.py",
-        "        if criteria_sentence:\n",
-        "        if False:  # 变异：persona 不带判据句（#402）\n",
-        ("tests/test_creative_criteria_guard.py::"
-         "test_roundtable_personas_carry_their_criteria_sentence",),
-        "三方 persona 不带判据句＝圆桌回到空泛表态，评审口径静默失效（#402）",
-    ),
-    Mutation(
-        "quality_criteria_moderator_prompt_without_checklist",
-        "src/minimax_h3_prompt/graph/roundtable.py",
-        '            if quality_gate else ""\n',
-        '            if False else ""  # 变异：主持人提示不带清单（#402）\n',
-        ("tests/test_creative_criteria_guard.py::"
-         "test_moderator_prompt_carries_the_checklist_and_audit_rule",),
-        "主持人出站提示不带清单＝收束没有可核的判据，核对变成口头承诺（#402）",
-    ),
-    Mutation(
-        "quality_criteria_gaps_not_continued",
-        "src/minimax_h3_prompt/graph/roundtable.py",
-        "            if missing and not forced:\n",
-        "            if False:  # 变异：缺项不续轮（#402）\n",
-        ("tests/test_creative_criteria_guard.py::"
-         "test_missing_criteria_trigger_a_focused_round_and_are_named",),
-        "缺项不续轮＝锁定决策带着未核的判据进入下游，圆桌核对变成装饰（#402）",
-    ),
-    Mutation(
-        "quality_criteria_audit_not_appended",
-        "src/minimax_h3_prompt/graph/roundtable.py",
-        '            reply = (f"{reply.rstrip()}\\n\\n{render_audit(reply)}" if missing\n'
-        "                     else ensure_audit(reply))\n",
-        "            reply = reply  # 变异：不附判据核对段（#402）\n",
-        ("tests/test_creative_criteria_guard.py::"
-         "test_lock_decision_text_carries_the_criteria_audit",),
-        "锁定决策不带【判据核对】＝最高缝拿不到核对结果，缺项被静默放行（#402）",
-    ),
-    Mutation(
-        "roundtable_empty_focus_breaks_byte_identity",
-        # 把 e4f588b 修好的空分支改回单换行：关档圆桌的人类消息立刻比改动前
-        # 少一个换行。目标用例独立写死了关档三位发言者的逐字文本，必红。
-        "src/minimax_h3_prompt/graph/roundtable.py",
-        '            focus_line = (f"\\n\\n主持人点名的判据缺项：{focus}；本轮优先补齐。\\n"\n'
-        '                          if focus else "\\n\\n")',
-        '            focus_line = (f"\\n\\n主持人点名的判据缺项：{focus}；本轮优先补齐。\\n"\n'
-        '                          if focus else "\\n")  # 变异：空分支少一换行（#400 复审）',
-        ("tests/test_creative_criteria_guard.py::"
-         "test_gate_off_speaker_prompts_are_byte_identical_to_before_the_gate",),
-        "空 focus 分支少一个换行＝关档圆桌（镜头评审/身份）出站提示逐字节漂移，"
-        "e4f588b「逐字不变」的保证回归时无声失效（#400 复审）",
-    ),
     # --- 全片锁定卡透传（#404）：每处变异都让一条「真实写段路径」的用例变红 ---
     Mutation(
         "film_lock_music_na_not_forced",
@@ -4162,61 +4098,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「失效半径回待写词」这条守卫必须咬住（#420）",
     ),
     Mutation(
-        "pipeline_switch_accepts_non_t2va",
-        # 新主干开关白名单被放行到非 T2VA 变体上：创建口的组合校验
-        # （base+T2VA 与导演台 t2v 两格才许带开关，#426 扩面后判据走
-        # ``is_mainstream_brief`` 一份）被绕开时，开关校验用例当场红（应 422 得 201）。
-        "src/minimax_h3_prompt/api/routes/sessions.py",
-        "    if pipeline_value == PIPELINE_MAINSTREAM and not is_mainstream_brief(Brief(",
-        "    if False and pipeline_value == PIPELINE_MAINSTREAM and not is_mainstream_brief(Brief(  # 变异：开关组合校验旁路（复审补）",
-        ("tests/test_mainstream_pipeline_406.py"
-         "::test_switch_on_non_t2va_variant_is_rejected",),
-        "开关组合校验旁路＝新主干开关能带到 FL2VA 上选错链——"
-        "「开关只对受支持的两格生效」这条守卫必须咬住（#405 复审补，#426 扩面改锚）",
-    ),
-    Mutation(
-        "director_t2v_mainstream_released_to_other_modes",
-        # 选链判据放行面被扩到导演台全部四模式（把生成模式判据摘掉）：fl2v/r2v
-        # 带开关在创建口得 201 而不是 422、链走新主干而不是旧链——「只放行
-        # t2v/i2v/fl2v 三格」这条守卫必须咬住（#426；#428/#430 扩面后锚随判据迁移）。
-        "src/minimax_h3_prompt/brief_parser.py",
-        '    return is_director_mode(brief.mode) and brief.director_mode in DIRECTOR_MAINSTREAM_MODES',
-        '    return is_director_mode(brief.mode)  # 变异：导演台整条路线全放行（复审点名）',
-        ("tests/test_director_t2v_mainstream_426.py"
-         "::test_create_other_director_modes_with_mainstream_switch_still_rejected",
-         "tests/test_director_t2v_mainstream_426.py"
-         "::test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps",),
-        "导演台判据摘掉生成模式＝四格全放行——"
-        "「只放行 t2v/i2v/fl2v 三格」这条守卫必须咬住（#426，#428/#430 扩面）",
-    ),
-    Mutation(
-        "director_i2v_mainstream_shrinks_to_t2v_only",
-        # 放行集摘掉 fl2v 一格（四格汇合后的声明面）：fl2v 带开关在创建口得 422
-        # 而不是 201、选链回退旧链——「fl2v 一格入链」这条守卫必须咬住（#430，
-        # 原 #428 的 i2v 锚随集面同批迁移，第二次测试节点仍钉 i2v 放行）。
-        "src/minimax_h3_prompt/brief_parser.py",
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v", "r2v")',
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "r2v")  # 变异：放行集摘掉 fl2v 一格（#430 点名）',
-        ("tests/test_director_fl2v_mainstream_430.py"
-         "::test_mainstream_brief_releases_director_fl2v",
-         "tests/test_director_i2v_mainstream_428.py"
-         "::test_mainstream_brief_releases_director_i2v_only"),
-        "放行集摘掉 fl2v＝fl2v 带开关静默走旧链——"
-        "「fl2v 一格入新主干」这条守卫必须咬住（#430，#428 锚随集面迁移）",
-    ),
-    Mutation(
-        "director_r2v_mainstream_shrinks_without_r2v",
-        # 放行集摘掉 r2v 最后一格：r2v 带开关在创建口得 422 而不是 201、选链回退旧链——
-        # 「r2v 一格入链」这条守卫必须咬住（#432）。
-        "src/minimax_h3_prompt/brief_parser.py",
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v", "r2v")',
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v")  # 变异：放行集摘掉 r2v 一格（#432 点名，四格汇合后锚）',
-        ("tests/test_director_r2v_mainstream_432.py"
-         "::test_mainstream_brief_releases_r2v_last_cell_only",),
-        "放行集摘掉 r2v＝r2v 带开关静默走旧链或被创建口误拒——"
-        "「r2v 一格入新主干」这条守卫必须咬住（#432）",
-    ),
-    Mutation(
         "director_r2v_asset_cells_drop_director_mode",
         # 素材格 modes 摘掉 director：r2v 会话看不到素材格、步骤带回退阶段名——
         # 「素材格与 ref 同格定义」这条守卫必须咬住（#432，复用 #423 格条目）。
@@ -4457,18 +4338,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「图外步不进主链图」这条守卫必须咬住（#426）",
     ),
     Mutation(
-        "pipeline_switch_accepts_unknown_value",
-        # 管线开关坏值校验被摘掉：bogus 值直接放行创建时，开关坏值用例当场红
-        # （应 422 得 201）。与上一条同属 #406 开关校验面、互为两档。
-        "src/minimax_h3_prompt/brief_parser.py",
-        "    if value and value not in PIPELINE_MODES:",
-        "    if False and value and value not in PIPELINE_MODES:  # 变异：坏值放行（复审补）",
-        ("tests/test_mainstream_pipeline_406.py"
-         "::test_unknown_pipeline_value_is_rejected",),
-        "管线开关坏值放行＝选错链静默回落——"
-        "「坏值当场 422 不扶正」这条守卫必须咬住（#405 复审补）",
-    ),
-    Mutation(
         "stage2_tombstone_revived",
         # 整片墓碑复活：run_stage2 不再大声失败、悄悄返回成功三元组时，
         # 墓碑断言（状态字段文件头点名的翻转用例）当场红——「调了即接线错误」
@@ -4511,29 +4380,34 @@ MUTATIONS: tuple[Mutation, ...] = (
         "符号表清空后主用例仍绿＝守卫是摆设（扫描器坏了也不红的 sibling）——"
         "retro 2026-12-14 补",
     ),
+    # #435 收口：旧链/开关专属变异（pipeline_switch_accepts_*、director_*_mainstream_*、
+    # old_chain/linear_chain/rerun_*_pins_legacy_chain、mainstream_variants_*）锚点与
+    # 被测符号已随旧链整链删除，故退役；新退役守卫另配专属变异见文件末尾 #435 段。
     Mutation(
-        "old_chain_regrows_sound_node",
-        # 把独立声音链位塞回旧链尾：链面零残留用例同时红（旧链断言点名它）。
+        "roundtable_body_regrows",
+        # 复活本体工厂名：退役符号扫描（retired_symbol_guard）必须红——
+        # build_roundtable 已进 RETIRED_SYMBOLS（#435），在 src 种一个 NAME
+        # 引用即「残接线」。锚选退役守卫文件自身的符号表行（变异系统只改
+        # 声明面，扫描面随即把本行当残引用报出）。目标取本体退役守卫的
+        # 符号面用例：它扫 src 全部 NAME，不依赖本行改动，故红点在
+        # retired_symbol_guard 主用例上（同文件扫描）。
         "src/minimax_h3_prompt/graph/pipeline.py",
-        '    "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词\n]',
-        '    "fl2va_frame_prompts",  # FL2VA 首帧/尾帧融合生图提示词\n'
-        '    "parallel_sound",  # 变异：独立声音回流旧链（#411）\n]',
-        ("tests/test_mainstream_roundtable_sound_retired_409.py"
-         "::test_mainstream_chain_has_no_roundtable_or_sound_nodes",),
-        "独立声音链位回流旧链＝#409 全删裁定被破（两套口径）——"
-        "「链面零残留」这条守卫必须咬住（#411）",
+        "def run_stage2(state: dict, brief: Brief, config: Config, **kwargs) -> tuple[dict, str]:",
+        "def run_stage2(state: dict, brief: Brief, config: Config, **kwargs) -> tuple[dict, str]:\n    _revived = build_roundtable  # 变异：圆桌本体复活（#435）",
+        ("tests/test_retired_symbol_guard.py"
+         "::test_no_retired_symbol_outside_tombstone_files",),
+        "build_roundtable 在 src 复活仍绿＝退役扫描摆设——圆桌本体删了又长回来"
+        "没人拦（#435）",
     ),
     Mutation(
-        "linear_chain_regrows_assembly",
-        # _LINEAR_CHAIN 派生改写死含 prompt_engineer：链序用例的
-        # 「不在 _LINEAR_CHAIN」断言当场红。
-        "src/minimax_h3_prompt/graph/pipeline.py",
-        "_LINEAR_CHAIN = list(_STAGE1_CHAIN)\n",
-        '_LINEAR_CHAIN = [*_STAGE1_CHAIN, "prompt_engineer"]  # 变异：整片回流（#411）\n',
-        ("tests/test_mainstream_pipeline_406.py"
-         "::test_mainstream_chain_order_is_the_adr0045_order",),
-        "整片组装回流 _LINEAR_CHAIN＝已删链位复活——"
-        "「新链序钉合」这条守卫必须咬住（#411）",
+        "roundtable_criteria_exports_regrow",
+        # 把圆桌专属导出名加回判据模块：本体退役守卫的导出面断言当场红。
+        "src/minimax_h3_prompt/quality_criteria.py",
+        "def render_checklist() -> str:",
+        "PERSONA_CRITERIA: dict = {}  # 变异：圆桌导出复活（#435）\n\n\ndef render_checklist() -> str:",
+        ("tests/test_roundtable_retired_435.py"
+         "::test_quality_criteria_roundtable_exports_stay_deleted",),
+        "PERSONA_CRITERIA 复活仍绿＝#435 瘦身面没被钉住，死出口悄悄长回来（#435）",
     ),
     Mutation(
         "node_manifest_drops_emitted_node",
@@ -4633,33 +4507,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         runner="vitest",
     ),
     Mutation(
-        "rerun_plan_pins_legacy_chain",
-        # 设定级重跑计划钉死旧链常量（本票要切掉的正是这一行）：新主干会话的
-        # 确认门会念旧链步数/产物，执行面切片也跟着错（#418）。
-        "src/minimax_h3_prompt/graph/pipeline.py",
-        "        chain = _stage1_chain_for(brief) if brief is not None else list(_STAGE1_CHAIN)\n",
-        "        chain = list(_STAGE1_CHAIN)  # 变异：钉死旧链（#418）\n",
-        ("tests/test_chain_cut_rerun_418.py"
-         "::test_setting_rerun_plan_follows_the_selected_mainstream_chain",),
-        "重跑计划不按所选链现推＝新主干确认门念旧链步数与产物、执行面分母静默错——"
-        "「所选链现推」这条守卫必须咬住（#418）",
-    ),
-    Mutation(
-        "rerun_stage1_pins_legacy_chain",
-        # 执行体重跑切片钉死旧链：新主干会话的应跑总数变成旧链切片长度分母说错数，
-        # 且 resume_from_node 落旧链之外时 graph 层会先炸——本条盯执行面（#418）。
-        "src/minimax_h3_prompt/api/jobs.py",
-        "        chain = _stage1_chain_for(brief)\n"
-        "        steps = chain[chain.index(start_node):]\n",
-        "        from ..graph.pipeline import _STAGE1_CHAIN as _LEGACY  # 变异：钉死旧链（#418）\n"
-        "        chain = list(_LEGACY)\n"
-        "        steps = chain[chain.index(start_node):]\n",
-        ("tests/test_chain_cut_rerun_418.py"
-         "::test_setting_revision_rerun_reports_the_selected_chain_slice",),
-        "重跑执行面钉死旧链常量＝新主干切片总数静默说错数（#416 跨票约束的执行面）——"
-        "「发射点现推」这条守卫必须咬住（#418）",
-    ),
-    Mutation(
         "execute_stage1_downgrades_unknown_node",
         # 执行面把链外断点降级成从头跑（协调验收抓到的越权假设③形态）：删掉拒绝，
         # unknown_node 与 no_checkpoint 同路——已完成节点整链重付且无错误留痕。
@@ -4690,18 +4537,6 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_wizard_resume_refuses_a_checkpoint_outside_the_selected_chain",),
         "向导链外断点被降级成从头跑＝整链重付且只留一句提示——"
         "「向导拒绝」这条守卫必须咬住（#418）",
-    ),
-    Mutation(
-        "mainstream_variants_shrink_to_t2va",
-        # 选链变体集塌回只认 T2VA（#419 扩口的反面）：I2VA/FL2VA 会话静默回退旧链，
-        # 帧词条件节点与创建三档放行同时失效——「扩口单点口径」这条守卫必须咬住（#419）。
-        "src/minimax_h3_prompt/brief_parser.py",
-        'MAINSTREAM_VARIANTS = ("T2VA", "I2VA", "FL2VA")\n',
-        'MAINSTREAM_VARIANTS = ("T2VA",)  # 变异：变体集塌回只认 T2VA（#419）\n',
-        ("tests/test_i2va_mainstream_419.py"
-         "::test_mainstream_brief_admits_base_three_variants",),
-        "变体集塌回 T2VA＝I2VA/FL2VA 静默回退旧链、创建三档放行失效——"
-        "「选链单点扩口」这条守卫必须咬住（#419）",
     ),
     Mutation(
         "frame_anchor_note_reinjects_readings",
@@ -4790,6 +4625,79 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_prompt_review_single_frame_redo_replaces_only_last_frame",),
         "决议侧单帧档位被吞＝续段无从分流单帧重出——"
         "「单帧经 holder 交续段」这条守卫必须咬住（#422）",
+    ),
+    # ------------------------------------------------------------------
+    # #435 收口：旧链整链/选链开关/旧状态镜像键/旧角色与配置/前端旧链展示面
+    # 退役守卫的专属变异——每条只打新守卫对应的一条断言，复活形态必须当场红。
+    # ------------------------------------------------------------------
+    Mutation(
+        "legacy_chain_symbol_regrows",
+        # 旧链常量复活：退役守卫的「旧链符号缺席」断言当场红。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        "def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,",
+        "_STAGE1_CHAIN = list(_MAIN_STREAM_STAGE1_CHAIN)  # 变异：旧链常量复活（#435）\n\n\n"
+        "def build_pipeline_graph(model, brief: Brief, config: Config, *, stage: int = 0,",
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_old_chain_symbols_stay_deleted",),
+        "旧链常量回流＝两链并存局面重新长出——「旧链符号缺席」守卫必须咬住（#435）",
+    ),
+    Mutation(
+        "pipeline_switch_field_regrows",
+        # 旧开关字段加回创建表单：字段缺席断言当场红。
+        "src/minimax_h3_prompt/api/routes/sessions.py",
+        "    director_continuity_mode: str | None = None\n",
+        "    director_continuity_mode: str | None = None\n"
+        "    pipeline: str = ''  # 变异：旧选链开关字段复活（#435）\n",
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_legacy_pipeline_switch_is_gone",),
+        "旧 pipeline 字段回流＝创建契约重新承认选链开关——「旧开关已删」守卫必须咬住（#435）",
+    ),
+    Mutation(
+        "mainstream_shot_table_regrows",
+        # 旧镜像键加回状态 schema：单键断言当场红。
+        "src/minimax_h3_prompt/graph/state.py",
+        "    shot_table: str  # 分镜\n",
+        "    shot_table: str  # 分镜\n"
+        "    mainstream_shot_table: str  # 变异：旧镜像状态键复活（#435）\n",
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_snapshot_state_keys_have_no_legacy_mirror",),
+        "mainstream_shot_table 回流＝同一镜头表重新长出两个快照键——"
+        "「单键口径」守卫必须咬住（#435）",
+    ),
+    Mutation(
+        "retired_chain_role_regrows",
+        # 已删独立声音角色回流装配清单：退役角色与提示词归属断言当场红。
+        "src/minimax_h3_prompt/agents/__init__.py",
+        '    "storyboard",\n',
+        '    "storyboard",\n'
+        '    "sound_designer",  # 变异：已删角色回流装配（#435）\n',
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_prompt_roster_has_no_retired_roles_or_orphans",),
+        "退役角色回流＝旧链声音步角色白构建、提示词面缺口回流——"
+        "「提示词消费面零孤儿」守卫必须咬住（#435）",
+    ),
+    Mutation(
+        "roundtable_pipeline_config_key_regrows",
+        # 旧圆桌配置键加回已知 schema：配置面断言当场红。
+        "src/minimax_h3_prompt/config.py",
+        '        "output_path", "save_stages", "stages_path",\n',
+        '        "output_path", "save_stages", "stages_path",\n'
+        '        "roundtable_max_rounds",  # 变异：旧圆桌配置键回流（#435）\n',
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_pipeline_config_has_no_roundtable_key",),
+        "旧圆桌配置键回流＝配置 schema 重新承认死键——"
+        "「配置面零旧圆桌键」守卫必须咬住（#435）",
+    ),
+    Mutation(
+        "legacy_frontend_chain_label_regrows",
+        # 前端生产代码重新认旧链链名：前端旧链展示面扫描当场红。
+        "frontend/src/features/sessions/progress.ts",
+        "    if (node.chain !== 'stage1_mainstream') {\n",
+        "    if (node.chain !== 'stage1_mainstream' && node.chain !== 'stage1_legacy') {  # 变异：旧链名回流（#435）\n",
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_frontend_production_has_no_legacy_chain_surface",),
+        "前端重新认 stage1_legacy＝旧链专属步骤带/标签面回流——"
+        "「前端零旧链展示面」守卫必须咬住（#435）",
     ),
 )
 

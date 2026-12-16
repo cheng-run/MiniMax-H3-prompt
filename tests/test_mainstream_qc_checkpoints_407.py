@@ -70,7 +70,6 @@ def _brief_body(**extra) -> dict:
     body = {
         "mode": "base", "variant": "T2VA", "duration": 4.0,
         "style": "写实", "language": "Chinese", "plot": "雨夜旧信",
-        "pipeline": "mainstream",
     }
     body.update(extra)
     return body

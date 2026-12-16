@@ -1104,55 +1104,13 @@ def _shot_durations_from_table(shot_table: str, total_duration: float) -> list[f
     return durations
 
 
-def _make_storyboard_node(agents: dict) -> Callable:
-    def node(state: PipelineState) -> dict:
-        from ..segment_prompts import is_degenerate_durations
-
-        brief: Brief = state["brief"]
-        scale = derive_shot_scale(brief.duration)
-        msg = (
-            "请给出分镜镜头表（视频总时长 "
-            + f"{brief.duration}s，{scale.describe()}）：\n"
-            + _ctx(原始剧情=brief.plot, 起步澄清=brief.clarifications,
-                   # 剧情/分镜层的设定级修订（issue #28）：分镜表是这一层的产物之一，
-                   # 修订（如「镜头再碎一些」）必须到得了它，只喂剧本等于让它自生自灭
-                   设定级修订=setting_revision_block(state, LAYER_STORY),
-                   分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),
-                   人物设计=state.get("character_design", ""),
-                   背景设计=state.get("background_design", ""),
-                   道具设计=state.get("prop_design", ""))
-        )
-        shot_table = run_agent(agents["storyboard"], msg)
-        durations = _shot_durations_from_table(shot_table, brief.duration)
-        if is_degenerate_durations(durations):
-            # 均分 = 无视情节节拍的偷懒输出：自动重试一次（带明确指出问题）
-            retry_msg = msg + (
-                "\n\n[质检退回] 上轮所有镜头时长完全相同（"
-                + f"{durations[0]:.1f}s × {len(durations)}），属于均分偷懒。"
-                "请按情节节拍重新分配镜头时长（可以长短不一），并以相同格式重出分镜表。"
-            )
-            shot_table = run_agent(agents["storyboard"], retry_msg)
-            durations = _shot_durations_from_table(shot_table, brief.duration)
-            if is_degenerate_durations(durations):
-                # 重试仍均分：只打控制台（#334 删掉了 state 里的 ``shot_duration_warning``
-                # ——它没有读者，唯一的「消费」是被 ``StageSaver`` 抄成阶段产物里的一段
-                # 人读文本；那句话与该字段的注释曾是它仅有的两处痕迹）。
-                print(f"[警告] SHOT_DURATIONS_UNIFORM: 重试后分镜时长仍是均分（"
-                      f"{durations[0]:.1f}s × {len(durations)}），请人工检查节奏", flush=True)
-        return {"shot_table": shot_table}
-    return node
-
-
 def _make_mainstream_shots_node(agents: dict) -> Callable:
-    """新主干镜头表节点（#406）：分镜师在编剧与全片锁定之后定版镜头表。
+    """统一链镜头表节点（#406 新主干定版；#435 收编旧 storyboard 节点）。
 
-    与旧链 ``storyboard`` 节点共用同一个分镜师角色与均分时长重试——新链的镜头表
-    就是旧链分镜表的同一件产物，只是排在圆桌之前（ADR 0045「镜头表在写任何逐镜
-    提示词之前定版」）。另写一份节点的原因是落点键不同：新链的镜头表住独立键
-    ``mainstream_shot_table``，写回 ``shot_table`` 会让旧链的续跑书签分不清这条
-    会话走的是哪条链。均分重试逻辑与旧节点同源（同一条「均分＝偷懒」纪律），
-    这里只多一件事：把分镜师输入里的美术统筹换成全片锁定只读块——锁定不是
-    给分镜师读的素材，是写词时逐字引用的不变式，分镜阶段只需要知道它存在。
+    旧 storyboard 节点随旧链删除后，这里是唯一镜头表写者：写 ``shot_table``，
+    资产台账、帧词、分段规划与逐镜写词全读同一个键。保留旧节点的均分重试与
+    设定级修订输入，并加入全片锁定只读块（ADR 0045：镜头表在写任何逐镜提示词
+    之前定版，锁定是不变式）。
     """
 
     def node(state: PipelineState) -> dict:
@@ -1168,6 +1126,9 @@ def _make_mainstream_shots_node(agents: dict) -> Callable:
             + _ctx(原始剧情=brief.plot, 起步澄清=brief.clarifications,
                    分场剧本=state.get("script", ""), 美术设计=state.get("art_design", ""),
                    全片锁定卡=card_text,
+                   # 旧 storyboard 的设定级修订输入（#435 统一链收编）：分镜表
+                   # 是剧情/分镜层的产物，修订（如「镜头再碎一些」）必须到得了它。
+                   设定级修订=setting_revision_block(state, LAYER_STORY),
                    人物设计=state.get("character_design", ""),
                    背景设计=state.get("background_design", ""),
                    道具设计=state.get("prop_design", ""))
@@ -1181,7 +1142,11 @@ def _make_mainstream_shots_node(agents: dict) -> Callable:
                 "请按情节节拍重新分配镜头时长（可以长短不一），并以相同格式重出镜头表。"
             )
             shot_table = run_agent(agents["storyboard"], retry_msg)
-        return {"mainstream_shot_table": shot_table}
+            durations = _shot_durations_from_table(shot_table, brief.duration)
+            if is_degenerate_durations(durations):
+                print(f"[警告] SHOT_DURATIONS_UNIFORM: 重试后分镜时长仍是均分（"
+                      f"{durations[0]:.1f}s × {len(durations)}），请人工检查节奏", flush=True)
+        return {"shot_table": shot_table}
     return node
 
 
@@ -1241,7 +1206,7 @@ def _qc_semantic_scores(agents: dict, state: PipelineState) -> tuple[dict[int, f
         "键为镜号（字符串），值为 0 到 1 的分数（1 表示语义完全达意）；"
         "另报一个键 \"blocking\"，值为语义上判定为身份破裂/动作缺失/终态不对/"
         "渲染文字的镜号数组。不要输出任何其他文字。\n"
-        + _ctx(原始剧情=brief.plot, 镜头表=str(state.get("mainstream_shot_table") or ""),
+        + _ctx(原始剧情=brief.plot, 镜头表=str(state.get("shot_table") or ""),
                逐镜词=body))
     try:
         reply = run_agent(agent, request)
@@ -1285,9 +1250,15 @@ def _make_qc_pre_node(agents: dict) -> Callable:
     """
 
     def node(state: PipelineState) -> dict:
+        # ref 不走主干逐镜词与 QC 检查点（#435 统一链收编后补早退）：返回空更新，
+        # 进度按跳过处理，保持其分段循环/素材台账路径不被 QC 产物污染。
+        from ..brief_parser import is_ref_mode
+
+        if is_ref_mode(state["brief"].mode):
+            return {}
         from ..qc_gates import evaluate_pre
 
-        report = evaluate_pre(str(state.get("mainstream_shot_table") or ""))
+        report = evaluate_pre(str(state.get("shot_table") or ""))
         reports = dict(state.get("qc_reports") or {})
         reports[report.gate] = report.to_dict()
         return {"qc_reports": reports}
@@ -1303,6 +1274,10 @@ def _make_qc_post_node(agents: dict) -> Callable:
     """
 
     def node(state: PipelineState) -> dict:
+        from ..brief_parser import is_ref_mode
+
+        if is_ref_mode(state["brief"].mode):
+            return {}
         from ..film_lock import FilmLockCard
         from ..qc_gates import entry_shape_inputs, evaluate_post
 
@@ -1312,20 +1287,16 @@ def _make_qc_post_node(agents: dict) -> Callable:
         # （条目集＋镜头表＋总时长），认哪种官方形态、按哪档判长度全在
         # ``entry_shape_inputs`` 一处——节点按 mode 各自拼入参就是第二份口径，
         # 也正是 #424 判定层入参无人传的缺口形态。
-        table_text = str(state.get("mainstream_shot_table") or "")
+        table_text = str(state.get("shot_table") or "")
         brief = state.get("brief")
         total_s = float(brief.duration) if brief is not None else None
-        # 文生事实（#427）：导演台 t2v 新主干会话的条目集同为三段式文本、与 base
-        # 首帧条目文本同形，分流靠 brief 事实——仍经 ``is_mainstream_brief`` 一份
-        # 判据派生布尔后传入同一派生口，节点层不另拼一份 mode 口径。
-        from ..brief_parser import DIRECTOR_MAINSTREAM_MODES as _DIR_MS
+        # 文生事实（#427）：导演台 t2v 主干会话的条目集同为三段式文本、与 base
+        # 首帧条目文本同形，分流靠 brief 事实（#435 删开关后不再读 pipeline）。
         from ..brief_parser import is_director_mode as _is_director
 
         director_t2v = bool(
             brief is not None and _is_director(brief.mode)
-            and brief.director_mode == "t2v"
-            and brief.director_mode in _DIR_MS
-            and getattr(brief, "pipeline", "") == "mainstream")
+            and brief.director_mode == "t2v")
         shape, duration_s = entry_shape_inputs(
             list(state.get("per_shot_prompts") or []), table_text,
             total_duration_s=total_s, director_t2v=director_t2v)
@@ -1348,10 +1319,14 @@ def _make_qc_sequence_node(agents: dict) -> Callable:
     """SEQUENCE 门节点（#407）：拼装前序列检查（ADR 0045 三门第三道）。"""
 
     def node(state: PipelineState) -> dict:
+        from ..brief_parser import is_ref_mode
+
+        if is_ref_mode(state["brief"].mode):
+            return {}
         from ..qc_gates import evaluate_sequence
 
         report = evaluate_sequence(
-            str(state.get("mainstream_shot_table") or ""),
+            str(state.get("shot_table") or ""),
             list(state.get("per_shot_prompts") or []),
         )
         reports = dict(state.get("qc_reports") or {})
@@ -1365,20 +1340,24 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
 
     每镜一条请求、互不等待（与 ``make_parallel`` 同一线程池形态）——「任意一镜
     可单独返工」的前提就是写词时各镜不共享上下文：请求里只带本镜行，另一镜的
-    正文进不来，改一镜不会牵连他镜。镜头行从 ``mainstream_shot_table`` 按
+    正文进不来，改一镜不会牵连他镜。镜头行从 ``shot_table`` 按
     ``_shot_blocks`` 切（与分镜表同源解析），时间戳归零由请求明示（单镜视频
     从 0 秒起，与 ``split_shots_from_prompt`` 的单镜口径同源）。
     """
 
     def node(state: PipelineState) -> dict:
+        from ..brief_parser import is_ref_mode
         from ..segment_prompts import _shot_blocks
 
         brief: Brief = state["brief"]
-        table = str(state.get("mainstream_shot_table") or "")
+        if is_ref_mode(brief.mode):
+            # ref 用分段循环写多参六段式词，不产逐镜全量词（#435）。
+            return {}
+        table = str(state.get("shot_table") or "")
         blocks = _shot_blocks(table) if table.strip() else []
         if not blocks:
             raise ValueError(
-                "逐镜写词前镜头表没有可切的镜头行（mainstream_shot_table 为空或无 "
+                "逐镜写词前镜头表没有可切的镜头行（shot_table 为空或无 "
                 "[Shot N] 标记）——先修镜头表，不要拿空表硬写。")
         agent = agents["per_shot_writer"]
 
@@ -1422,7 +1401,7 @@ def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
     """
     from ..segment_prompts import _shot_blocks
 
-    table = str(state.get("mainstream_shot_table") or "")
+    table = str(state.get("shot_table") or "")
     blocks = _shot_blocks(table) if table.strip() else []
     row_text = next((text for number, _s, text in blocks
                      if number == shot_number), "")
@@ -1531,7 +1510,7 @@ def _fl2va_frame_context(state: PipelineState) -> str:
 
 
 def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, Callable]:
-    """构造全部节点。roundtable 节点由调用方（pipeline）注入。"""
+    """构造全部节点（圆桌子图已删，#435；不再有调用方注入的子图节点）。"""
     nodes = {
         "producer": _make_producer_node(agents),
         "director": _make_director_node(agents),
@@ -1553,7 +1532,6 @@ def make_nodes(agents: dict, model, brief: Brief, config: Config) -> dict[str, C
             agents, "场景", ASSET_DESIGN_FIELDS["scene"], "scene_image_prompts"),
         "fl2va_frame_prompts": _make_fl2va_frame_prompt_node(agents),
         "art_director": _make_art_director_node(agents),
-        "storyboard": _make_storyboard_node(agents),
         "cinematographer": _make_cinematographer_node(agents),
         "reference_consistency": _make_reference_consistency_node(agents),
         # 新主干两节点（#406）：只在新链的链上出现，旧链不装——装进 ``make_nodes``

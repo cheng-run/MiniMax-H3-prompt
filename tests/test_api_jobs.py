@@ -102,7 +102,7 @@ def test_advance_runs_real_stage1_to_the_human_gate(workbench):
 
         # 调用的角色是「节点真被执行过」的物证：不是跳过，也不是假管线。
         # sound_designer/composer 已随 #409 独立声音步下线（声音事实改读分场
-        # 剧本进逐镜词，#408）：角色名单与 _STAGE1_CHAIN 同批收缩只剩九个执行面。
+        # 剧本进逐镜词，#408）：角色名单与 _MAIN_STREAM_STAGE1_CHAIN 同批收缩只剩九个执行面。
         for role in ("producer", "director", "screenwriter", "art_director",
                      "storyboard", "cinematographer"):
             assert role in model.calls, f"{role} 节点没有调用模型：{model.calls}"

@@ -4,7 +4,7 @@
 （``frontend/src/features/sessions/status.ts`` 的 ``NODE_LABELS``）。两份真相必然漂移——
 改词节点 ``director_rewrite-01`` 一直显示英文原名，就是因为新节点只加了后端、没回填
 手抄表。本模块把清单收敛到**链定义**：链上与并行组合节点从
-``graph.pipeline._STAGE1_CHAIN`` / ``_MAIN_STREAM_STAGE1_CHAIN`` / ``_PARALLEL_GROUPS``
+``graph.pipeline._MAIN_STREAM_STAGE1_CHAIN`` / ``_PARALLEL_GROUPS``
 现推，图外步（分段循环、素材循环、导演台规划/写段/打包/交付）的代码名直接取
 ``api.jobs`` 的节点常量；标签只在这一个文件里写一次，经 ``GET /api/v1/pipeline-nodes``
 下发进契约，前端只渲染。
@@ -15,7 +15,7 @@
   两位段号展开，去掉前导零）；
 - ``modes``：可能发出该节点的 ``SessionDetail.mode``（base/ref/director）——路线级的
   可见性，变体/生成模式的细分留给 ``skip_when`` 与运行期事件（#416/#417）；
-- ``chain``：该节点属于哪条链（``stage1_legacy`` / ``stage1_mainstream`` /
+- ``chain``：该节点属于哪条链（``stage1_mainstream`` /
   ``segment`` / ``asset`` / ``director``）——同一条路线在双链维护期会同时出现两套
   阶段 1 节点，消费方按会话实际所走链选集合，别把两套混在一起；
 - ``children``：并行组合节点折叠的子节点代码（从 ``_PARALLEL_GROUPS`` 现推）；
@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from .graph.pipeline import (
     _MAIN_STREAM_STAGE1_CHAIN,
     _PARALLEL_GROUPS,
-    _STAGE1_CHAIN,
 )
 
 # 路线模式词表：与 ``SessionDetail.mode`` 同源（base/ref/director）。
@@ -39,7 +38,9 @@ from .graph.pipeline import (
 # 这是模式的呈现面，不是选链面：放行哪一格仍只由 ``is_mainstream_brief`` 说了算，
 # 清单这边只声明「这些模式下可能发出该节点」，与 #415 既有 modes 口径同源。
 MODES_BASE = ("base", "director")
-MODES_LEGACY = ("base", "ref", "director")
+# 统一链（#435）：base/ref/director 共用同一条链，公共步骤三种路线都能看见；
+# ref 的逐镜/QC 节点在节点内早退，进度按跳过不计。
+MODES_CHAIN = ("base", "ref", "director")
 MODES_DIRECTOR = ("director",)
 # 分段循环覆盖长片 base 与（恒走分段的）ref；导演台有自己的段循环节点。
 MODES_SEGMENT = ("base", "ref")
@@ -65,7 +66,7 @@ class NodeSpec:
 # 标签的唯一住处。加节点（链上或图外步）必须在这里补一行——``tests/test_node_manifest.py``
 # 会反查 ``api/jobs.py`` 真正发出的节点名，漏补即红（不再靠人记着同步前端）。
 _LABELS: dict[str, str] = {
-    # 旧链阶段 1（ref/director 与非 T2VA 的 base 仍走它，直到各自路线票迁入新主干）
+    # 统一阶段 1 链（#435 旧链删除后唯一链；镜头表节点取代旧 storyboard）
     "producer": "制片",
     "director": "导演",
     "screenwriter": "编剧",
@@ -78,7 +79,6 @@ _LABELS: dict[str, str] = {
     "image_prompt_character": "人物资产图提示词",
     "image_prompt_prop": "道具资产图提示词",
     "image_prompt_scene": "场景资产图提示词",
-    "storyboard": "分镜",
     "parallel_visual": "视听设计",
     "cinematographer": "摄影指导",
     "reference_consistency": "参考一致性",
@@ -195,8 +195,8 @@ def _spec(
 def build_node_manifest() -> tuple[NodeSpec, ...]:
     """按链定义现推节点清单（每次调用现取，链常量增删自动跟随）。
 
-    顺序即进度条的展示顺序：旧链 → 新主干链（双链维护期两套并列，消费方按会话实际
-    所走的链取集合）→ 分段循环 → 素材循环 → 导演台图外步。
+    顺序即进度条的展示顺序：统一阶段 1 链（#435 后无旧链并列）→ 分段循环 →
+    素材循环 → 导演台图外步。
     """
     # 图外步的代码名直接取 ``api.jobs`` 的常量：那是真正拼进 ``job.progress.node``
     # 的值，清单再抄一份字面量就会在改常量时静默指向旧名。延迟导入避免 graph ↔ api
@@ -220,8 +220,7 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
                 # 子项与组合节点同链、同模式；进度条展开子项时读的就是这些条目。
                 add(_spec(child, modes, name))
 
-    add_chain(_STAGE1_CHAIN, MODES_LEGACY, "stage1_legacy")
-    add_chain(_MAIN_STREAM_STAGE1_CHAIN, MODES_BASE, "stage1_mainstream")
+    add_chain(_MAIN_STREAM_STAGE1_CHAIN, MODES_CHAIN, "stage1_mainstream")
     # 新主干检查点决议后的续段 job（写镜或收尾）：名字不在链常量里，但同样发进度。
     add(_spec(jobs.MAINSTREAM_CONTINUE_NODE, MODES_BASE, "stage1_mainstream"))
     # 分段循环（base 长片 / ref）。代码名带段号的前缀在 jobs 里用常量拼，这里标

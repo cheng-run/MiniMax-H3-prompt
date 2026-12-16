@@ -380,7 +380,10 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         # 都靠这个名字对号，桩不另编一套指称。
         shot_lines += [
             f"[Shot {index}] At 00:{2 * index:02d}.000, a medium shot featuring "
-            f"{name} <Picture {number}>, neon reflecting in the puddles."
+            # #435：r2v 也进统一链 QC 前检，桩镜头行必须带动作词，否则
+            # missing_action 阻断项会拦在镜头审（桩不替真实模型造不合规词）。
+            f"{name} <Picture {number}> who walks across the wet street, "
+            "neon reflecting in the puddles."
             for index, (number, name) in enumerate(assets, 1)]
     else:
         shot_lines += [
@@ -430,7 +433,6 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
     # ``shots/shot-NN.md``）。判据复用上面的 ``_mainstream`` 一处结果，
     # 不另抄一份路线判断。
     if _mainstream:
-        update["mainstream_shot_table"] = "\n".join(shot_lines)
         update["per_shot_prompts"] = _mainstream_per_shot_prompts(brief, round_no)
         # QC 三门报告（#407）：桩与真实图同源——判据走 ``qc_gates`` 同一份纯函数，
         # 桩只替「谁写词」，不自己发明一份报告形状。报告随 state 落盘，
@@ -439,7 +441,7 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         from ..qc_gates import (
             entry_shape_inputs, evaluate_post, evaluate_pre, evaluate_sequence)
 
-        table_text = update["mainstream_shot_table"]
+        table_text = update["shot_table"]
         prompts = update["per_shot_prompts"]
         card = FilmLockCard.from_dict((previous or {}).get("film_lock"))
         # 形状入参同真实图节点一条派生口（#420）：桩只替「谁写词」，接线面与

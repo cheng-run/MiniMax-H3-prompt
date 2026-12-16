@@ -110,8 +110,6 @@ def _create(client, *, mainstream: bool) -> str:
         "director_mode": "fl2v", "director_node_id": "node-fl2v",
         "canvas": {"width": FILM_SIZE[0], "height": FILM_SIZE[1]},
     }
-    if mainstream:
-        body["pipeline"] = "mainstream"
     resp = client.post("/api/v1/sessions", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()["session_id"]
@@ -203,10 +201,9 @@ def _submit_segment_image(client, session_id: str, item_id: str, seed: int) -> d
 # 选链与链面：放行面扩到四格（#430 扩 fl2v，尖端 #432 同步扩 r2v）
 # ---------------------------------------------------------------------------
 
-def _brief(director_mode: str, *, pipeline_value: str = "mainstream") -> Brief:
+def _brief(director_mode: str) -> Brief:
     return Brief(mode="director", variant="T2VA", director_mode=director_mode,
-                 duration=14.0, plot="雨夜街口的首尾帧追逐",
-                 pipeline=pipeline_value)
+                 duration=14.0, plot="雨夜街口的首尾帧追逐")
 
 
 @pytest.mark.parametrize("director_mode,expected", [
@@ -225,21 +222,17 @@ def test_mainstream_brief_releases_director_fl2v(director_mode, expected):
 
 
 def test_stage1_chain_for_director_fl2v_mainstream_keeps_frame_node_off_graph_steps():
-    """fl2v+mainstream 走新主干链：帧词条件节点位在链内，图外规划/写段不进链。"""
+    """#435 收口：统一链含帧词节点，导演台图外规划/写段步不进链。"""
     from minimax_h3_prompt.api.jobs import (
         DIRECTOR_PLAN_NODE,
         DIRECTOR_WRITE_NODE,
     )
 
-    chain = pipeline._stage1_chain_for(_brief("fl2v"))
-    assert chain == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    chain = list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
     assert "fl2va_frame_prompts" in chain
     assert DIRECTOR_PLAN_NODE not in chain
     assert DIRECTOR_WRITE_NODE not in chain
-    # r2v 一格已由尖端 #432 放行：同样走新主干链（四格同源一份声明，
-    # 汇合后旧链兜底面为空；此处点名防回退）。
-    assert pipeline._stage1_chain_for(_brief("r2v")) == \
-        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    assert is_mainstream_brief(_brief("r2v")) is True
 
 
 # ---------------------------------------------------------------------------
@@ -449,11 +442,13 @@ def test_mainstream_tailframe_start_uses_frame_prompt_text(tmp_path, monkeypatch
     assert "桩读图描述" not in llm.requests[0]
 
 
-def test_fake_director_fl2v_old_chain_keeps_legacy_opening(fake_app, tmp_path):
-    """反面守卫：旧链 fl2v 口径不变——段首帧词写完直接挂段图待办，不立批准门。
+def test_fake_director_fl2v_without_switch_uses_unified_gates(fake_app, tmp_path):
+    """#435 旧链已删：不带开关的导演台 fl2v 也走统一链，段首帧词批准门同样生效。
 
-    关批准门只关主流；旧链若被顺手立门，本条当场红（#430 范围只含主流）。
-    本用例只钉阶段二停稳后段循环第一步的卡面，不走完段视频循环。
+    原反面守卫钉「旧链不立批准门、一次写齐三段运动词」；旧链删除后该形态
+    不复存在，改钉无开关仍进统一链：切镜段 seg2 被段首帧词批准门挡在出口
+    （运动词不落盘，seg1/seg3 已写），且停点是 seg1 成片待办而非一进循环
+    就写齐三段。若有人把旧链无门快路径复活，本用例当场红。
     """
     app, root = fake_app
     with workbench_client(app) as client:
@@ -463,22 +458,12 @@ def test_fake_director_fl2v_old_chain_keeps_legacy_opening(fake_app, tmp_path):
 
         plan = read_plan_json(plan_path(directory))
         assert plan.mode == "fl2v"
-        # 旧链阶段二一次写齐三段运动词（立门前口径）。
+        # 统一链出口槽位判据（#430）：opening/ending 已写；切镜段 seg2 有首帧槽
+        # 且词未批 → 运动词被挡，不许一次性写齐。
         assert segment_path(directory, 1).is_file()
-        assert segment_path(directory, 2).is_file()
+        assert not segment_path(directory, 2).exists()
         assert segment_path(directory, 3).is_file()
-
-        # 段循环第一步（#430 实测旧链盘面）：旧链第 1 段（opening）先挂
-        # ``segment_video``——opening 无首帧槽、无尾帧槽，步进机直接走到等
-        # 视频；段图待办要等第 1 段成片交回后才轮到第 2 段。旧版指望一进段
-        # 循环就是 seg2 段图卡，盘面证明第 1 段视频先行。真守卫面是反面：
-        # 全程没有任何一张帧词审批卡（批准门只关主流）——旧链若被顺手立门，
-        # 本条当场红。
-        detail = _wait_idle(client, session_id)
+        # 阶段二停点是 seg1 成片待办（段循环从第 1 段起步），不是旧链无门直挂。
         videos = _pending(detail, "segment_video")
         assert len(videos) == 1 and videos[0]["segment_index"] == 1, \
             detail["action_items"]
-        assert not _pending(detail, "director_firstframe_review"), \
-            "旧链不该有段首帧词审批卡（批准门只关主流）"
-        assert not _pending(detail, "director_tailframe_review"), \
-            "旧链不该有段尾帧词审批卡（批准门只关主流）"

@@ -21,10 +21,10 @@ import pytest
 
 from minimax_h3_prompt import model_factory
 from minimax_h3_prompt.brief_parser import Brief
-from minimax_h3_prompt.graph import nodes, pipeline, roundtable
+from minimax_h3_prompt.graph import nodes, pipeline
 from minimax_h3_prompt.graph.pipeline import (
     _NODE_ARTIFACTS,
-    _STAGE1_CHAIN,
+    _MAIN_STREAM_STAGE1_CHAIN,
     build_pipeline_graph,
     run_stage1,
     stage1_rerun_plan,
@@ -48,7 +48,7 @@ SETTING_TEXT = "汉服太朴素了，参考现代的汉服，颜值高"
 FRAME_TEXT = "天空改成黄昏，要暖金色"
 
 # 设计节点组（重跑起点）之后到链尾的节点数：确认门念的「将重跑 N 步」。
-_STEPS_FROM_DESIGNERS = len(_STAGE1_CHAIN) - _STAGE1_CHAIN.index("parallel_designers")
+_STEPS_FROM_DESIGNERS = len(_MAIN_STREAM_STAGE1_CHAIN) - _MAIN_STREAM_STAGE1_CHAIN.index("parallel_designers")
 # 首尾帧路线少一步（issue #81）：资产图提示词节点在这条路线直接早退、不产出任何产物，
 # 也不报进度，确认门照全切片念就会多报一步——用户是凭这句话判断代价的。
 # 这里写的是「少一个环节」这个**规格事实**，不是把实现里的推导重算一遍当断言。
@@ -150,7 +150,7 @@ def test_art_layer_reaches_scene_and_prop_designers_only(monkeypatch):
 
 def test_story_layer_reaches_screenwriter_and_storyboard(monkeypatch):
     """剧情/分镜层＝分场剧本 ＋ 分镜表：两个节点都要拿到（票面「回灌对应产物」两处都列了）。"""
-    for node_name in ("screenwriter", "storyboard"):
+    for node_name in ("screenwriter", "mainstream_shots"):
         requests: list[str] = []
         _run_node(monkeypatch, node_name, _design_state(layer=LAYER_STORY, text=SETTING_TEXT), requests)
         assert SETTING_TEXT in requests[0], f"{node_name} 没拿到剧情层的修订"
@@ -163,7 +163,7 @@ def test_story_layer_reaches_screenwriter_and_storyboard(monkeypatch):
 def test_no_setting_revision_key_leaves_requests_unchanged(monkeypatch):
     """没有这个键（自动质检循环、续接重启后的普通重跑）时，请求里一个字都不该多出来。"""
     for node_name in ("character_designer", "background_designer", "prop_designer",
-                      "screenwriter", "storyboard"):
+                      "screenwriter", "mainstream_shots"):
         requests: list[str] = []
         _run_node(monkeypatch, node_name, {}, requests)
         assert "设定级修订" not in requests[0], f"{node_name} 凭空注入了设定级修订块"
@@ -220,6 +220,14 @@ def test_rerun_really_truncates_the_chain_from_the_layer_node(tmp_path, monkeypa
 
     def fake_run_agent(agent, message):
         requests.append(message)
+        # #435 统一链：镜头表/逐镜词/QC 语义自评也在链尾，给可解析的假产物。
+        if "请给出镜头表" in message:
+            return ("[Shot 1] At 00:00.000, a cat walks across the autumn courtyard.\n"
+                    "[Shot 2] At 00:02.000, it sits on the warm stone.")
+        if "请为第" in message and "逐镜全量描述提示词" in message:
+            return "integrated_multimodal_description:\n逐镜产物正文"
+        if "请对下面每一镜" in message:
+            return "{}"
         # 要求 JSON 的两类节点：链尾的关键帧节点，以及资产图那三个（issue #36 起在链上）
         if "请为这一段" in message or "请只生成首帧" in message or "请只生成尾帧" in message:
             return json.dumps(_bundle_payload("重跑版"))
@@ -228,8 +236,6 @@ def test_rerun_really_truncates_the_chain_from_the_layer_node(tmp_path, monkeypa
         return "产物"
 
     monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
-    # 圆桌节点自己也调模型（roundtable._invoke 不走 nodes.run_agent）；给出锁定的结论即可
-    monkeypatch.setattr(roundtable, "_invoke", lambda role, model, msgs: "已锁定")
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 节点落盘的证据目录不在本票的题目里，改到 tmp_path——别往仓库的 output/ 里写东西
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
@@ -305,7 +311,7 @@ def test_rerun_plan_starts_at_the_layer_node_and_runs_to_the_chain_end():
     plan = stage1_rerun_plan(LAYER_CHARACTER)
 
     assert plan.start == "parallel_designers"
-    assert plan.nodes == tuple(_STAGE1_CHAIN[_STAGE1_CHAIN.index("parallel_designers"):])
+    assert plan.nodes == tuple(_MAIN_STREAM_STAGE1_CHAIN[_MAIN_STREAM_STAGE1_CHAIN.index("parallel_designers"):])
     assert "人物形象设计" in plan.artifacts, "本层产物不在「会被替换」清单里"
     assert "关键帧生图提示词（首/尾帧）" in plan.artifacts, "下游到链尾的产物没被列出来"
 
@@ -472,12 +478,18 @@ def test_base_rerun_steps_match_the_nodes_that_really_report(tmp_path, monkeypat
     reported: list[str] = []
 
     def fake_run_agent(agent, message):
+        if "请给出镜头表" in message:
+            return ("[Shot 1] At 00:00.000, a cat walks across the autumn courtyard.\n"
+                    "[Shot 2] At 00:02.000, it sits on the warm stone.")
+        if "请为第" in message and "逐镜全量描述提示词" in message:
+            return "integrated_multimodal_description:\n逐镜产物正文"
+        if "请对下面每一镜" in message:
+            return "{}"
         if "请为这一段" in message or "请只生成首帧" in message or "请只生成尾帧" in message:
             return json.dumps(_bundle_payload("重跑版"))
         return "产物"
 
     monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
-    monkeypatch.setattr(roundtable, "_invoke", lambda role, model, msgs: "已锁定")
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
 
@@ -636,5 +648,5 @@ def test_every_chain_node_has_a_screen_label():
     与产物标签表（``pipeline._NODE_ARTIFACTS``）的区别：那张表管「哪些产物会被替换」，
     这张管「重跑哪几步」的念法，两张都随链走，都得有闸门盯着。
     """
-    missing = set(_STAGE1_CHAIN) - set(wizard._NODE_LABELS)
+    missing = set(_MAIN_STREAM_STAGE1_CHAIN) - set(wizard._NODE_LABELS)
     assert not missing, f"阶段 1 链上这些节点没有屏幕标签：{sorted(missing)}"

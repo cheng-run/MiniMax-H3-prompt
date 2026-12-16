@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from minimax_h3_prompt.graph.pipeline import _STAGE1_CHAIN
+from minimax_h3_prompt.graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 from minimax_h3_prompt.workbench_store import EVENTS_FILENAME
 from workbench_client import workbench_client
 
@@ -75,12 +75,12 @@ def _run_fail_at_storyboard(tmp_path, monkeypatch) -> tuple[object, Path, str]:
     runner = app.state.job_runner
 
     def _boom(session_id: str, job_id: str, cancel_event):
-        plan = list(_STAGE1_CHAIN[: _STAGE1_CHAIN.index("storyboard") + 1])
+        plan = list(_MAIN_STREAM_STAGE1_CHAIN[: _MAIN_STREAM_STAGE1_CHAIN.index("mainstream_shots") + 1])
         runner._set_run_plan(job_id, plan)
         for name in plan[:-1]:
             runner._emit_progress(session_id, job_id, name, "started")
             runner._emit_progress(session_id, job_id, name, "done")
-        runner._emit_progress(session_id, job_id, "storyboard", "started")
+        runner._emit_progress(session_id, job_id, "mainstream_shots", "started")
         raise RuntimeError("分镜这一步炸了")
 
     monkeypatch.setattr(runner, "_execute_stage1", _boom)
@@ -103,7 +103,7 @@ def test_retry_from_failed_node_reruns_only_from_that_node(tmp_path, monkeypatch
     assert root2 == root
     with workbench_client(app2) as client:
         restarted = client.post(
-            f"/api/v1/sessions/{session_id}/jobs", json={"retry_from": "storyboard"})
+            f"/api/v1/sessions/{session_id}/jobs", json={"retry_from": "mainstream_shots"})
         assert restarted.status_code == 202, restarted.text
         job = _wait_job(client, session_id, restarted.json()["job_id"])
         assert job["status"] == "succeeded", job
@@ -117,17 +117,21 @@ def test_retry_from_failed_node_reruns_only_from_that_node(tmp_path, monkeypatch
             if row["payload"]["status"] == "started"
         ]
         # 截断点之前已完成的节点（producer 起）不许在这次重跑里再出现 started。
-        cut = _STAGE1_CHAIN.index("storyboard")
-        assert set(rerun_started) == set(_STAGE1_CHAIN[cut:]), rerun_started
+        cut = _MAIN_STREAM_STAGE1_CHAIN.index("mainstream_shots")
+        # 统一链（#435）：重试从镜头表跑到 PRE 检查点为止（#407 停点），
+        # 逐镜词/QC 后续节点要等镜头审通过才继续，所以本程只到 qc_pre。
+        end = _MAIN_STREAM_STAGE1_CHAIN.index("qc_pre") + 1
+        expected = _MAIN_STREAM_STAGE1_CHAIN[cut:end]
+        assert set(rerun_started) == set(expected), rerun_started
         assert "producer" not in rerun_started
 
         detail = client.get(f"/api/v1/sessions/{session_id}").json()
-        assert detail["progress"]["total"] == len(_STAGE1_CHAIN) - cut
+        assert detail["progress"]["total"] == len(expected)
         states = {node["code"]: node["state"] for node in detail["progress"]["nodes"]}
-        assert states["storyboard"] == "done"
+        assert states["mainstream_shots"] == "done"
         # 快照按「本次跑」清零（#416）：截断点之前已完成的节点不在本程表里，
         # 它们没有被重跑正是这次截断的全部意义，不要求在表内出现。
-        assert set(states) == set(_STAGE1_CHAIN[cut:])
+        assert set(states) == set(expected)
 
 
 def test_retry_from_unknown_node_is_refused_loudly(tmp_path, monkeypatch):
@@ -136,7 +140,7 @@ def test_retry_from_unknown_node_is_refused_loudly(tmp_path, monkeypatch):
     with workbench_client(app) as client:
         refused = client.post(
             f"/api/v1/sessions/{session_id}/jobs",
-            json={"retry_from": "qc_pre"})  # 新主干链的节点，不在旧链 T2VA 会话的所选链上
+            json={"retry_from": "storyboard"})  # 旧链节点已删，不在统一链上
         assert refused.status_code == 409, refused.text
         assert refused.json()["code"] == "retry_node_not_in_chain"
         # 拒绝之后不许留下任何新任务：会话状态与事件流都不动。
@@ -173,7 +177,7 @@ def test_chain_node_retry_is_refused_when_step_is_not_stage1(tmp_path, monkeypat
     with workbench_client(app) as client:
         refused = client.post(
             f"/api/v1/sessions/{session_id}/jobs",
-            json={"retry_from": "storyboard"})
+            json={"retry_from": "mainstream_shots"})
         assert refused.status_code == 409, refused.text
         assert refused.json()["code"] == "retry_node_not_in_chain"
         detail = refused.json()
@@ -263,7 +267,7 @@ def test_real_executor_honours_the_named_retry_node(tmp_path, monkeypatch):
         state = dict(kwargs.get("initial_state") or {})
         # 与真实管线同形地逐节点回调（覆盖 _execute_stage1 的进度节拍取数）。
         on_step_done = kwargs.get("on_step_done")
-        for name in _STAGE1_CHAIN[_STAGE1_CHAIN.index("storyboard"):]:
+        for name in _MAIN_STREAM_STAGE1_CHAIN[_MAIN_STREAM_STAGE1_CHAIN.index("mainstream_shots"):]:
             if on_step_done is not None:
                 on_step_done(name, dict(state))
         return (state, None, None)
@@ -284,19 +288,19 @@ def test_real_executor_honours_the_named_retry_node(tmp_path, monkeypatch):
         store.mutate(session_id, lambda _detail: {
             "status": "failed",
             "stage_state": {
-                "_progress": {"last_completed_node": "storyboard"},
+                "_progress": {"last_completed_node": "mainstream_shots"},
                 "script": "旧剧本",
             },
         })
         seen.clear()
         restarted = client.post(
             f"/api/v1/sessions/{session_id}/jobs",
-            json={"retry_from": "storyboard"})
+            json={"retry_from": "mainstream_shots"})
         assert restarted.status_code == 202, restarted.text
         job = _wait_job(client, session_id, restarted.json()["job_id"])
         assert job["status"] == "succeeded", job
         # 点名落点覆盖断点：图从 storyboard 起，而不是 storyboard 的下一格。
-        assert seen == ["storyboard"], seen
+        assert seen == ["mainstream_shots"], seen
 
 
 def test_run_gate_refuses_cross_step_retry_without_executing(tmp_path, monkeypatch):
@@ -324,7 +328,7 @@ def test_run_gate_refuses_cross_step_retry_without_executing(tmp_path, monkeypat
     monkeypatch.setattr(runner, "_execute_stage2", _record_stage2)
     job = JobSummary(job_id="gate-probe-1", kind="advance", status="running",
                      started_at="2026-01-01T00:00:00Z")
-    runner._retry_from[job.job_id] = "storyboard"
+    runner._retry_from[job.job_id] = "mainstream_shots"
 
     async def _drive() -> None:
         await runner._launch(session_id, job)

@@ -123,21 +123,6 @@ class DirectorContinuityInvalid(ProblemError):
     code = "director_continuity_invalid"
 
 
-class PipelineInvalid(ProblemError):
-    """管线开关不在声明表里，或带在不存在组合上（#406 / #426 放行一格、#428 扩 i2v 格、#432 扩 r2v 最后一格）。
-
-    单独一码而不是折进 ``director_mode_invalid``：它选的是链不是模式，前端的出路
-    是「去掉开关走旧链」，与「选错生成方式」不是同一件事。放行面有 base 三档
-    变体（``MAINSTREAM_VARIANTS``）与导演台 t2v/i2v/fl2v/r2v 四类（``is_mainstream_brief`` 唯一
-    判据）；带在集外变体/ref/导演台未入链模式上同样落这一码——静默回落旧链等于拿
-    用户没选过的管线出词。拦截文案里的放行清单从同一份集派生，不另写第二份名单，
-    免得扩一格只改一处、文案与判据分家（#432）。
-    """
-
-    status_code = 422
-    code = "pipeline_invalid"
-
-
 class ClarificationConflict(ProblemError):
     """自由文本 ``clarifications`` 与结构化问答对同时提交（#338 / spec #332 E1）。
 
@@ -191,13 +176,7 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
     错的是**请求体字段**，不是会话状态冲突，所以全部落 422 而不是 409。
     """
     from ...brief_parser import (
-        DIRECTOR_MAINSTREAM_MODES,
-        MAINSTREAM_VARIANTS,
-        PIPELINE_MAINSTREAM,
-        Brief,
-        is_mainstream_brief,
         validate_director_mode,
-        validate_pipeline,
         validate_route_mode,
     )
     from ...director.pack import CONTINUITY_DEFAULT, validate_continuity_mode
@@ -209,35 +188,6 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
         # 未知路线（含已取消的 v2v/rv2v/mixed）：用导演台错误码而不是 pydantic 的
         # 通用 422——前端要能靠 code 把「选错路线」与「剧情为空」分开。
         raise DirectorModeInvalid(str(exc)) from exc
-
-    # 管线开关（#406 / #419 / #426 / #428 / #430 / #432）：坏值与「带在不存在组合上」同码拒绝——开关
-    # 只对 base 三档变体（``MAINSTREAM_VARIANTS`` 一处集，#419）与导演台 t2v/i2v/fl2v/r2v 四格
-    # （``DIRECTOR_MAINSTREAM_MODES`` 一处集，#426/#428/#430/#432）有意义，带到集外/ref/导演台
-    # 未入链模式上去跑等于用户选了新链、系统悄悄跑旧链。放行面只认 ``is_mainstream_brief``
-    # 一份，不在这里另写组合判断：
-    # 两处各写一份时加一档总漏一处（首帧章实测：只改 select 不改校验＝前端放行）。
-    # 放在路线合法性之后、导演台分支之前：三条路线都要过这一道，不漏 director。
-    # 判据只认 ``is_mainstream_brief`` 一份：这里另写一份组合判断，扩面时改一处
-    # 漏一处就是「创建口放行、执行器不认」（或反之）——两套口径的老形态（brief_parser）。
-    # 创建口拿的是 DTO 字段，先拼一份 Brief 再喂判据——拼装只读本请求已声明的
-    # 路线字段（mode/variant/director_mode/pipeline），不另立第二份放行名单；
-    # 判据本身不读其余字段，拼一份空 Brief 不会把别的入口条件带进来。
-    pipeline_value = str(payload.pipeline or "")
-    try:
-        validate_pipeline(pipeline_value)
-    except UserInputError as exc:
-        raise PipelineInvalid(str(exc)) from exc
-    if pipeline_value == PIPELINE_MAINSTREAM and not is_mainstream_brief(Brief(
-            mode=mode,
-            variant=str(payload.variant or ""),
-            director_mode=str(payload.director_mode or ""),
-            pipeline=pipeline_value)):
-        raise PipelineInvalid(
-            f"新主干开关只对 base 三档变体（{'/'.join(MAINSTREAM_VARIANTS)}）与"
-            f"导演台 {'/'.join(DIRECTOR_MAINSTREAM_MODES)} 生效（#406 / #419 / #426 / #428 / #430 / #432 / ADR 0045）："
-            f"当前是 {mode} 路线、变体 {payload.variant!r}"
-            f"、导演台模式 {payload.director_mode!r}。"
-            f"去掉开关走旧链，或改成上述放行组合。")
 
     if mode != "director":
         extra = [name for name in _DIRECTOR_FIELDS
@@ -305,11 +255,6 @@ class SessionCreate(BaseModel):
 
     mode: str = "base"
     variant: str = "T2VA"
-    # 管线开关（#406 / #419 / #426 / #428 / #432）：留空＝旧链，``"mainstream"``＝新主干（仅
-    # base 三档与导演台 t2v/i2v/r2v，判据住 ``is_mainstream_brief`` 一份）。
-    # 用 ``None`` 表示「没给」、空串与省略同义（落旧链），与 ``director_mode`` 的
-    # 「没给」口径同形——前端不选就是不选，不许默认翻链。
-    pipeline: str | None = None
     # 范围校验在 ``_validate_duration`` 里做（为的是拿到专用错误码）；这里不再写
     # ``gt=0``——pydantic 先拒会把 0/负数拦成没有 code 的通用 422。
     duration: float = 4.0
@@ -343,6 +288,11 @@ class SessionCreate(BaseModel):
         if isinstance(data, dict) and "refs" in data:
             raise ValueError(
                 "创建表单不再接受 refs：参考素材只能建会话后走上传接口。")
+        if isinstance(data, dict) and "pipeline" in data:
+            # 管线开关已随 #435 删除：显式拒旧客户端，避免静默忽略后
+            # 用户以为选链仍生效（pydantic 默认忽略未知字段）。
+            raise ValueError(
+                "创建表单不再接受 pipeline：旧链已删除，阶段 1 只剩一条统一链。")
         return data
 
 
@@ -549,9 +499,6 @@ def _brief_from_payload(payload: SessionCreate) -> Brief:
         variant=(REF_VARIANT if payload.mode in ("ref", "director")
                  else payload.variant),
         director_mode=payload.director_mode or "",
-        # 管线开关落库（#406）：校验已在 ``_validate_route_parameters`` 做过，这里只
-        # 负责把「没给」（None/空串）落成空串——读回时空串就是旧链。
-        pipeline=str(payload.pipeline or ""),
         director_node_id=str(payload.director_node_id or "").strip(),
         director_cache_name=str(payload.director_cache_name or "").strip(),
         # 非 director 的四个字段已在上面被拒（空串与省略都算「没带」），这里一律

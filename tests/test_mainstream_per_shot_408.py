@@ -104,7 +104,7 @@ def workbench(tmp_path, monkeypatch):
 
 def _run_mainstream_to_gate(client: TestClient, duration: float = 4.0) -> str:
     session = client.post(
-        "/api/v1/sessions", json=_brief_body(pipeline="mainstream", duration=duration))
+        "/api/v1/sessions", json=_brief_body(duration=duration))
     assert session.status_code == 201, session.text
     session_id = session.json()["session_id"]
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
@@ -258,11 +258,11 @@ def test_mainstream_long_form_needs_no_segment_loop():
     from minimax_h3_prompt.api.jobs import JobRunner
 
     long_mainstream = Brief(mode="base", variant="T2VA", duration=30.0,
-                            plot="雨夜旧信", pipeline="mainstream")
-    long_old_chain = Brief(mode="base", variant="T2VA", duration=30.0,
-                           plot="雨夜旧信")
+                            plot="雨夜旧信")
+    long_ref = Brief(mode="ref", variant="T2VA", duration=30.0,
+                     plot="雨夜旧信")
     assert JobRunner._needs_segment_loop(long_mainstream) is False
-    assert JobRunner._needs_segment_loop(long_old_chain) is True
+    assert JobRunner._needs_segment_loop(long_ref) is True
 
 
 def test_old_chain_approve_still_assembles_whole_film(workbench):

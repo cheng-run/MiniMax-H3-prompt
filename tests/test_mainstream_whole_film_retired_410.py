@@ -150,8 +150,8 @@ def _assert_no_whole_film(model: DeterministicChatModel, detail: dict) -> None:
 def test_stage2_chain_and_assembly_role_are_gone():
     """``prompt_engineer`` 与 ``_STAGE2_CHAIN`` 不在任何链上，角色装配里也没有它。"""
     assert not hasattr(pipeline, "_STAGE2_CHAIN"), "_STAGE2_CHAIN 还在（旧路径残留）"
-    assert "prompt_engineer" not in pipeline._LINEAR_CHAIN
-    assert "finalize" not in pipeline._LINEAR_CHAIN, "终检链位随整片出口一并删除"
+    assert "prompt_engineer" not in pipeline._MAIN_STREAM_STAGE1_CHAIN
+    assert "finalize" not in pipeline._MAIN_STREAM_STAGE1_CHAIN, "终检链位随整片出口一并删除"
     assert "prompt_engineer" not in pipeline._MAIN_STREAM_STAGE1_CHAIN
     from minimax_h3_prompt.agents import ROLE_KEYS
 
@@ -167,7 +167,7 @@ def test_mainstream_finish_leaves_no_whole_film(workbench):
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
         _session_id, detail = _run_to_completion(
-            client, _brief_body(pipeline="mainstream"))
+            client, _brief_body())
 
     _assert_no_whole_film(model, detail)
     names = {item["name"] for item in detail["artifacts"]}
@@ -198,7 +198,7 @@ def test_fake_pipeline_mainstream_leaves_no_whole_film(workbench, monkeypatch):
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
         session_id, detail = _run_to_completion(
-            client, _brief_body(pipeline="mainstream"))
+            client, _brief_body())
         state = Path(root, session_id, SESSION_FILENAME).read_text(encoding="utf-8")
 
     names = {item["name"] for item in detail["artifacts"]}

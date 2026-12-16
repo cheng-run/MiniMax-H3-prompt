@@ -819,11 +819,6 @@ export interface components {
             language: string;
             /** Mode */
             mode: string;
-            /**
-             * Pipeline
-             * @default
-             */
-            pipeline: string;
             /** Plot */
             plot: string;
             /** Refs */
@@ -1453,8 +1448,6 @@ export interface components {
              * @default base
              */
             mode: string;
-            /** Pipeline */
-            pipeline?: string | null;
             /** Plot */
             plot: string;
             /**

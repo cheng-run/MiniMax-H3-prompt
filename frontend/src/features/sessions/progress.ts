@@ -878,16 +878,15 @@ export function progressPercent(done: number, total: number): number {
 /** 可点名截断重试的节点集（#417）：节点清单开头的连续阶段 1 链条目。
  *
  * 后端「从此节点重试」只支持阶段 1 的所选链截断（`jobs._ensure_retry_node_in_chain`），
- * 且当前步进必须是阶段 1。前端按同一口径收窄按钮可见性——清单里排在阶段 1
- * 两条链（``stage1_legacy`` / ``stage1_mainstream``）之后的图外步（分段/素材/
- * 导演台）失败时靠普通推进按盘面事实续跑，点名重试没有截断语义，渲染按钮
- * 只会点出一个必 409 的假入口。此函数只做**可见性收窄**，合法性终审仍在
- * 后端入口（前端猜中了结点、猜错了步进都要被入口拒绝）。
+ * 且当前步进必须是阶段 1。前端按同一口径收窄按钮可见性——清单里排在统一
+ * 阶段 1 链（``stage1_mainstream``）之后的图外步（分段/素材/导演台）失败时
+ * 靠普通推进按盘面事实续跑，点名重试没有截断语义，渲染按钮只会点出一个必
+ * 409 的假入口。此函数只做**可见性收窄**，合法性终审仍在后端入口。
  */
 export function retryableChainPrefix(manifest: PipelineNode[]): ReadonlySet<string> {
   const codes = new Set<string>()
   for (const node of manifest) {
-    if (node.chain !== 'stage1_legacy' && node.chain !== 'stage1_mainstream') {
+    if (node.chain !== 'stage1_mainstream') {
       break
     }
     codes.add(node.code)

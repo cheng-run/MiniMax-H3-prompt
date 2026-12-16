@@ -110,8 +110,8 @@ FAST_TESTS=(
   # 三族纪律的单源与跨路线守卫（#316）：真源一清空，这两处要当场红，不等全量。
   tests/test_writing_disciplines.py
   tests/test_writing_disciplines_guard.py
-  # 质量判据清单的前置与圆桌核对（#402）：七项判据/结构四条原文、导演提示词占位符、
-  # 三方 persona 判据句、主持人缺项续轮与【判据核对】——都是读出站文本的秒级守卫。
+  # 质量判据清单的前置（#402）：七项判据/结构四条原文、导演提示词占位符——秒级守卫。
+  # 圆桌子图本体与两份守卫已随 #435 删除，退役守卫另挂 test_roundtable_retired_435.py。
   tests/test_creative_criteria_guard.py
   # 不可达语句与函数内重复导入（#333）：都是「读 src 做 AST 断言」的秒级结构守卫，
   # 放进全量等于让 fast 绿着过、全量才炸（同 test_wizard_size 的教训）。
@@ -201,6 +201,9 @@ FAST_TESTS=(
   # 已删符号墓碑扫描（retro 2026-12-14）：#405 八票删符号后残引用在 full 才爆的
   # 同形事故从秒级拦——本条考的是「扫描器坏了也不红」自检，不是全量条目。
   tests/test_retired_symbol_guard.py
+  tests/test_roundtable_retired_435.py
+  # 旧链整链/开关/状态镜像键/旧角色配置/前端旧链面退役守卫（#435）：与圆桌退役守卫同批挂快档。
+  tests/test_legacy_chain_retired_435.py
   # 节点清单契约（#415 / spec #414 共享章）：链常量→清单覆盖、jobs 发出节点反查、
   # 前端不许手抄标签表三面——都是读源码/端点的秒级守卫，前端手抄表复活这里当场红。
   tests/test_node_manifest.py

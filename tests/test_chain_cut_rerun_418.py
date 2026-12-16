@@ -28,7 +28,6 @@ from minimax_h3_prompt import step_machine
 from minimax_h3_prompt.brief_parser import Brief
 from minimax_h3_prompt.graph.pipeline import (
     _MAIN_STREAM_STAGE1_CHAIN,
-    _STAGE1_CHAIN,
     stage1_rerun_plan,
 )
 from minimax_h3_prompt.user_revisions import LAYER_CHARACTER, LAYER_STORY
@@ -42,8 +41,7 @@ ENV = "MINIMAX_FAKE_PIPELINE"
 
 def _mainstream_brief() -> Brief:
     """走新主干平行链的那条 brief（开关 ＋ base ＋ T2VA，与选链判据同一份）。"""
-    return Brief(pipeline="mainstream", mode="base", variant="T2VA",
-                 duration=4.0, plot="雨夜旧信")
+    return Brief(mode="base", variant="T2VA", duration=4.0, plot="雨夜旧信")
 
 
 def _legacy_brief() -> Brief:
@@ -72,26 +70,22 @@ def test_setting_rerun_plan_follows_the_selected_mainstream_chain():
     assert "关键帧生图提示词（首/尾帧）" not in plan.artifacts
 
 
-def test_setting_rerun_plan_without_criteria_falls_back_to_the_legacy_chain():
-    """显式传旧链 brief 时回退旧链，与改动前逐字相同——双链维护期保留。
-
-    不传 brief 时计划层无判据可取，按既有口径回退旧链（#419 后函数签名要求
-    至少给一个判据来源，见调用方）；本条只钉有判据时的回退等价关系。
-    """
-    plan = stage1_rerun_plan(LAYER_CHARACTER, brief=_legacy_brief())
+def test_rerun_plan_without_brief_uses_the_unified_chain():
+    """#435 收口：旧链删除后不传 brief 也按统一链切片，不再有旧链回退口径。"""
+    plan = stage1_rerun_plan(LAYER_CHARACTER)
 
     assert plan.nodes == tuple(
-        _STAGE1_CHAIN[_STAGE1_CHAIN.index("parallel_designers"):])
+        _MAIN_STREAM_STAGE1_CHAIN[_MAIN_STREAM_STAGE1_CHAIN.index("parallel_designers"):])
     assert "关键帧生图提示词（首/尾帧）" in plan.artifacts
 
 
-def test_legacy_brief_rerun_plan_is_unchanged_from_the_old_chain():
-    """显式传旧链 brief 的计划与旧链手算切片逐字相同：回退是显式口径，不是默认值蒙对。"""
+def test_unified_chain_brief_rerun_plan_matches_default_slice():
+    """显式传 brief 与默认统一链逐字相同：不因路线判据另写第二份切片。"""
     explicit = stage1_rerun_plan(LAYER_CHARACTER, brief=_legacy_brief())
 
     assert explicit.nodes == tuple(
-        _STAGE1_CHAIN[_STAGE1_CHAIN.index("parallel_designers"):])
-    assert "关键帧生图提示词（首/尾帧）" in explicit.artifacts
+        _MAIN_STREAM_STAGE1_CHAIN[_MAIN_STREAM_STAGE1_CHAIN.index("parallel_designers"):])
+    assert "关键帧生图提示词（首/尾帧）" not in explicit.artifacts
 
 
 def test_rerun_plan_rejects_a_layer_outside_the_selected_chain():
@@ -259,7 +253,6 @@ def _create_mainstream(client) -> str:
     resp = client.post("/api/v1/sessions", json={
         "mode": "base", "variant": "T2VA", "duration": 4.0,
         "style": "写实", "language": "Chinese", "plot": "雨夜旧信",
-        "pipeline": "mainstream",
     })
     assert resp.status_code == 201, resp.text
     return resp.json()["session_id"]
@@ -380,7 +373,7 @@ def test_setting_revision_rerun_reports_the_selected_chain_slice(
         progress = [row for row in rows if row["type"] == "job.progress"]
         slice_total = len(_MAIN_STREAM_STAGE1_CHAIN) - _MAIN_STREAM_STAGE1_CHAIN.index(
             "parallel_designers")
-        assert slice_total != len(_STAGE1_CHAIN), (
+        assert slice_total != len(_MAIN_STREAM_STAGE1_CHAIN), (
             "判别失效：重跑切片长度恰好等于旧链长度时分不出钉死常量的写法")
         assert slice_total != len(_MAIN_STREAM_STAGE1_CHAIN), (
             "判别失效：切片与整链等长时分不出「没切」的写法")

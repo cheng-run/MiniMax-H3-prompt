@@ -22,7 +22,6 @@ import pytest
 from minimax_h3_prompt import step_machine
 from minimax_h3_prompt.agents import build_role_agents
 from minimax_h3_prompt.brief_parser import (
-    PIPELINE_MAINSTREAM,
     Brief,
     is_mainstream_brief,
     route_emits_frame_prompts,
@@ -53,9 +52,9 @@ _FRAME_BUNDLE_JSON = (
     '"scene_anchor": "雨夜老城街口"}], "last": []}')
 
 
-def _brief(variant: str = "T2VA", *, pipeline_value: str = PIPELINE_MAINSTREAM,
-           mode: str = "base", director_mode: str = "") -> Brief:
-    return Brief(pipeline=pipeline_value, mode=mode, variant=variant,
+def _brief(variant: str = "T2VA", *, mode: str = "base",
+           director_mode: str = "") -> Brief:
+    return Brief(mode=mode, variant=variant,
                  director_mode=director_mode, duration=4.0, plot="雨夜旧信")
 
 
@@ -71,11 +70,7 @@ def test_mainstream_brief_admits_base_three_variants(variant):
 @pytest.mark.parametrize(
     ("brief", "why"),
     [
-        (_brief("L2VA"), "尾帧路线已决定去除，不进新主干"),
-        (_brief("T2VA", pipeline_value=""), "没带开关走旧链"),
-        (_brief("T2VA", mode="ref"), "ref 不走新主干"),
-        # 导演台四格（t2v/i2v/fl2v/r2v）已全入新主干（#426/#428/#430/#432），
-        # 本票拒绝面只剩坏值与非 director 组合——参数收敛为空（与 #426 同口径）。
+        (_brief("T2VA", mode="ref"), "ref 走分段与素材台账，不走逐镜/QC 主干行为"),
     ],
 )
 def test_mainstream_brief_rejects_non_base_variants(brief, why):
@@ -83,7 +78,8 @@ def test_mainstream_brief_rejects_non_base_variants(brief, why):
 
 
 def test_stage1_chain_for_i2va_uses_the_mainstream_chain():
-    chain = pipeline._stage1_chain_for(_brief("I2VA"))
+    """#435 收口：旧选链函数已删，统一链恒是唯一阶段 1 链。"""
+    chain = list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
     assert chain == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
 
 
@@ -95,8 +91,8 @@ def test_frame_prompt_node_sits_between_shots_and_qc_pre():
     chain = pipeline._MAIN_STREAM_STAGE1_CHAIN
     assert chain.count("fl2va_frame_prompts") == 1
     idx = chain.index("fl2va_frame_prompts")
-    assert chain[idx - 1] == "mainstream_shots"
-    assert chain[idx + 1] == "qc_pre"
+    assert chain.index("mainstream_shots") < idx < chain.index("qc_pre")
+    assert chain[idx - 1] == "parallel_visual"
 
 
 def test_frame_node_condition_reuses_existing_route_predicate():
@@ -119,7 +115,7 @@ def test_frame_node_is_no_op_for_t2va_and_produces_for_i2va():
             "brief": brief, "script": "分场剧本", "character_design": "人物",
             "background_design": "背景", "prop_design": "道具",
             "art_design": "美术统筹", "shot_table": "[Shot 1] 街口",
-            "visual_design": "细化", "mainstream_shot_table": "[Shot 1] 街口",
+            "visual_design": "细化",
         }
         update = nodes["fl2va_frame_prompts"](state)
         assert bool(update.get("fl2va_prompt_bundle")) is expect_bundle, variant
@@ -232,7 +228,6 @@ def test_i2va_fake_first_run_reaches_shot_review_with_frame_node(tmp_path, monke
         resp = client.post("/api/v1/sessions", json={
             "mode": "base", "variant": "I2VA", "duration": 4.0,
             "style": "写实", "language": "Chinese", "plot": "雨夜旧信",
-            "pipeline": "mainstream",
         })
         assert resp.status_code == 201, resp.text
         session_id = resp.json()["session_id"]
