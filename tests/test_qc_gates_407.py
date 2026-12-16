@@ -172,6 +172,72 @@ def test_sequence_passes_on_consistent_shots_and_counts_faces():
     assert [row.face_risk for row in report.rows] == [True, False]
 
 
+def test_post_does_not_treat_motion_continues_to_as_unfinished_ending():
+    """最后一镜写「江面 continues to flow」是普通运动描写，不是未完待续。
+
+    2026-12-16 真实验收实测：「continues to」在旧终态词表里按子串命中
+    ``the river surface continues to flow from left to right``，把合法尾镜
+    判成 wrong_final_state 并拦住「通过，交付」。终态判定只认明确的未完结
+    标记，普通动作续写不得命中。
+    """
+    final_shot = _GOOD_SHOT_TWO.replace(
+        "looks up at the window light.",
+        "looks up at the window light while the river continues to flow.")
+    report = qc_gates.evaluate_post(
+        _GOOD_TABLE,
+        [{"number": 1, "prompt": _GOOD_SHOT_ONE},
+         {"number": 2, "prompt": final_shot}],
+    )
+    assert (2, "wrong_final_state") not in {
+        (issue.shot, issue.code) for issue in report.issues}
+
+
+def test_post_blocks_a_real_unfinished_ending_in_the_final_shot():
+    """真的写「未完待续」式结尾仍要拦：收窄词表不能把终态守卫一并放掉。"""
+    final_shot = _GOOD_SHOT_TWO.replace(
+        "looks up at the window light.",
+        "looks up at the window light; to be continued.")
+    report = qc_gates.evaluate_post(
+        _GOOD_TABLE,
+        [{"number": 1, "prompt": _GOOD_SHOT_ONE},
+         {"number": 2, "prompt": final_shot}],
+    )
+    assert (2, "wrong_final_state") in {
+        (issue.shot, issue.code) for issue in report.issues}
+
+
+def test_sequence_checks_each_shot_against_its_shot_table_row():
+    """双人交替叙事：逐镜表核对不报漂移；表里写男子而词里写女子才报。
+
+    2026-12-16 真实验收会话（base 首帧 11 镜）是江头女子与江尾男子交替
+    出现的双人叙事，旧实现拿相邻两镜的性别词求交集，把每一次正常切人
+    都判成 sequence_drift。新判据以镜头表逐镜写明的预期主体为准：镜头表
+    中文「女子/男子」与逐镜词英文 woman/man（及人称代词）走同一份归并。
+    """
+    table = (
+        "[Shot 1] At 00:00.000, 女子在江头石阶上行走。\n"
+        "[Shot 2] At 00:03.000, 男子在江尾渡口行走。\n"
+        "[Shot 3] At 00:06.000, 女子在灯下坐着。\n"
+    )
+    two_people_alternating = [
+        {"number": 1, "prompt": "[Shot 1] At 00:00.000, the woman walks down the steps."},
+        {"number": 2, "prompt": "[Shot 2] At 00:03.000, the man walks on the ferry landing."},
+        {"number": 3, "prompt": "[Shot 3] At 00:06.000, the woman sits by the lamp."},
+    ]
+    report = qc_gates.evaluate_sequence(table, two_people_alternating)
+    assert report.issues == ()
+
+    renamed_wrongly = [
+        {"number": 1, "prompt": "[Shot 1] At 00:00.000, the woman walks down the steps."},
+        # 镜头表第 2 镜写明是男子，词里却写成女子：这才是人称漂移。
+        {"number": 2, "prompt": "[Shot 2] At 00:03.000, the woman walks on the ferry landing."},
+        {"number": 3, "prompt": "[Shot 3] At 00:06.000, the woman sits by the lamp."},
+    ]
+    bad_report = qc_gates.evaluate_sequence(table, renamed_wrongly)
+    assert (2, "sequence_drift") in {
+        (issue.shot, issue.code) for issue in bad_report.issues}
+
+
 def test_report_renders_blocking_items_and_risk_rows_for_humans():
     report = qc_gates.evaluate_pre("[Shot 1] At 00:00.000, a close-up of her face.\n")
     text = qc_gates.render_report(report)

@@ -3229,6 +3229,16 @@ class JobRunner:
                         if revisions:
                             raise FrameInvalid(
                                 "检查点通过不接受 revisions：要改请选 revise。")
+                        # 词终审判定按**当前**词面重算 POST/SEQUENCE，不读历史
+                        # qc_reports 快照：判定代码修过（如 2026-12-16 终态/
+                        # 序列误报收窄）后，旧会话盘面仍存着旧规则落下的阻断项；
+                        # 只读旧报告等于让过期规则永久拦死已经合法的会话。
+                        if (_qc_session is not None
+                                and target.kind
+                                == step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):
+                            reports = self._fresh_prompt_review_reports(
+                                _qc_session, _qc_state)
+                            report = reports.get(gate) or {}
                         blocking = [
                             i for i in (report.get("issues") or [])
                             if i.get("blocking")]
@@ -7858,6 +7868,9 @@ class JobRunner:
         会改契约、改前端分组，是把「看一眼的结论」升格成「可交付的件」。
         从已落盘的字典重建 ``QCReport`` 渲染，与判定层同一个出口
         ``render_report``，语义分从字典带回（终审要看见分数才知道哪一镜弱）。
+        词终审（gate="post"）同时呈现 SEQUENCE 报告：批准门把 sequence_drift
+        与 POST 阻断项同级拦截，若卡上只印 POST，用户要点「通过」撞 422 才
+        第一次看到序列项（2026-12-16 实跑，卡上 4 条 sequence_drift 不可见）。
         """
         from ..qc_gates import (
             QCIssue,
@@ -7868,36 +7881,95 @@ class JobRunner:
         )
 
         reports = stage_state.get("qc_reports") or {}
-        raw = reports.get(gate) if isinstance(reports, dict) else None
-        if not isinstance(raw, dict):
-            return ""
-        thr_raw = raw.get("thresholds") or {}
-        # 回退值从判定层唯一默认口取（#413 复审）：这里曾自带 0.0/20 的第二份
-        # 字面量，定版改数值时漏同步——缺键字典会按定版前口径重建报告。
-        from ..qc_gates import DEFAULT_THRESHOLDS as _QC_DEFAULTS
 
-        thresholds = QCGateThresholds(
-            min_semantic_score=float(
-                thr_raw.get("min_semantic_score") or _QC_DEFAULTS.min_semantic_score),
-            min_prompt_chars=int(
-                thr_raw.get("min_prompt_chars") or _QC_DEFAULTS.min_prompt_chars),
-            min_shots=int(thr_raw.get("min_shots") or _QC_DEFAULTS.min_shots))
-        issues = tuple(
-            QCIssue(code=str(i.get("code") or ""), shot=int(i.get("shot") or 0),
-                    message=str(i.get("message") or ""))
-            for i in (raw.get("issues") or []) if isinstance(i, dict))
-        rows = tuple(
-            QCShotRow(number=int(r.get("number") or 0),
-                      face_risk=bool(r.get("face_risk")),
-                      verdict=str(r.get("verdict") or "pass"))
-            for r in (raw.get("rows") or []) if isinstance(r, dict))
-        scores_raw = raw.get("semantic_scores") or {}
-        scores = tuple(sorted(
-            (int(k), float(v)) for k, v in scores_raw.items()
-            if str(k).strip().lstrip("-").isdigit()))
-        return render_report(QCReport(
-            gate=gate, issues=issues, rows=rows,
-            thresholds=thresholds, semantic_scores=scores))
+        def _render_one(one_gate: str) -> str:
+            raw = reports.get(one_gate) if isinstance(reports, dict) else None
+            if not isinstance(raw, dict):
+                return ""
+            thr_raw = raw.get("thresholds") or {}
+            # 回退值从判定层唯一默认口取（#413 复审）：这里曾自带 0.0/20 的第二份
+            # 字面量，定版改数值时漏同步——缺键字典会按定版前口径重建报告。
+            from ..qc_gates import DEFAULT_THRESHOLDS as _QC_DEFAULTS
+
+            thresholds = QCGateThresholds(
+                min_semantic_score=float(
+                    thr_raw.get("min_semantic_score") or _QC_DEFAULTS.min_semantic_score),
+                min_prompt_chars=int(
+                    thr_raw.get("min_prompt_chars") or _QC_DEFAULTS.min_prompt_chars),
+                min_shots=int(thr_raw.get("min_shots") or _QC_DEFAULTS.min_shots))
+            issues = tuple(
+                QCIssue(code=str(i.get("code") or ""), shot=int(i.get("shot") or 0),
+                        message=str(i.get("message") or ""))
+                for i in (raw.get("issues") or []) if isinstance(i, dict))
+            rows = tuple(
+                QCShotRow(number=int(r.get("number") or 0),
+                          face_risk=bool(r.get("face_risk")),
+                          verdict=str(r.get("verdict") or "pass"))
+                for r in (raw.get("rows") or []) if isinstance(r, dict))
+            scores_raw = raw.get("semantic_scores") or {}
+            scores = tuple(sorted(
+                (int(k), float(v)) for k, v in scores_raw.items()
+                if str(k).strip().lstrip("-").isdigit()))
+            return render_report(QCReport(
+                gate=one_gate, issues=issues, rows=rows,
+                thresholds=thresholds, semantic_scores=scores))
+
+        gates = (gate, "sequence") if gate == "post" else (gate,)
+        return "\n\n".join(part for part in (_render_one(g) for g in gates) if part)
+
+    @staticmethod
+    def _fresh_prompt_review_reports(
+            session: Any, state: dict[str, Any]) -> dict[str, Any]:
+        """按会话当前词面重算词终审两门报告（2026-12-16 旧会话自愈）。
+
+        ``qc_reports`` 是写词时刻落盘的事实快照；判定规则修正后，旧会话里
+        仍留着旧规则报出的阻断项。批准前用同一判定层纯函数从
+        ``shot_table``/``per_shot_prompts`` 重新求值，过期误报不再拦人。
+        模型侧语义自评不重跑：分数与语义阻断镜号沿用已落盘 POST 报告里的
+        记录（判定层确定性项全部现算，锁句按 FilmLockCard 现读）。
+        """
+        from ..brief_parser import is_mainstream_brief
+        from ..film_lock import FilmLockCard
+        from ..qc_gates import entry_shape_inputs, evaluate_post, evaluate_sequence
+
+        reports = dict(state.get("qc_reports") or {})
+        table_text = str(state.get("shot_table") or "")
+        prompts = list(state.get("per_shot_prompts") or [])
+        brief = session.brief
+        card = FilmLockCard.from_state(state)
+        director_t2v = bool(
+            is_mainstream_brief(brief)
+            and str(getattr(brief, "director_mode", "") or "") == "t2v")
+        shape, duration_s = entry_shape_inputs(
+            prompts, table_text,
+            total_duration_s=float(brief.duration),
+            director_t2v=director_t2v)
+        old_post = reports.get("post")
+        if not isinstance(old_post, dict):
+            old_post = {}
+        scores_raw = old_post.get("semantic_scores") or {}
+        semantic_scores = {
+            int(k): float(v) for k, v in scores_raw.items()
+            if str(k).strip().lstrip("-").isdigit()
+        }
+        # 语义自评的阻断镜号在落盘报告里以 identity_break issue 的形式存着
+        # （evaluate_post 的语义支文案固定）；从文案认回镜号，重算时原样喂回，
+        # 不让确定性项的重算把模型侧阻断结论冲掉。
+        semantic_blocking = tuple(
+            int(i.get("shot") or 0)
+            for i in (old_post.get("issues") or [])
+            if isinstance(i, dict)
+            and i.get("code") == "identity_break"
+            and "语义自评报了阻断项" in str(i.get("message") or "")
+        )
+        reports["post"] = evaluate_post(
+            table_text, prompts,
+            lock_clauses=tuple(card.appearance),
+            semantic_scores=semantic_scores,
+            semantic_blocking=semantic_blocking,
+            entry_shape=shape, segment_duration_s=duration_s).to_dict()
+        reports["sequence"] = evaluate_sequence(table_text, prompts).to_dict()
+        return reports
 
     def _finish_succeeded(self, session_id: str, job_id: str,
                           stage_state: dict[str, Any]) -> None:

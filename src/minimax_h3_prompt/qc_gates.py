@@ -127,13 +127,13 @@ _POSE_ACTION_WORDS: tuple[str, ...] = (
 
 ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS + _POSE_ACTION_WORDS
 
-# 终态信号：一镜词若声明「未完待续」类开口结尾（continues/about to/正准备…），
-# 最后一镜的终态就是错的——终态不对阻断项。只认开口措辞本身：没有开口信号
-# 时不臆测终态对错（#406 的既有逐镜回复没有收束词但尾镜成立，强求收束词
-# 会把合法尾镜整类误拦，见 test_qc_gates_407 的 _GOOD_SHOT_TWO）。
+# 终态信号：一镜词若声明「未完待续」类开口结尾（未完待续/to be continued），
+# 最后一镜的终态就是错的——终态不对阻断项。只认明确指向故事未完结的措辞本身：
+# 旧表曾收 continues to/about to/still walking/still moving，普通运动描写
+# （2026-12-16 实跑：the river surface continues to flow from left to right）
+# 被按子串命中，把合法尾镜误判成未完待续。图内持续动作不是叙事开口，不入表。
 _UNFINISHED_WORDS: tuple[str, ...] = (
-    "未完待续", "正准备", "准备要", "尚未完成", "to be continued",
-    "continues to", "about to", "still walking", "still moving",
+    "未完待续", "待续", "to be continued",
 )
 
 # 渲染文字的确定性近似（ADR 0045 阻断项）：H3 最容易把「画面里出现可读文字」
@@ -767,9 +767,13 @@ def evaluate_sequence(table: str, prompts: list[dict], *,
                       ) -> QCReport:
     """SEQUENCE 门：确定性拼装之前查序列（ADR 0045 三门的第三道）。
 
-    只查一类确定性项：相邻两镜对同一主体的称呼自相矛盾（「她」下一镜变
-    「the man」）——这类漂移是拼错片的根。主体称呼取最朴素的信号（性
-    别/人称词），不做语义理解；语义顺不顺归 LLM 自评＋人终审。
+    逐镜核对镜头表和逐镜词的主体：镜头表该镜写明的主体（中文「女子/男子」、
+    人称「她/他」）与逐镜词里的英文称呼（woman/man 及人称代词）归并到同一组
+    主体标签，两边非空且无交集才报 ``sequence_drift``。旧实现拿相邻两镜的
+    标记求交集，双人交替叙事（2026-12-16 真实验收会话：江头女子与江尾男子
+    交替出现、第 11 镜同框）每一处切人都会被误判成人称漂移；逐镜对表才分得清
+    「同一个人称呼漂了」和「镜头切给了另一个人」。不做语义理解：表里没写
+    主体标记（空镜/风景镜）或词里没写标记时不判。
     """
     numbers = sorted({int(row["number"]) for row in prompts
                       if isinstance(row, dict) and row.get("number")})
@@ -778,18 +782,17 @@ def evaluate_sequence(table: str, prompts: list[dict], *,
         for row in prompts if isinstance(row, dict) and row.get("number")}
     row_texts = _row_texts(table)
     issues: list[QCIssue] = []
-    markers_previous: set[str] | None = None
     for number in numbers:
-        markers = _subject_markers(by_number.get(number, ""))
-        if markers_previous is not None and markers \
-                and markers.isdisjoint(markers_previous):
+        actual_markers = _subject_markers(by_number.get(number, ""))
+        expected_markers = _subject_markers(row_texts.get(number, ""))
+        if not expected_markers or not actual_markers:
+            continue
+        if expected_markers.isdisjoint(actual_markers):
             issues.append(QCIssue(
                 CODE_SEQUENCE_DRIFT, number,
-                f"第 {number} 镜的主体称呼与上一镜对不上（{sorted(markers)} vs "
-                f"{sorted(markers_previous)}）——拼装前先对齐，是两个人还是"
-                "同一个人的人称漂了。"))
-        if markers:
-            markers_previous = markers
+                f"第 {number} 镜的主体称呼与镜头表对不上（词里 "
+                f"{sorted(actual_markers)} vs 表里 {sorted(expected_markers)}）"
+                "——拼装前先对齐是两个人还是同一个人的人称漂了。"))
     rows = _build_rows(
         sorted(set(numbers) | set(_shot_numbers(table))),
         row_texts, issues, thresholds)
@@ -797,32 +800,27 @@ def evaluate_sequence(table: str, prompts: list[dict], *,
                     thresholds=thresholds)
 
 
-# 主体人称/性别的朴素信号（中英）：只用来抓「她 → the man」这类肉眼可见的漂移，
-# 不是语义理解。英文小词必须按词界匹配——`he` 是 `the` 的子串，子串匹配会让
-# 每一句英文都同时命中两种性别（#407 首轮实测 sequence 整门失效）。
-_SUBJECT_MARKERS: tuple[str, ...] = (
-    "她", "这位女性", "the woman", "the girl", "这个女孩",
-    "他", "这位男性", "the man", "the boy", "这个男孩",
-)
-_SUBJECT_MARKER_PATTERNS: dict[str, re.Pattern] = {
-    marker: re.compile(rf"(?<![A-Za-z]){re.escape(marker)}(?![A-Za-z])")
-    if marker[0].isascii() else re.compile(re.escape(marker))
-    for marker in _SUBJECT_MARKERS
+# 主体标签的归并词表（中英）：「女子」类与「男子」类各一份正则，命中的是
+# **主体标签**而不是展示文本。英文词必须按字母边界匹配——`he`/`her` 是
+# `the`/`there`/`other` 的子串，没边界会让每句英文同时命中两种性别；
+# 中文「他」排除「其他」避免非人称用法误命中。镜头表用中文、逐镜词用英文
+# 是常态，两侧必须收进同一份归并表才能逐镜对照。
+_SUBJECT_MARKER_PATTERNS: dict[str, re.Pattern[str]] = {
+    "woman": re.compile(
+        r"(?:女子|女性|她|(?<![A-Za-z])"
+        r"(?:woman|women|girl|girls|she|her|hers|herself)(?![A-Za-z]))"),
+    "man": re.compile(
+        r"(?:(?<!其)他|男子|男性|(?<![A-Za-z])"
+        r"(?:man|men|boy|boys|he|him|his|himself)(?![A-Za-z]))"),
 }
-# 「她的/他的」与「她/他」同源：直接写进别名表归一，不单列分支。
-_SUBJECT_ALIASES = {"她的": "她", "他的": "他"}
 
 
 def _subject_markers(text: str) -> set[str]:
     lowered = str(text or "").lower()
-    found = {
+    return {
         marker for marker, pattern in _SUBJECT_MARKER_PATTERNS.items()
         if pattern.search(lowered)
     }
-    for alias, canonical in _SUBJECT_ALIASES.items():
-        if alias in lowered:
-            found.add(canonical)
-    return found
 
 
 def evaluate(gate: str, table: str, prompts: list[dict], **kwargs) -> QCReport:

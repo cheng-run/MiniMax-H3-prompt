@@ -4079,6 +4079,95 @@ MUTATIONS: tuple[Mutation, ...] = (
         "下游失效被摘＝改上游后下游仍锚旧画面放行——"
         "「失效半径回待写词」这条守卫必须咬住（#420）",
     ),
+    # --- 2026-12-16 实跑误报修正：终态词表/逐镜对表/终审卡呈现三处守卫 ---
+    Mutation(
+        "qc_final_state_motion_phrase_regrows",
+        # 把普通运动短语「continues to」塞回终态词表：最后一镜「江面 continues to
+        # flow」被按子串当未完待续误拦——合法尾镜回归用例当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "_UNFINISHED_WORDS: tuple[str, ...] = (\n"
+        "    \"未完待续\", \"待续\", \"to be continued\",\n"
+        ")",
+        "_UNFINISHED_WORDS: tuple[str, ...] = (\n"
+        "    \"未完待续\", \"待续\", \"to be continued\", \"continues to\","
+        "  # 变异：普通运动词回流（2026-12-16）\n"
+        ")",
+        ("tests/test_qc_gates_407.py"
+         "::test_post_does_not_treat_motion_continues_to_as_unfinished_ending",),
+        "普通运动短语回流终态词表＝合法尾镜被误拦成未完待续——"
+        "「终态只认明确未完结标记」这条守卫必须咬住（2026-12-16）",
+    ),
+    Mutation(
+        "qc_final_state_markers_emptied",
+        # 终态词表清空：真的写「to be continued」也不再拦——未完结结尾守卫必须红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "_UNFINISHED_WORDS: tuple[str, ...] = (\n"
+        "    \"未完待续\", \"待续\", \"to be continued\",\n"
+        ")",
+        "_UNFINISHED_WORDS: tuple[str, ...] = ()  # 变异：终态词表清空（2026-12-16）",
+        ("tests/test_qc_gates_407.py"
+         "::test_post_blocks_a_real_unfinished_ending_in_the_final_shot",),
+        "终态词表清空＝真未完待续结尾放行——"
+        "「明确未完结标记仍要拦」这条守卫必须咬住（2026-12-16）",
+    ),
+    Mutation(
+        "qc_sequence_compares_to_previous_table_row",
+        # 逐镜对表退回「拿上一镜表行」比对：双人交替叙事每一处正常换人都会判成
+        # 人称漂移——逐镜对表回归用例当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "        actual_markers = _subject_markers(by_number.get(number, \"\"))\n"
+        "        expected_markers = _subject_markers(row_texts.get(number, \"\"))",
+        "        actual_markers = _subject_markers(by_number.get(number, \"\"))\n"
+        "        expected_markers = _subject_markers("
+        "row_texts.get(number - 1, \"\"))  # 变异：拿上一镜表行比对（2026-12-16）",
+        ("tests/test_qc_gates_407.py"
+         "::test_sequence_checks_each_shot_against_its_shot_table_row",),
+        "逐镜对表退回相邻比对＝双人交替叙事每处换人都误报人称漂移——"
+        "「主体以本镜镜头表行为准」这条守卫必须咬住（2026-12-16）",
+    ),
+    Mutation(
+        "qc_sequence_expected_check_disabled",
+        # 主体标签交集比较恒不触发：表里写男子、词里写女子也不报——漂移拦截失效。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "        if expected_markers.isdisjoint(actual_markers):",
+        "        if False:  # 变异：主体漂移比较关闭（2026-12-16）",
+        ("tests/test_qc_gates_407.py"
+         "::test_sequence_checks_each_shot_against_its_shot_table_row",),
+        "主体漂移比较关闭＝表里男子词里女子也放行——"
+        "「逐镜主体对不上要报漂移」这条守卫必须咬住（2026-12-16）",
+    ),
+    Mutation(
+        "qc_prompt_review_reason_omits_sequence_gate",
+        # 词终审卡理由只印 POST、不拼 SEQUENCE 报告：序列阻断项又要等点击
+        # 「通过」撞 422 才现身——终审卡提前呈现回归用例当场红。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        gates = (gate, \"sequence\") if gate == \"post\" else (gate,)",
+        "        gates = (gate,)  # 变异：词终审卡不印 SEQUENCE 报告（2026-12-16）",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_prompt_review_reason_shows_sequence_gate_before_approve",),
+        "终审卡只印 POST 不印 SEQUENCE＝序列阻断项点通过才现身——"
+        "「两门报告都在卡上提前可见」这条守卫必须咬住（2026-12-16）",
+    ),
+    Mutation(
+        "qc_prompt_review_uses_stale_report",
+        # 批准门退回只读落盘旧报告：旧规则误报的会话文件永远过不去——旧会话
+        # 自愈回归用例当场红（2026-12-16 实跑盘面）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                        if (_qc_session is not None\n"
+        "                                and target.kind\n"
+        "                                == step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):\n"
+        "                            reports = self._fresh_prompt_review_reports(\n"
+        "                                _qc_session, _qc_state)\n"
+        "                            report = reports.get(gate) or {}",
+        "                        if False:  # 变异：词终审读旧报告（2026-12-16）\n"
+        "                            reports = self._fresh_prompt_review_reports(\n"
+        "                                _qc_session, _qc_state)\n"
+        "                            report = reports.get(gate) or {}",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_prompt_review_approve_recomputes_stale_qc_report",),
+        "批准门读旧报告＝代码已修的旧会话仍被过期误报拦死——"
+        "「词终审按当前词面重算」这条守卫必须咬住（2026-12-16）",
+    ),
     Mutation(
         "director_r2v_asset_cells_drop_director_mode",
         # 素材格 modes 摘掉 director：r2v 会话看不到素材格、步骤带回退阶段名——

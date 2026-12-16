@@ -14,6 +14,7 @@
 # 分档清单按文件二选一维护，两份定向用例留全量统一跑）。
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +45,15 @@ _BOARD_NO_ACTION = (
     "分镜镜头表：\n"
     "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella.\n"
     "[Shot 2] At 00:02.000, a closer shot as she lowers the umbrella and looks up."
+)
+# 双主体分镜（2026-12-16 真实双人叙事回归面）：第 1 镜表写女子、第 2 镜表写男子。
+# 桩逐镜写词两镜回同一份女子词，第 2 镜就与镜头表预期的男子对不上——SEQUENCE
+# 报告应有 sequence_drift，且终审卡 reason 必须在点「通过」之前就把它显示出来。
+_BOARD_TWO_SUBJECTS = (
+    "分镜镜头表：\n"
+    "[Shot 1] At 00:00.000, a close-up on her face as the woman walks through "
+    "the puddle with a black umbrella.\n"
+    "[Shot 2] At 00:02.000, the man walks along the ferry bank at dawn."
 )
 # 逐镜词：两镜自包含、带动作、主体一致（POST/SEQUENCE 净）。
 _SHOT_ONE = (
@@ -198,6 +208,71 @@ def test_prompt_review_approve_with_post_blocking_is_rejected(workbench):
     body = resp.json()
     assert body["code"] == "qc_blocked"
     assert "rendered_text" in body["detail"]
+
+
+def test_prompt_review_reason_shows_sequence_gate_before_approve(workbench):
+    """终审卡点「通过」之前就要看见 SEQUENCE 门的阻断项（2026-12-16 实跑）。
+
+    真实验收里 POST 报告在卡上、SEQUENCE 报告算了却没进 reason；用户点
+    「通过，交付」才从 422 文案里第一次看到 sequence_drift。reason 必须把
+    两门报告都呈现——先看见再裁定，而不是裁定撞墙才知道。
+    """
+    root, model = workbench
+    model.replies["storyboard"] = _BOARD_TWO_SUBJECTS
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+
+    reason = _pending_reasons(detail, "mainstream_prompt_review")[0]
+    assert "QC POST" in reason
+    assert "QC SEQUENCE" in reason
+    assert "sequence_drift" in reason
+
+
+def test_prompt_review_approve_recomputes_stale_qc_report(workbench):
+    """旧会话盘面上的过期 QC 误报不再拦人：批准时按当前词面重算两门。
+
+    2026-12-16 真实会话在旧规则下落盘了 wrong_final_state / sequence_drift
+    误报；代码修好后，会话文件里的 qc_reports 仍是旧快照。若批准时只读旧
+    报告，这份已修好的会话永远过不去。这里把盘面报告改回旧误报，批准必须
+    重算并放行（不被历史快照拦死）。
+    """
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        state_path = Path(root, session_id, SESSION_FILENAME)
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        reports = data["stage_state"]["qc_reports"]
+        reports["post"]["issues"] = [{
+            "code": "wrong_final_state", "shot": 2,
+            "message": "旧终态词表误报", "blocking": True}]
+        reports["post"]["blocked"] = True
+        reports["sequence"]["issues"] = [{
+            "code": "sequence_drift", "shot": 2,
+            "message": "旧相邻性别词误报", "blocking": False}]
+        reports["sequence"]["blocked"] = True
+        state_path.write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        resp = _resolve(client, session_id, "mainstream_prompt_review",
+                        decision="approve")
+        assert resp.status_code == 202, resp.text
+        _wait_job(client, session_id, resp.json()["job_id"])
+        done = client.get(f"/api/v1/sessions/{session_id}").json()
+
+    assert done["status"] == "completed"
 
 
 def test_prompt_revise_rewrites_only_the_named_shot(workbench):
