@@ -48,6 +48,9 @@ async function settle(): Promise<void> {
   await flushPromises()
 }
 
+// 容量四档来自契约（#423）：夹具给定下发数，组件只渲染、不镜像字面量。
+const CAPACITY = { picture: 9, video: 3, audio: 3, files: 12 }
+
 beforeEach(() => resetSessionToken())
 
 describe('AssetsTab 素材列表与预览', () => {
@@ -315,6 +318,7 @@ describe('AssetsTab ref 三态（#283）', () => {
         mode: 'ref',
         status: 'running',
         phase: 'after',
+        capacity: CAPACITY,
         assets: [],
         refs: [
           derivedRef(1, '红裙女孩', { status: 'passed', asset_id: 'sess-1/a000000000000001' }),
@@ -423,6 +427,7 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
         mode: 'ref',
         status: 'running',
         phase: 'after',
+        capacity: CAPACITY,
         assets: [],
         refs: pictures,
       },
@@ -451,6 +456,7 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
         mode: 'ref',
         status: 'running',
         phase: 'after',
+        capacity: CAPACITY,
         assets: [],
         refs,
       },
@@ -460,6 +466,21 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
     expect(picture.text()).toContain('9/9')
     expect(picture.attributes('data-over')).toBe('false')
     expect(wrapper.find('.capacity-hint').exists()).toBe(false)
+  })
+
+  it('容量契约未拉到时容量条不渲染（#423：不拿前端默认数顶替）', async () => {
+    const wrapper = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        mode: 'ref',
+        status: 'running',
+        phase: 'after',
+        assets: [],
+        refs: [makeRef({ number: 1 })],
+      },
+    })
+
+    expect(wrapper.find('.capacity').exists()).toBe(false)
   })
 })
 
@@ -471,6 +492,7 @@ describe('AssetsTab 导演台 r2v：复用 ref 的台账界面（#268）', () =>
         mode: 'director',
         directorMode: 'r2v',
         status: 'created',
+        capacity: CAPACITY,
         assets: [makeAsset({ name: '橘猫.png' })],
         refs: [makeRef({ number: 1 })],
       },

@@ -9,6 +9,7 @@ import {
   cancelSessionJob,
   getSession,
   listPipelineNodes,
+  listRefCapacity,
   startSessionJob,
   type ArtifactInfo,
 } from '@/api/client'
@@ -80,6 +81,13 @@ const { data: pipelineNodes } = useQuery({
   queryFn: listPipelineNodes,
 })
 const nodeLabels = computed(() => createNodeLabel(pipelineNodes.value?.nodes ?? []))
+
+// 参考素材容量四档（#423）：数字只读契约，前端不再镜像一份字面量；与节点清单同
+// 形分开查（全局常量、与会话无关）。还没拉到时容量条不渲染，不拿旧数顶替。
+const { data: refCapacity } = useQuery({
+  queryKey: ['ref-capacity'],
+  queryFn: listRefCapacity,
+})
 
 const BASE_TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: '概览与进度' },
@@ -895,6 +903,7 @@ async function onSessionDeleted(): Promise<void> {
           :refs="data.brief.refs ?? []"
           :status="data.status"
           :phase="assetPhase"
+          :capacity="refCapacity"
           :current-number="pendingAssetNumber"
           :current-reason="pendingAssetItem?.reason ?? ''"
           :action-items="data.action_items ?? []"

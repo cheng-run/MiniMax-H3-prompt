@@ -174,6 +174,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ref-capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Ref Capacity
+         * @description 容量四档（只读：现取 ``ref_capacity`` 常量，不建会话、不落盘）。
+         */
+        get: operations["get_ref_capacity_api_v1_ref_capacity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -1085,6 +1105,23 @@ export interface components {
             sizes: components["schemas"]["CanvasSizeOut"][];
             /** W Ratio */
             w_ratio: number;
+        };
+        /**
+         * RefCapacityOut
+         * @description 参考素材官方容量四档（``ref_capacity`` 常量的投影）。
+         *
+         *     ``files`` 是**独立**上限不是三型之和（9+3+3=15 > 12）：前端按这四个数各自
+         *     判红，不相加、不推算（#423 前前端曾镜像这份数，现只读契约）。
+         */
+        RefCapacityOut: {
+            /** Audio */
+            audio: number;
+            /** Files */
+            files: number;
+            /** Picture */
+            picture: number;
+            /** Video */
+            video: number;
         };
         /**
          * RefOut
@@ -2298,6 +2335,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PipelineNodesOut"];
+                };
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 资源不存在（problem+json） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 请求参数校验失败（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_ref_capacity_api_v1_ref_capacity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefCapacityOut"];
                 };
             };
             /** @description 缺少或无效的工作台访问令牌（problem+json） */

@@ -41,6 +41,9 @@ export type PipelineNodes = components['schemas']['PipelineNodesOut']
 // 刷新页面从这份快照恢复，不靠事件流补发的「最近一条进度」猜。
 export type SessionProgress = components['schemas']['SessionProgressOut']
 export type ProgressNodeState = components['schemas']['ProgressNodeOut']
+// 参考素材容量四档（#423）：数字只读契约下发的 ``RefCapacityOut``，前端不再镜像
+// 一份字面量——镜像那份改常量时不会跟着变，容量条会显示过期的上限。
+export type RefCapacity = components['schemas']['RefCapacityOut']
 
 /**
  * 统一 API 错误。组件只处理这一种错误，不各自识别 FastAPI 默认的 ``detail``。
@@ -357,6 +360,20 @@ export async function listCanvasPresets(): Promise<CanvasPresets> {
  */
 export async function listPipelineNodes(): Promise<PipelineNodes> {
   const { data } = await apiClient.GET('/api/v1/pipeline-nodes')
+  if (data === undefined) {
+    throw new ApiError(0, null)
+  }
+  return data
+}
+
+/**
+ * 取参考素材容量四档（#423）：只读、与会话无关。
+ *
+ * 容量数字的唯一真源是后端 ``ref_capacity`` 四个常量；前端只渲染下发数、不镜像
+ * 字面量（镜像改常量不会跟）。整片层与逐段层两层判定仍在后端，本端点只下发数字。
+ */
+export async function listRefCapacity(): Promise<RefCapacity> {
+  const { data } = await apiClient.GET('/api/v1/ref-capacity')
   if (data === undefined) {
     throw new ApiError(0, null)
   }

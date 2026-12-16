@@ -220,6 +220,11 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
   }),
 )
 
+// 参考素材容量四档（#423）：详情页挂载就拉，默认桩返回官方四数；容量条只读这一份。
+const minimalRefCapacityHandler = http.get('http://localhost/api/v1/ref-capacity', () =>
+  HttpResponse.json({ picture: 9, video: 3, audio: 3, files: 12 }),
+)
+
 // MSW 服务器：默认只放行引导端点、空会话列表、健康资源、空澄清问题、最小画布档表
 // 与四份设置配置，其余请求由测试用 server.use(...) 逐条注入。
 export const server = setupServer(
@@ -230,4 +235,5 @@ export const server = setupServer(
   minimalCanvasPresetsHandler,
   settingsHandler,
   minimalPipelineNodesHandler,
+  minimalRefCapacityHandler,
 )

@@ -92,7 +92,11 @@ function nodeStepText(step: NodeStep): string {
         .map((child) => `${child.label}（${NODE_STATE_TEXT[child.state]}）`)
         .join('、')}`
     : ''
-  return `${step.label}${childNote}，${NODE_STATE_TEXT[step.state]}`
+  // 素材整档件数（#423）：读屏句与可见角标同一份数据，别让两个入口各算一遍。
+  const assetNote = step.assetProgress?.total
+    ? `，第 ${Math.min(step.assetProgress.passed + 1, step.assetProgress.total)} 件／共 ${step.assetProgress.total} 件`
+    : ''
+  return `${step.label}${childNote}${assetNote}，${NODE_STATE_TEXT[step.state]}`
 }
 function retryFromNode(code: string): void {
   props.onRetryFrom?.(code)
@@ -156,6 +160,12 @@ const scrollable = computed(() => props.view.steps.length > 7)
         >
           <span class="node__label">{{ node.label }}</span>
           <span class="node__state">{{ NODE_STATE_TEXT[node.state] }}</span>
+          <!-- 素材整档件数（#423）：图外步的「第几件／共几件」由台账现算挂在格上，
+               与节点百分比（nodeTotal 分母）严格分开显示，别让用户把件数读成节点数。 -->
+          <span v-if="node.assetProgress?.total" class="node__asset" data-asset-progress>
+            第 {{ Math.min(node.assetProgress.passed + 1, node.assetProgress.total) }} 件／共
+            {{ node.assetProgress.total }} 件
+          </span>
           <ul v-if="node.children.length" class="node__children" aria-label="子项">
             <li
               v-for="child in node.children"
@@ -375,6 +385,12 @@ const scrollable = computed(() => props.view.steps.length > 7)
 .node[data-state='waiting_checkpoint'] .node__state {
   color: var(--color-ink);
   font-weight: 500;
+}
+.node__asset {
+  color: var(--color-ink-soft);
+  font-size: var(--text-micro);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
 .node__children {
   margin: 0;

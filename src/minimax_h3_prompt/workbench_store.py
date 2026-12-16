@@ -948,6 +948,22 @@ def _validate_progress(payload: dict[str, Any]) -> None:
     if node_index is not None and node_total is not None and node_index > node_total:
         raise InvalidEventPayload(
             f"事件的 node_index 不能大于 node_total：{node_index} > {node_total}")
+    # 图外步（素材循环）只报状态、不报节点序号与总数（#423）：件数由台账在展示层
+    # 现算，塞进 node_total 就污染节点百分比的分母。拒绝点钉在写入校验这一层——
+    # 事件根本不许落盘，比折叠层「不接住」更早（发射点误带键在写入即响）。
+    from .node_manifest import build_node_manifest
+
+    node_code = payload.get("node")
+    if isinstance(node_code, str) and (
+        type(node_index) is int or type(node_total) is int
+    ):
+        off_chain_codes = {
+            spec.code for spec in build_node_manifest() if spec.chain == "asset"
+        }
+        if node_code in off_chain_codes:
+            raise InvalidEventPayload(
+                f"素材循环等图外步的进度事件不许带 node_index/node_total："
+                f"node={node_code!r} node_index={node_index!r} node_total={node_total!r}")
 
 
 def _no_required_fields(_payload: dict[str, Any]) -> None:

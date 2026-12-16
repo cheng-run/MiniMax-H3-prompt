@@ -40,6 +40,10 @@ export interface NodeStep {
   /** 并行组合节点的子项格（展开行）；非组合节点为空。子项状态只可能来自快照
    * 里同代码名的记录——没有记录就是未开始，不从组合节点状态反推（那是假状态）。 */
   children: NodeStep[]
+  /** 素材循环整档的「第几件／共几件」（#423）：只挂在素材循环那一格上，由台账
+   * 现算（refs 的 Picture 行数＋pass 态行数），不进节点分母、也不进百分比。
+   * 其余节点格恒为 undefined，界面据此决定要不要画这一句。 */
+  assetProgress?: { passed: number; total: number }
 }
 
 /** 快照里的逐节点完成态（`SessionDetail.progress` 的最小切片）。
@@ -569,7 +573,9 @@ function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
   const completed = input.status === 'completed'
   // 逐节点六态（#417）：清单与快照现推；分母只取快照 total，分子的计数只数
   // 快照里 done 的格子——前端不自算链长，也不拿清单长度当分母。
-  const nodeSteps = buildNodeSteps(input.nodeManifest ?? [], input.snapshotProgress)
+  // 素材整档件数（#423）单独现算：只数台账 Picture 行（已放弃不算），只挂在
+  // asset 链那一组格上，不进 nodeTotal/nodeDoneCount 的分母与分子。
+  const nodeSteps = buildNodeSteps(input.nodeManifest ?? [], input.snapshotProgress, input.refs)
   const nodeTotal = input.snapshotProgress?.total ?? 0
   const nodeDoneCount = (input.snapshotProgress?.nodes ?? []).filter(
     (entry) => entry.state === 'done',
@@ -766,6 +772,7 @@ function nodeRunStateOf(code: string, byCode: ReadonlyMap<string, string>): Node
 export function buildNodeSteps(
   manifest: PipelineNode[],
   snapshot: SnapshotProgressView | null | undefined,
+  refs: ReadonlyArray<{ kind: string; status: string }> = [],
 ): NodeStep[] {
   if (!manifest.length) {
     return []
@@ -775,6 +782,13 @@ export function buildNodeSteps(
     byCode.set(entry.code, entry.state)
   }
   const labelOf = (node: PipelineNode): string => node.label.replace('{n}', '')
+  // 素材整档件数（#423）：与后端台账同口径——只数 Picture，已放弃的行永远不会
+  // 交出正本、不计总数；已过只数 passed。件数是展示量，现算现挂，不落任何状态。
+  const pictureRefs = refs.filter((ref) => ref.kind === KIND_PICTURE && ref.status !== 'abandoned')
+  const assetProgress = {
+    passed: pictureRefs.filter((ref) => ref.status === 'passed').length,
+    total: pictureRefs.length,
+  }
   // 并行子项需要先建索引：清单条目按链顺序给出，子项（children 里的代码名）
   // 在清单里有独立条目（含中文名），展开时按代码名取那一条的标签，不另抄表。
   const bySpecCode = new Map<string, PipelineNode>()
@@ -796,6 +810,9 @@ export function buildNodeSteps(
       label: labelOf(node),
       state: nodeRunStateOf(node.code, byCode),
       children,
+      // 只挂在 asset 链那一组格上（清单 chain 字段是唯一判据）：件数是整档进度，
+      // 不是节点进度的一部分，挂错链就会被进度条读成节点格的子计数。
+      ...(node.chain === 'asset' ? { assetProgress } : {}),
     }
   })
 }

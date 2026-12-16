@@ -14,7 +14,7 @@ import {
 import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 
 import { newIdempotencyKey } from './keys'
-import { REF_KIND_LABELS, REF_STATUS_LABELS, capacityRows } from './refCapacity'
+import { REF_KIND_LABELS, REF_STATUS_LABELS, capacityRows, type RefCapacity } from './refCapacity'
 import type { AssetPhase } from './refCapacity'
 
 // 素材分区（D4 spec §9 / D7 spec §4.2 / D7 修订 #279 / #283）。
@@ -42,6 +42,8 @@ const props = withDefaults(
     currentReason?: string
     /** 会话的全部待办（快照原样）：回执从这里取最近一张已决议的素材卡。 */
     actionItems?: ActionItemOut[]
+    /** 容量四档（#423）：契约下发数，未拉到时容量条不渲染（不拿前端默认数顶替）。 */
+    capacity?: RefCapacity
   }>(),
   {
     mode: 'base',
@@ -74,7 +76,7 @@ const showLedger = computed(() => !isRef.value || phase.value !== 'created')
 
 // 已放弃的行永远不会有正本（#279）：算进用量会让容量条凭空变红。
 const counted = computed(() => props.refs.filter((ref) => ref.status !== 'abandoned'))
-const rows = computed(() => capacityRows(counted.value))
+const rows = computed(() => capacityRows(counted.value, props.capacity))
 const overRows = computed(() => rows.value.filter((row) => row.over))
 const overCapacity = computed(() => overRows.value.length > 0)
 // 超限要说明超的是哪一档（#283 AC4）：只说「超了」用户不知道该减图还是减视频。
@@ -374,8 +376,9 @@ async function onReopen(assetId: string): Promise<void> {
     </p>
     <p v-else class="muted">图片可用作首/尾帧；视频与音频作为本会话素材。素材只增不删。</p>
 
-    <!-- 容量条（D7 §4.2 / §8）：任一档超限即红，并点名超的是哪一档。 -->
-    <ul v-if="showLedger && usesLedger" class="capacity" aria-label="参考素材容量">
+    <!-- 容量条（D7 §4.2 / §8）：任一档超限即红，并点名超的是哪一档。契约未拉到时
+         rows 为空表，整条不渲染（#423：不拿前端默认数顶替）。 -->
+    <ul v-if="showLedger && usesLedger && rows.length" class="capacity" aria-label="参考素材容量">
       <li
         v-for="row in rows"
         :key="row.kind"

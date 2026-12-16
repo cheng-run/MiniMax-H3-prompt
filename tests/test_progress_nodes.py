@@ -140,6 +140,55 @@ def test_snapshot_records_node_states_from_progress_events(tmp_path):
     ]
 
 
+def test_asset_loop_progress_never_enters_the_node_total_denominator(tmp_path):
+    """素材循环（图外步）的进度事件不带节点序号，也不进快照分母（#423）。
+
+    为什么钉写入侧折叠：发射点不写 ``node_index/node_total`` 并不能单独保证
+    分母干净——折叠层取「最近一次的 node_total」时若把素材事件的残缺计数
+    也接住，分母会被图外事件改写。素材循环逐件处理 Picture（几件随台账
+    派生），把件数塞进 ``node_total`` 会让节点百分比随素材件数漂移；
+    第几件／共几件只能由台账在展示层现算。
+    """
+    store = _store(tmp_path)
+    detail, _ = store.create(_brief(), fingerprint="body-1")
+    session_id = detail.session_id
+
+    # 发射点误带键：写入校验当场拒绝（见变异
+    # ``asset_payload_taints_node_total``——删掉拒绝，这条当场红）。
+    with pytest.raises(InvalidEventPayload):
+        store.record_events(
+            session_id,
+            events=[
+                EventDraft("job.progress",
+                           _progress(stage="asset_loop", node="asset_write",
+                                     status="done",
+                                     node_index=4, node_total=99), job_id="j1"),
+            ])
+    # 合法图外事件（只有状态）照常落快照供展示，但不进分母。
+    store.record_events(
+        session_id,
+        events=[
+            EventDraft("job.started", {"kind": "advance"}, job_id="j1"),
+            EventDraft("job.progress",
+                       _progress(node="producer", status="done",
+                                 node_index=1, node_total=3), job_id="j1"),
+            EventDraft("job.progress",
+                       _progress(stage="asset_loop", node="asset_write",
+                                 status="done"), job_id="j1"),
+            EventDraft("job.progress",
+                       _progress(stage="asset_loop", node="asset_proofread",
+                                 status="started"), job_id="j1"),
+        ])
+
+    progress = store.get_session(session_id).progress
+    assert progress.total == 3, "素材循环事件改写了节点应跑总数分母"
+    assert [(node.code, node.state) for node in progress.nodes] == [
+        ("producer", "done"),
+        ("asset_write", "done"),
+        ("asset_proofread", "started"),
+    ]
+
+
 def test_a_new_run_resets_the_completed_set(tmp_path):
     """下一次开跑（job.started）把完成态集合清零：分母是这一次的应跑总数。"""
     store = _store(tmp_path)

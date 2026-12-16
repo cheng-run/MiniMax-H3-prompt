@@ -2,15 +2,13 @@
 // **独立**上限，不是前三者之和。
 //
 // 数字的唯一真源是 Python 侧的 `src/minimax_h3_prompt/ref_capacity.py`
-// （MAX_PICTURES / MAX_VIDEOS / MAX_AUDIOS / MAX_FILES，外部契约、不是本仓调参）。
-// 跨语言没有可 import 的常量，这里按原值镜像一份：改那边必须同时改这里——前端只负责
-// 「即时红」，服务端仍会在超限时回 422 `ref_capacity_exceeded`。
-export const REF_CAPACITY = {
-  picture: 9,
-  video: 3,
-  audio: 3,
-  files: 12,
-} as const
+// （MAX_PICTURES / MAX_VIDEOS / MAX_AUDIOS / MAX_FILES，外部契约、不是本仓调参），
+// 经 `GET /api/v1/ref-capacity`（#423）下发 = 契约 `RefCapacityOut`。前端只渲染下发数：
+// 原先按原值镜像一份字面量，改那边不会跟着变；镜像删掉后容量条读契约，还没拉到时
+// 不渲染（不拿旧数顶替）。服务端仍会在超限时回 422 `ref_capacity_exceeded`。
+import type { RefCapacity } from '@/api/client'
+
+export type { RefCapacity }
 
 // 官方三型的显示名；key 与契约里的 `brief.refs[].kind` 同词表。
 export const REF_KIND_LABELS = {
@@ -50,13 +48,21 @@ export interface CapacityRow {
 
 /** 按台账算四档用量；任一档超过上限即 `over`（素材分区据此变红）。
  *
- * 调用方负责先滤掉**已放弃**的行：它们永远不会交出正本，算进用量会让容量条凭空变红。
+ * 上限只读契约下发的 `capacity`（#423）：没拉到时返回空表，调用方据此不渲染容量条，
+ * 不拿任何前端默认数顶替。调用方负责先滤掉**已放弃**的行：它们永远不会交出正本，
+ * 算进用量会让容量条凭空变红。
  */
-export function capacityRows(refs: ReadonlyArray<{ kind: string }>): CapacityRow[] {
+export function capacityRows(
+  refs: ReadonlyArray<{ kind: string }>,
+  capacity?: RefCapacity,
+): CapacityRow[] {
+  if (!capacity) {
+    return []
+  }
   const kinds: RefKind[] = ['picture', 'video', 'audio']
   const rows: CapacityRow[] = kinds.map((kind) => {
     const used = refs.filter((ref) => ref.kind === kind).length
-    const cap = REF_CAPACITY[kind]
+    const cap = capacity[kind]
     return { kind, label: REF_KIND_LABELS[kind], used, cap, over: used > cap }
   })
   const total = refs.length
@@ -64,8 +70,8 @@ export function capacityRows(refs: ReadonlyArray<{ kind: string }>): CapacityRow
     kind: 'files',
     label: '文件',
     used: total,
-    cap: REF_CAPACITY.files,
-    over: total > REF_CAPACITY.files,
+    cap: capacity.files,
+    over: total > capacity.files,
   })
   return rows
 }

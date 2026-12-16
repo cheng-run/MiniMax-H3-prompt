@@ -4058,6 +4058,32 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「发射点现推」这条守卫必须咬住（#416 跨票约束）",
     ),
     Mutation(
+        "asset_payload_taints_node_total",
+        # 删掉图外步计数键拒绝：素材循环事件误带 node_total 时折叠层会把它接成
+        # 分母，节点百分比随素材件数漂移（第几件只能由台账现算，不进分母 #423）。
+        "src/minimax_h3_prompt/workbench_store.py",
+        "        if node_code in off_chain_codes:\n"
+        "            raise InvalidEventPayload(\n",
+        "        if False:  # 变异：放行图外步计数键（#423）\n"
+        "            raise InvalidEventPayload(\n",
+        ("tests/test_progress_nodes.py"
+         "::test_asset_loop_progress_never_enters_the_node_total_denominator",),
+        "图外步事件带 node_total 不拒＝分母被素材件数污染——"
+        "「素材件数不进节点分母」这条守卫必须咬住（#423）",
+    ),
+    Mutation(
+        "asset_progress_counts_non_pictures",
+        # 整档件数改数全部台账行：视频/音频混进总数，界面「共几件」与后端
+        # Picture 口径分家（只逐件处理 Picture #130/#423）。
+        "frontend/src/features/sessions/progress.ts",
+        "  const pictureRefs = refs.filter((ref) => ref.kind === KIND_PICTURE && ref.status !== 'abandoned')",
+        "  const pictureRefs = refs.filter((ref) => ref.status !== 'abandoned')  // MUTATED: 数全部行",
+        ("src/features/sessions/nodeSteps.spec.ts"
+         "::素材循环格带整档件数（台账现算），不进节点分母（#423）",),
+        "整档件数混数视频/音频＝「共几件」虚高、与台账 Picture 口径分家（#423）",
+        runner="vitest",
+    ),
+    Mutation(
         "rerun_plan_pins_legacy_chain",
         # 设定级重跑计划钉死旧链常量（本票要切掉的正是这一行）：新主干会话的
         # 确认门会念旧链步数/产物，执行面切片也跟着错（#418）。

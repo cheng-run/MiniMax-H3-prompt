@@ -79,6 +79,27 @@ describe('buildNodeSteps：逐节点六态按清单与快照现推（#417）', (
     expect(buildNodeSteps([], snapshot)).toEqual([])
   })
 
+  it('素材循环格带整档件数（台账现算），不进节点分母（#423）', () => {
+    // 夹具刻意混入非 Picture 行与已放弃行：总数只数 Picture、已过只数 passed——
+    // 与后端台账口径一致；件数挂在 asset 链那格上，其余格不得携带。
+    const withAsset = [
+      ...manifest,
+      node({ code: 'asset_write', label: '素材出词', chain: 'asset' }),
+      node({ code: 'asset_proofread', label: '素材校对', chain: 'asset' }),
+    ]
+    const refs = [
+      { kind: 'picture', status: 'passed' },
+      { kind: 'picture', status: 'pending' },
+      { kind: 'video', status: 'passed' },
+      { kind: 'picture', status: 'abandoned' },
+    ] as never[]
+    const steps = buildNodeSteps(withAsset, snapshot, refs)
+    const write = steps.find((step) => step.code === 'asset_write')!
+
+    expect(write.assetProgress).toEqual({ passed: 1, total: 2 })
+    expect(steps.find((step) => step.code === 'producer')?.assetProgress).toBeUndefined()
+  })
+
   it('百分比只由已完成÷应跑总数派生，分母为 0 时是 0', () => {
     expect(progressPercent(2, 4)).toBe(50)
     expect(progressPercent(1, 3)).toBe(33)
@@ -203,5 +224,27 @@ describe('ProgressBand：逐节点区与双真按钮（#417）', () => {
     })
 
     expect(wrapper.find('[data-testid="node-steps"]').exists()).toBe(false)
+  })
+
+  it('素材整档件数挂在素材格上，第几件／共几件可见（#423）', () => {
+    const view = bandView()
+    view.nodeSteps = [
+      ...view.nodeSteps!,
+      {
+        code: 'asset_write',
+        label: '素材出词',
+        state: 'started',
+        children: [],
+        assetProgress: { passed: 1, total: 3 },
+      },
+    ]
+    const wrapper = mount(ProgressBand, { props: { view } })
+
+    const cell = wrapper.find('[data-node="asset_write"]')
+    expect(cell.find('[data-asset-progress]').exists()).toBe(true)
+    expect(cell.text()).toContain('第 2 件／共 3 件')
+    expect(cell.attributes('aria-label')).toContain('第 2 件／共 3 件')
+    // 节点百分比仍只读 nodeTotal 分母：件数不得混进节点进度行。
+    expect(wrapper.find('.nodes__meta').text()).toContain('4/4')
   })
 })

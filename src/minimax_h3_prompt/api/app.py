@@ -34,6 +34,8 @@ from .routes.media import router as media_router
 # 节点清单（#415）：进度条的节点名与标签由后端链定义唯一导出，前端零手抄；
 # 与会话无关，路径独立于 ``{session_id:path}``。
 from .routes.pipeline_nodes import router as pipeline_nodes_router
+# 参考素材容量四档（#423）：数字只从 ``ref_capacity`` 常量投影，前端零镜像。
+from .routes.ref_capacity import router as ref_capacity_router
 from .routes.sessions import router as sessions_router
 from .routes.settings import router as settings_router
 from .spa import DEFAULT_DIST, install_spa
@@ -123,6 +125,8 @@ def create_app(
     app.include_router(canvas_router)
     # 节点清单（#415）：纯只读常量投影，与画布档同一形态。
     app.include_router(pipeline_nodes_router)
+    # 参考素材容量四档（#423）：只读投影，排在会话路由前只是让「非会话端点」聚在一起。
+    app.include_router(ref_capacity_router)
     # 设置读写（#390）：路径独立于会话资源（``/settings`` 与 ``/settings/{name}``），
     # ``{session_id:path}`` 在 sessions 路由器内才出现，顺序不影响匹配；
     # 排在 sessions 之前只是让「非会话端点」聚在一起（与 diagnostics 并列）。
