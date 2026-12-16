@@ -515,3 +515,44 @@ def test_rewrite_pack_wording_is_narrowed_to_resume_vs_rewrite():
     assert "续跑不重打包；改词必重打包（#397）" in jobs_source
     assert "改词不重打包" not in jobs_source
     assert "初始包是计划、改词不重打包" not in jobs_source
+
+
+def test_rewrite_forces_repack_when_user_lands_new_wording(
+        director_app, monkeypatch, tmp_path):
+    """「改词强制重打」触发事实（#427 二）：用户落新词（带意见改词）→ 强制重打。
+
+    触发事实是**用户落了新词**（段文件被改词路径写回新正文），不是 zip 在不在：
+    改词路径无条件调 ``prepare_director_pack`` 重打——zip 已在也不能跳过，
+    否则包里会是旧词冒充新词。与续跑条（zip 在就跳过）是一对相反判据，
+    各钉触发事实、禁止合并（spec #414 导演台文生章）：把两条并成一条断言，
+    「zip 在时改词仍重打」这一半就会失去独立守卫。
+    """
+    from minimax_h3_prompt.api import fake_pipeline, jobs as jobs_module
+
+    app, root, _tmp = director_app
+    monkeypatch.setattr(
+        jobs_module, "build_chat_model",
+        lambda: fake_pipeline.StubChatModel(
+            fake_pipeline.director_rewritten_prompt()))
+    with _client(app) as client:
+        session_id = _create(client)
+        _pass_two_segments(client, session_id, tmp_path)
+        directory = root / Path(session_id)
+        zip_file = zip_path_for(directory)
+        assert zip_file.is_file(), "前置：盘面已有包（续跑条的触发面）"
+        before_zip = zip_file.read_bytes()
+        before_segment = segment_path(directory, 1).read_text(encoding="utf-8")
+
+        # 用户落新词：带意见改词（触发事实本尊——意见原文落进交接键）。
+        response = _reopen_with_feedback(client, session_id, 1, FEEDBACK)
+        assert response.status_code == 200, response.text
+        job = _wait_job(client, session_id, response.json()["job_id"])
+        assert job["status"] == "succeeded", job
+        _wait_idle(client, session_id)
+
+        after_segment = segment_path(directory, 1).read_text(encoding="utf-8")
+        assert after_segment != before_segment, "触发事实成立：新词已落段文件"
+        # 包必须已重打：zip 内容变化且包内段词与段文件逐字一致（旧词包冒充新词
+        # 会在这一条上红）。
+        assert zip_file.read_bytes() != before_zip, "触发事实=用户落新词，zip 必须重打"
+        assert _timeline_segment_prompt(directory, 1).strip() == after_segment.strip()

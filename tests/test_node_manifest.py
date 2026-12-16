@@ -175,7 +175,12 @@ def _emitted_node_codes(path: Path) -> tuple[set[str], set[str], set[str]]:
 
 
 def test_every_emitted_progress_node_is_in_the_manifest() -> None:
-    """jobs.py 里真正发给进度事件的节点名必须都在清单里——漏一个就显示英文原名。"""
+    """jobs.py 里真正发给进度事件的节点名必须都在清单里——漏一个就显示英文原名。
+
+    每个已发出节点名还要有中文标签（#427「发出面 ⊆ 清单标签面」）：光在清单
+    里有个条目、标签却留空或写英文原名，进度条照样显示英文——本断言把
+    「有条目」与「有中文标签」钉成同一条，漏标签即红。
+    """
     _, emitted, _ = _emitted_node_codes(JOBS_PATH)
     assert emitted, "没有从 jobs.py 取到任何进度节点名，反查守卫可能在空转"
     nodes = _by_code(_manifest())
@@ -183,6 +188,47 @@ def test_every_emitted_progress_node_is_in_the_manifest() -> None:
     assert not missing, (
         "这些进度节点会发给前端、却不在节点清单里（界面会显示英文原名）："
         + "、".join(missing))
+    unlabeled = sorted(
+        code for code in emitted
+        if code in nodes and not _CJK.search(nodes[code]["label"]))
+    assert not unlabeled, (
+        "这些已发出节点的清单标签不是中文（界面会显示英文原名）："
+        + "、".join(unlabeled))
+
+
+def test_director_rewrite_node_has_a_chinese_label_in_manifest() -> None:
+    """改词节点标签随清单进契约（#427 点名）：``director_rewrite`` 在清单里带
+    中文标签——改词作业的进度行不再出现英文原名，这条是它的正面钉子。"""
+    nodes = _by_code(_manifest())
+    node = nodes.get("director_rewrite")
+    assert node is not None, "改词节点不在节点清单里（契约缺这一条）"
+    assert _CJK.search(node["label"]), f"改词节点标签不是中文：{node['label']!r}"
+    assert node["per_segment"] is True, "改词节点按段号发出，清单须标 per_segment"
+    assert "{n}" in node["label"], "改词节点标签须带 {n} 段号占位"
+
+
+def test_director_opening_node_is_always_listed() -> None:
+    """开场帧步恒列（#427）：清单里有 ``director_opening_frame`` 带中文标签，
+    且 ``skip_when`` 点名恒列口径——t2v 报已跳过靠的是这一格在清单里，
+    不在清单里前端步骤带就无格可标。"""
+    nodes = _by_code(_manifest())
+    node = nodes.get("director_opening_frame")
+    assert node is not None, "开场帧节点不在节点清单里（恒列无格可标）"
+    assert _CJK.search(node["label"]), f"开场帧节点标签不是中文：{node['label']!r}"
+    assert node["modes"] == ["director"], "开场帧节点只属导演台模式"
+
+
+def test_director_opening_node_is_emitted_as_skipped_for_t2v() -> None:
+    """开场帧步发出面（#427）：``jobs.py`` 里确有一处以
+    ``DIRECTOR_OPENING_NODE`` 发 ``skipped``——清单有格、执行面不发等于
+    「说要先交开场首帧、实际根本不列」的旧形态回潮。断言面是源码里这一处
+    emit 的形状（常量名 + skipped 状态同现），对用法二写一律红。"""
+    import re as _re
+
+    source = JOBS_PATH.read_text(encoding="utf-8")
+    assert _re.search(
+        r"_emit_progress\([^)]*DIRECTOR_OPENING_NODE,\s*\"skipped\"", source, _re.S), \
+        "没有以 DIRECTOR_OPENING_NODE 发 skipped 的进度事件（恒列只剩清单空格）"
 
 
 def test_per_segment_nodes_are_flagged_for_template_expansion() -> None:

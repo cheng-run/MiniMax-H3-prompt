@@ -2690,6 +2690,44 @@ MUTATIONS: tuple[Mutation, ...] = (
         "挂在系统里各自为真（spec #394 US20 / #397），续跑报告会误导改词路径",
     ),
     Mutation(
+        "resume_pack_rebuilds_existing_zip",
+        # 续跑跳过被摘掉：zip 在也重打——「续跑跳过重打」这条触发事实当场红
+        # （zip 内容逐字节不动的断言挂）（#427）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            if zip_file.is_file():\n"
+        "                report = \"\\n\".join([\n"
+        "                    f\"导演包已存在，跳过重建：{zip_file}\",\n"
+        "                    \"续跑不重打包；改词必重打包（#397）。本次只补缺失的简报。\",\n"
+        "                ])\n"
+        "                skipped = True\n",
+        "            if False:  # 变异：zip 在也重打（#427）\n"
+        "                skipped = True\n",
+        ("tests/test_api_director_pack.py::"
+         "test_resume_pack_skips_rebuild_when_zip_exists_on_disk",),
+        "续跑也重打＝用户看过的初始包被换一版、简报清单漂移——"
+        "「续跑跳过重打」这条守卫必须咬住（#427）",
+    ),
+    Mutation(
+        "rewrite_pack_skips_when_zip_exists",
+        # 改词强制重打被摘掉：zip 在就跳过、包里留旧词——
+        # 「改词强制重打」这条触发事实当场红（#427）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            _pack_job, _report = prepare_director_pack(\n"
+        "                directory, plan,\n"
+        "                settings=film_settings(self.config.director_settings(), session.brief),\n"
+        "                continuity_mode=str(\n"
+        "                    session.brief.director_continuity_mode or \"\"))\n",
+        "            _pack_job, _report = _pack_job, _report if zip_path_for(directory).is_file() else prepare_director_pack(  # 变异：改词跳重打（#427）\n"
+        "                directory, plan,\n"
+        "                settings=film_settings(self.config.director_settings(), session.brief),\n"
+        "                continuity_mode=str(\n"
+        "                    session.brief.director_continuity_mode or \"\"))\n",
+        ("tests/test_api_director_rewrite_feedback.py::"
+         "test_rewrite_forces_repack_when_user_lands_new_wording",),
+        "改词跳重打＝新词落了段文件、包里还是旧词冒充新词——"
+        "「改词强制重打」这条守卫必须咬住（#427）",
+    ),
+    Mutation(
         "director_rewrite_failure_keeps_the_feedback_key",
         "src/minimax_h3_prompt/api/jobs.py",
         "                self._finish_failed, session_id, job_id, error_code(exc), str(exc),\n"
@@ -3970,7 +4008,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "src/minimax_h3_prompt/qc_gates.py",
         "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
         "            check_text = scope_fn(text) if scope_fn is not None else text",
-        "            check_text = text  # 变异：查面退回整条（#424/#420）",
+        "            check_text = text  # 变异：查面退回整条（#424/#420/#427）",
         ("tests/test_qc_gates_407.py"
          "::test_ref_segment_lock_clause_must_be_in_detail_section",),
         "查面退回整条＝定义节复读锁定句蒙混过关、正文被改写无人拦——"
@@ -4009,6 +4047,80 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_ref_segment_tiers_derive_from_planner_bounds",),
         "段档边界写回字面量＝规划档改动时 QC 静默漂、两处口径分家——"
         "「边界从规划真源派生」这条守卫必须咬住（#424）",
+    ),
+    Mutation(
+        "qc_t2v_lock_scope_checks_whole_text",
+        # 文生段条目查面被改成整条：声音节复读锁定句也会放行——
+        # 「锁定句只查画面描述节」这条守卫当场红（#427）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
+        "            check_text = scope_fn(text) if scope_fn is not None else text",
+        "            check_text = text  # 变异：查面退回整条（#427）",
+        ("tests/test_qc_gates_407.py"
+         "::test_t2v_segment_lock_clause_must_be_in_description_section",),
+        "查面退回整条＝声音节复读锁定句蒙混过关、画面描述被改写无人拦——"
+        "「锁定句只查画面描述节」这条守卫必须咬住（#427）",
+    ),
+    Mutation(
+        "qc_t2v_segment_tiers_detach",
+        # 文生段条目解析口脱钩段档集：t2v 段时长不再走段档下限——
+        # 「长度按段档（与 ref 共用档表）」这条守卫当场红（#427）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    if entry_shape not in SEGMENT_ENTRY_SHAPES:\n"
+        "        return thresholds.min_prompt_chars\n",
+        "    if entry_shape != \"ref_segment\":  # 变异：t2v 脱钩段档（#427）\n"
+        "        return thresholds.min_prompt_chars\n",
+        ("tests/test_qc_gates_407.py"
+         "::test_t2v_segment_length_floor_uses_the_same_segment_tiers",),
+        "t2v 脱钩段档＝文生段条目按单镜固定下限判长、残句漏放——"
+        "「长度按段档」这条守卫必须咬住（#427）",
+    ),
+    Mutation(
+        "director_opening_skipped_not_emitted",
+        # 开场帧步不再恒列：文生模式这一格从进度事件里消失（既有形态「说要先交
+        # 开场首帧、实际根本不列」）——「开场帧恒列、t2v 已跳过」这条守卫当场红。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if not step_machine.needs_frame_submission_for_brief(session.brief):\n"
+        "            if cancel_event.is_set():\n"
+        "                raise JobCancelled(DIRECTOR_OPENING_NODE)\n"
+        "            self._emit_progress(\n"
+        "                session_id, job_id, DIRECTOR_OPENING_NODE, \"skipped\",\n"
+        "                stage=step_machine.STEP_STAGE2)\n",
+        "        if False:  # 变异：开场帧步不再恒列（#427）\n"
+        "            pass\n",
+        ("tests/test_node_manifest.py"
+         "::test_director_opening_node_is_emitted_as_skipped_for_t2v",),
+        "开场帧步不再恒列＝文生进度条这一格消失、分不清没跑与忘跑——"
+        "「开场帧恒列」这条守卫必须咬住（#427）",
+    ),
+    Mutation(
+        "t2v_opening_step_filtered_out",
+        # 前端又把开场帧步按模式过滤掉：文生模式步骤带少一格——
+        # 「开场帧恒列」这条前端守卫当场红（#427）。
+        "frontend/src/features/sessions/progress.ts",
+        "    const skippedKeys = needsStartFrame ? new Set<string>() : new Set(['start_frame'])",
+        "    const skippedKeys = new Set<string>()  // MUTATED: 已跳过集清空（#427）",
+        ("src/features/sessions/progress.spec.ts"
+         "::t2v 开场帧恒列：这一格已跳过而非消失（#427）",),
+        "已跳过集清空＝文生开场帧显未开始而非已跳过——"
+        "「开场帧恒列且标已跳过」这条守卫必须咬住（#427）",
+        runner="vitest",
+    ),
+    Mutation(
+        "qc_t2v_wiring_fact_ignored",
+        # 文生接线被切断：派生口不再认 director_t2v 事实——导演台 t2v 三段条目
+        # 恒定 base_segment 形状，文生分流在生产面断链（判定层有形状、调用层
+        # 没人传的那种缺口）。锚在派生口的事实支判定行上，打的是真实路径：
+        # 桩管线 stage1_state 同走这一支，文生事实被吞后形状回落 base——但查面
+        # 拦截结果同形（都只认描述节），故判据测试钉派生口本体那一跳（后半断言
+        # shape_t2v==t2v_segment），变异吞掉事实后那跳当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    if director_t2v and shape == \"base_segment\":",
+        "    if False and director_t2v and shape == \"base_segment\":  # 变异：文生事实被吞（#427）",
+        ("tests/test_director_t2v_mainstream_426.py"
+         "::test_director_t2v_post_gate_uses_description_scope",),
+        "文生事实被吞＝导演台 t2v 条目恒按 base 形状过门、分流在生产面断链——"
+        "「文生分流只经派生口一份接线」这条守卫必须咬住（#427）",
     ),
     Mutation(
         "qc_segment_tier_ignores_base_segment",

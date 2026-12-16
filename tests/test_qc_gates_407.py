@@ -20,6 +20,7 @@ import pytest
 from minimax_h3_prompt import qc_gates
 from minimax_h3_prompt.segment_planner import BASE_MAX_SEG_S, MAX_SEG_S, MIN_SEG_S
 from minimax_h3_prompt.tools.h3_validator import (
+    BASE_SECTIONS,
     REF_SECTIONS,
     validate_ref,
 )
@@ -387,8 +388,35 @@ def test_picture_reconciliation_stays_in_validator_not_qc():
 
 
 # ---------------------------------------------------------------------------
-# #420 base 首帧章：官方三段式段条目进三门——长度按段档、锁定句只查描述节、
-# 位姿类词进动作表；条目形状从文本派生（佛系文本派生口），mode 不进判定层。
+# 导演台文生段条目（#427 / spec #414 t2v 章）：与 ref 同族分流、查面换画面描述节
+# ---------------------------------------------------------------------------
+
+_T2V_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
+_T2V_TABLE = "[Shot 1] At 00:00.000, a woman walks across the rainy street.\n"
+
+
+def _t2v_segment_text(lock_in_desc: bool) -> str:
+    """三字段段条目：锁定句落画面描述节或落声音节，其余节骨架不变。
+
+    条目要能让长度下界放行（最短档 40 字之上），故画面描述节带足量正文；
+    锁定句只差落点——正对照排除「查面错挂整条」这一类假绿。
+    """
+    desc = "[Shot 1] The woman walks slowly toward the gate in the rain. " + "x" * 120
+    if lock_in_desc:
+        desc = f"{_T2V_LOCK} {desc}"
+    sound = "Rain taps on the pavement."
+    if not lock_in_desc:
+        sound = f"{_T2V_LOCK} Rain taps on the pavement."
+    return (
+        "integrated_multimodal_description:\n"
+        f"{desc}\n\n"
+        "overall_soundscape:\n"
+        f"{sound}\n\n"
+        "non_diegetic_music:\n"
+        "N/A"
+    )
+
+
 # ---------------------------------------------------------------------------
 
 _BASE_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
@@ -418,8 +446,6 @@ def _base_segment_text(lock_in_desc: bool = True) -> str:
 def test_base_segment_lock_scope_section_is_the_validator_description_section():
     """查面节名从校验器 base 节表派生（#420）：描述节是 BASE_SECTIONS 首项，
     QC 常量等于它——抄第二份节名字面量时本断言随校验器漂红。"""
-    from minimax_h3_prompt.tools.h3_validator import BASE_SECTIONS
-
     assert qc_gates.BASE_LOCK_SCOPE_SECTION == BASE_SECTIONS[0]
 
 
@@ -534,45 +560,47 @@ def test_entry_shape_inputs_derives_segment_shape_and_min_duration():
     assert dur is None
 
 
+def test_entry_shape_inputs_director_t2v_fact_routes_three_section_to_t2v():
+    """文生支（#427 接线）：三段式文本分不出 base 与文生——同一条三段条目，
+    不传事实→base_segment（#420 文本支一字不变）；传 director_t2v=True→
+    t2v_segment。事实是调用方已派生的布尔（判定层不读 mode 字符串），派生口
+    只认形状：ref 六节文本先认走（事实不盖过六节形态）、裸正文不冒充段条目
+    （事实在 shot 上不生效）。这条钉的是「文生分流只经这一份派生口」——四处
+    生产调用点各拼一份 mode 口径时本断言后半当场红。"""
+    body = _base_segment_text(True)
+    table = "[Shot 1] At 00:00.000, x.\n"
+    shape, dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": body}], table, total_duration_s=8.0)
+    assert shape == "base_segment"
+    assert dur == 8.0
+
+    shape, dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": body}], table, total_duration_s=8.0,
+        director_t2v=True)
+    assert shape == "t2v_segment"
+    assert dur == 8.0
+
+    # ref 六节文本恒六节形态：文生事实不盖过文本支（两形态不可能同表共存）。
+    shape, _dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": _ref_segment_text()}], table,
+        total_duration_s=8.0, director_t2v=True)
+    assert shape == "ref_segment"
+
+    # 裸正文不是段条目：事实不把它抬成 t2v（shot 恒查整条老形态）。
+    shape, dur = qc_gates.entry_shape_inputs(
+        [{"number": 1, "prompt": "[Shot 1] a woman walks."}], table,
+        director_t2v=True)
+    assert shape == "shot"
+    assert dur is None
 # ---------------------------------------------------------------------------
 # 导演台文生段条目（#427 / spec #414 t2v 章，移植自 ticket-427 同名文件）：
 # 与 ref 同族分流、查面认画面描述节。汇合后 t2v 与 base 共用同一查面实现
 # （``_LOCK_SCOPE_BY_SHAPE`` 一份映射），断言语义与 #427 原例一致。
-# ---------------------------------------------------------------------------
-
-_T2V_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
-_T2V_TABLE = "[Shot 1] At 00:00.000, a woman walks across the rainy street.\n"
-
-
-def _t2v_segment_text(lock_in_desc: bool) -> str:
-    """三字段段条目：锁定句落画面描述节或落声音节，其余节骨架不变。
-
-    条目要能让长度下界放行（最短档 40 字之上），故画面描述节带足量正文；
-    锁定句只差落点——正对照排除「查面错挂整条」这一类假绿。
-    """
-    desc = "[Shot 1] The woman walks slowly toward the gate in the rain. " + "x" * 120
-    if lock_in_desc:
-        desc = f"{_T2V_LOCK} {desc}"
-    sound = "Rain taps on the pavement."
-    if not lock_in_desc:
-        sound = f"{_T2V_LOCK} Rain taps on the pavement."
-    return (
-        "integrated_multimodal_description:\n"
-        f"{desc}\n\n"
-        "overall_soundscape:\n"
-        f"{sound}\n\n"
-        "non_diegetic_music:\n"
-        "N/A"
-    )
-
-
 def test_t2v_lock_scope_section_is_the_validator_first_section():
     """画面描述节名从三字段外壳表派生（#427）：QC 常量等于 BASE_SECTIONS 首项
     ——外壳挪首节时查面随之红，不许静默漂成第二份节名。汇合后与 base 共用
     同一节常量（``DIRECTOR_T2V_LOCK_SCOPE_SECTION is BASE_LOCK_SCOPE_SECTION``），
     两名同指一节，不各留一份声明。"""
-    from minimax_h3_prompt.tools.h3_validator import BASE_SECTIONS
-
     assert qc_gates.DIRECTOR_T2V_LOCK_SCOPE_SECTION == BASE_SECTIONS[0]
     assert qc_gates.DIRECTOR_T2V_LOCK_SCOPE_SECTION == qc_gates.BASE_LOCK_SCOPE_SECTION
     assert "t2v_segment" in qc_gates.ENTRY_SHAPES

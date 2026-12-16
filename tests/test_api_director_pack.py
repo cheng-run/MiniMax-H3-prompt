@@ -387,6 +387,46 @@ def test_advance_after_interrupt_keeps_the_existing_zip_and_fills_missing_briefi
         assert any(item["kind"] == "director_briefing" for item in detail["artifacts"])
 
 
+def test_resume_pack_skips_rebuild_when_zip_exists_on_disk(
+    workbench,
+):
+    """「续跑跳过重打」触发事实（#427 一）：盘面已有包（zip 在）→ 直接跳过重建。
+
+    触发事实是**盘面事实**（zip 文件在不在），不是 job 类型或调用方意图：
+    同一条 ``_execute_pack`` 路径上，zip 在就只补缺简报、zip 内容逐字节不动。
+    与下一条「改词必重打」是一对相反判据，各钉触发事实，禁止合并成一条
+    （spec #414 导演台文生章）——合并断言会让 zip 存在性这一半失去独立守卫。
+    """
+    app, model, root, runtime = workbench
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        review = _run_to_review(client, session_id)
+        _run_through_pack(client, session_id, review)
+
+        directory = root / Path(session_id)
+        zip_file = zip_path_for(directory)
+        assert zip_file.is_file(), "前置：盘面已有包"
+        original = zip_file.read_bytes()
+
+        # 续跑（advance(job)）：与邻近用例同形——先删一份简报逼出「补缺」支，
+        # 再把会话按中断落盘；不带改词意见、不落新词，触发事实只有「zip 在」。
+        briefing = directory / "director" / "briefing-01.md"
+        assert briefing.is_file()
+        briefing.unlink()
+        session_file = directory / SESSION_FILENAME
+        raw = json.loads(session_file.read_text(encoding="utf-8"))
+        raw["status"] = "interrupted"
+        session_file.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+        resumed = client.post(f"/api/v1/sessions/{session_id}/jobs")
+        assert resumed.status_code == 202, resumed.text
+        body = _wait_job(client, session_id, resumed.json()["job_id"])
+        assert body["status"] == "succeeded", body
+        assert "跳过重建" in body["detail"]
+        assert zip_file.read_bytes() == original, "触发事实=zip 在，包内容必须逐字节不动"
+        assert briefing.is_file(), "跳过重建时缺失的简报仍要补"
+
+
 # ---------------------------------------------------------------------------
 # 上传 zip（D8 §9.2）：与视频同档上限、魔数嗅探
 # ---------------------------------------------------------------------------

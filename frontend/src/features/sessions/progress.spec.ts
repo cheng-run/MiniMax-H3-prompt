@@ -632,6 +632,28 @@ describe('buildProgress：导演台路线', () => {
     expect(byKey.start_frame).toBe('current')
   })
 
+  it('t2v 开场帧恒列：这一格已跳过而非消失（#427）', () => {
+    const view = buildProgress(
+      input({ route: 'director', directorMode: 't2v', actionItems: actions('stage1_review') }),
+    )
+
+    // 恒列：八步全在（与 fl2v 同序同名），t2v 这一格标 skipped 而不是 done——
+    // 消失会让用户分不清「本模式不需要」和「忘跑」；标 done 会把没跑说成跑完。
+    expect(view.steps.map((step) => step.label)).toEqual([
+      '阶段 1',
+      '审查',
+      '开场帧',
+      '阶段 2',
+      '打包',
+      '段循环',
+      '交付',
+      '完成',
+    ])
+    const byKey = Object.fromEntries(view.steps.map((step) => [step.key, step.state]))
+    expect(byKey.start_frame).toBe('skipped')
+    expect(byKey.review).toBe('current')
+  })
+
   it('r2v 列素材格且整档件数同 ref 口径（#432）', () => {
     const assetItems = actions('asset_image').map((item, index) => ({
       ...item,
@@ -652,7 +674,8 @@ describe('buildProgress：导演台路线', () => {
     )
 
     expect(view.steps.map((step) => step.key)).toContain('asset_loop')
-    expect(view.steps.map((step) => step.label)).not.toContain('开场帧')
+    // 开场帧格恒列（#427）：r2v 也走已跳过格，不因素材格出现而消失。
+    expect(view.steps.map((step) => step.label)).toContain('开场帧')
     const assetStep = view.steps.find((step) => step.key === 'asset_loop')
     expect(assetStep?.state).toBe('current')
     expect(assetStep?.detail).toBe('0/2') // pending 那件未交：已过件数是它前面的件数，与 ref 章同口径
@@ -663,24 +686,7 @@ describe('buildProgress：导演台路线', () => {
     expect(t2vView.steps.map((step) => step.key)).not.toContain('asset_loop')
   })
 
-  it('t2v 不列开场帧（只列本路线实际步骤）', () => {
-    const view = buildProgress(
-      input({ route: 'director', directorMode: 't2v', actionItems: actions('stage1_review') }),
-    )
-
-    expect(view.steps.map((step) => step.label)).not.toContain('开场帧')
-    expect(view.steps.map((step) => step.label)).toEqual([
-      '阶段 1',
-      '审查',
-      '阶段 2',
-      '打包',
-      '段循环',
-      '交付',
-      '完成',
-    ])
-  })
-
-  it('t2v 但快照里仍有开场帧待办时把它列出来', () => {
+  it('t2v 但快照里仍有开场帧待办时不标已跳过（待办事实优先，#427）', () => {
     const view = buildProgress(
       input({
         route: 'director',
@@ -695,7 +701,11 @@ describe('buildProgress：导演台路线', () => {
       }),
     )
 
+    const byKey = Object.fromEntries(view.steps.map((step) => [step.key, step.state]))
     expect(view.steps.map((step) => step.label)).toContain('开场帧')
+    // 快照里真有这条待办＝这条会话确实要收开场帧，这一格回到当前步而不是已跳过：
+    // 模式名是 t2v 与待办事实矛盾时，事实优先（旧会话跨模式读回的兜底）。
+    expect(byKey.start_frame).toBe('current')
   })
 
   it('打包中：打包是当前步骤', () => {

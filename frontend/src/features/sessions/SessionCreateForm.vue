@@ -33,6 +33,12 @@ const DIRECTOR_MODES = [
   { value: 'r2v', label: '参考素材生视频（r2v）' },
 ] as const
 type DirectorMode = (typeof DIRECTOR_MODES)[number]['value']
+// 需要开场首帧的导演台模式（#427 创建提示句分叉的呈现面）：与进度条步骤带
+// 同一份口径（`progress.ts` 的 DIRECTOR_START_FRAME_MODES 同值）——提示句说
+// 「先交开场首帧」还是「开场帧已跳过」都从这一份集派生，不另写一份模式名单。
+// 这是呈现面不是选链面：放行哪一格仍只由后端 `is_mainstream_brief` 说了算。
+const DIRECTOR_NEEDS_OPENING_FRAME: ReadonlySet<string> = new Set(['i2v', 'fl2v'])
+
 // 段间引导模式的取值就是包内 `continuityMode`（`director/pack.py` 的
 // `CONTINUITY_MODES` / `CONTINUITY_DEFAULT`）：省略时服务端落 guide。
 const CONTINUITY_DEFAULT = 'guide'
@@ -82,6 +88,17 @@ const { data: canvasPresets } = useQuery({
 const isRef = computed(() => form.mode === 'ref')
 const isDirector = computed(() => form.mode === 'director')
 const hidesVariant = computed(() => isRef.value || isDirector.value)
+// 创建提示句分叉（#427）：要开场帧的模式先提示交图，文生模式明说这一格已跳过
+// ——两句都从 DIRECTOR_NEEDS_OPENING_FRAME 一份集派生，用户选了 t2v 就不该再
+// 看到「先交开场首帧」那句会误导去交图的文案。
+const directorStageHint = computed(() => {
+  if (!form.directorMode) {
+    return '导演台走段循环；阶段 1 审查通过后按生成方式决定要不要先交开场首帧，再规划与打包。'
+  }
+  return DIRECTOR_NEEDS_OPENING_FRAME.has(form.directorMode)
+    ? '导演台走段循环；阶段 1 审查通过后先交开场首帧，再规划与打包。'
+    : '导演台走段循环；文生模式没有开场首帧——进度条里这一格显示已跳过，审查通过后直接规划与打包。'
+})
 
 // 画布控件只在这两条路线出现（#366 / spec US7）：base 当前不读这个答案，摆出来就是
 // 空转控件。两条路线的标签与影响面说明不同——ref 问生图画布、director 问成片画幅
@@ -520,7 +537,7 @@ async function createWithClarifications(
         素材循环的待办卡上逐件交回（系统读图校对，通过才定稿）。
       </p>
       <p v-if="isDirector" class="field-hint">
-        导演台走段循环；阶段 1 审查通过后先交开场首帧，再规划与打包。
+        {{ directorStageHint }}
       </p>
     </div>
 

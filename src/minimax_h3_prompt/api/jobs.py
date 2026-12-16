@@ -126,6 +126,11 @@ JOB_HISTORY_LIMIT = 20
 # ``advance`` 的 job，不单独占 step；节点名只进 ``job.progress``。
 DIRECTOR_PLAN_NODE = "director_plan"
 DIRECTOR_WRITE_NODE = "director_segment_write"
+# 开场帧步的进度节点名（#427 / spec #414 导演台文生章「开场帧步恒列」）：它恒列
+# 进导演台进度清单，t2v 时以「已跳过」发出（见 ``_execute_director_stage2`` 开头），
+# i2v/fl2v 则由既有 ``director_start_image`` 待办链承接真实收图——清单里这一格
+# 两条路都存在，用户能分清「没跑」和「忘跑」。名字只在此一份声明，清单从这里取。
+DIRECTOR_OPENING_NODE = "director_opening_frame"
 
 
 def build_chat_model() -> Any:
@@ -4524,6 +4529,17 @@ class JobRunner:
 
         directory = self.store.session_directory(session_id)
         mode = str(session.brief.director_mode)
+        # 开场帧步恒列（#427）：导演台进度清单里这一格永远在，t2v 时报「已跳过」
+        # 而不是消失——消失会让用户分不清「本模式不需要」和「忘跑了」。判据只认
+        # 「本模式要不要开场首帧」这一件事实（与收图待办同一口径：
+        # ``needs_frame_submission_for_brief``），不另写一份模式名单：这里不按
+        # mode 字符串分叉，因为 i2v/fl2v 的真实收图走既有待办链、不经本节点。
+        if not step_machine.needs_frame_submission_for_brief(session.brief):
+            if cancel_event.is_set():
+                raise JobCancelled(DIRECTOR_OPENING_NODE)
+            self._emit_progress(
+                session_id, job_id, DIRECTOR_OPENING_NODE, "skipped",
+                stage=step_machine.STEP_STAGE2)
         state = dict(session.stage_state)
         # 新主干镜头表优先（#426）：t2v 入链后阶段 1 定版表住独立键
         # ``mainstream_shot_table``，旧键 ``shot_table`` 是主链分镜表的同一件产物
@@ -7486,9 +7502,15 @@ class JobRunner:
                 prompts = list(state.get("per_shot_prompts") or [])
                 # 续段复算走同一派生口（#420）：返工改词后条目形态可能变，
                 # 形状现推而不是沿用首轮入参——沿用一份旧入参就是第二份口径。
+                # 文生事实（#427）：续段复算与首轮同一派生口、同一 brief 事实，
+                # 不沿用首轮入参也不另拼 mode 口径（#420 同纪律）。
+                _director_t2v = bool(
+                    is_mainstream_brief(session.brief)
+                    and str(getattr(session.brief, "director_mode", "") or "") == "t2v")
                 shape, duration_s = entry_shape_inputs(
                     prompts, table_text,
-                    total_duration_s=float(session.brief.duration))
+                    total_duration_s=float(session.brief.duration),
+                    director_t2v=_director_t2v)
                 reports["post"] = evaluate_post(
                     table_text, prompts,
                     lock_clauses=tuple(card.appearance),
@@ -7642,9 +7664,14 @@ class JobRunner:
             sem_scores, sem_blocking = _qc_semantic_scores(agents, graph_state)
             # 真实续段与图节点同一派生口（#420）：形状与时长现推，节点层不拼
             # 第二份 mode 口径。
+            # 文生事实（#427）：与图节点、桩续段同一派生口同一 brief 事实。
+            _director_t2v = bool(
+                is_mainstream_brief(brief)
+                and str(getattr(brief, "director_mode", "") or "") == "t2v")
             shape, duration_s = entry_shape_inputs(
                 list(state["per_shot_prompts"]), table_text,
-                total_duration_s=float(brief.duration))
+                total_duration_s=float(brief.duration),
+                director_t2v=_director_t2v)
             reports["post"] = evaluate_post(
                 table_text, list(state["per_shot_prompts"]),
                 lock_clauses=tuple(card.appearance),

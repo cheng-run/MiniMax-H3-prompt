@@ -444,8 +444,14 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         card = FilmLockCard.from_dict((previous or {}).get("film_lock"))
         # 形状入参同真实图节点一条派生口（#420）：桩只替「谁写词」，接线面与
         # 真实路径同源——桩自写一份 mode 派生就是第二份口径。
+        # 文生事实同真实图节点一条派生口（#427）：桩会话的导演台 t2v 条目集与
+        # base 首帧同形，靠 is_mainstream_brief 判据派生的布尔分流，不另拼口径。
+        _director_t2v = bool(
+            brief is not None and is_mainstream_brief(brief)
+            and str(getattr(brief, "director_mode", "") or "") == "t2v")
         shape, duration_s = entry_shape_inputs(
-            prompts, table_text, total_duration_s=float(brief.duration))
+            prompts, table_text, total_duration_s=float(brief.duration),
+            director_t2v=_director_t2v)
         reports = {
             "pre": evaluate_pre(table_text).to_dict(),
             "post": evaluate_post(

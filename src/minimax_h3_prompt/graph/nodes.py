@@ -1315,9 +1315,20 @@ def _make_qc_post_node(agents: dict) -> Callable:
         table_text = str(state.get("mainstream_shot_table") or "")
         brief = state.get("brief")
         total_s = float(brief.duration) if brief is not None else None
+        # 文生事实（#427）：导演台 t2v 新主干会话的条目集同为三段式文本、与 base
+        # 首帧条目文本同形，分流靠 brief 事实——仍经 ``is_mainstream_brief`` 一份
+        # 判据派生布尔后传入同一派生口，节点层不另拼一份 mode 口径。
+        from ..brief_parser import DIRECTOR_MAINSTREAM_MODES as _DIR_MS
+        from ..brief_parser import is_director_mode as _is_director
+
+        director_t2v = bool(
+            brief is not None and _is_director(brief.mode)
+            and brief.director_mode == "t2v"
+            and brief.director_mode in _DIR_MS
+            and getattr(brief, "pipeline", "") == "mainstream")
         shape, duration_s = entry_shape_inputs(
             list(state.get("per_shot_prompts") or []), table_text,
-            total_duration_s=total_s)
+            total_duration_s=total_s, director_t2v=director_t2v)
         report = evaluate_post(
             table_text,
             list(state.get("per_shot_prompts") or []),

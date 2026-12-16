@@ -308,3 +308,59 @@ def test_fake_director_t2v_mainstream_idempotent_on_resume(workbench, monkeypatc
         assert body["status"] == "succeeded", body
         assert plan_path(directory).read_text(encoding="utf-8") == plan_text
         assert segment_path(directory, 1).read_text(encoding="utf-8") == segment_text
+
+
+# ---------------------------------------------------------------------------
+# 文生分流接线可达（#427）：导演台 t2v 真链条目集经同一派生口定为 t2v 段形状
+# ---------------------------------------------------------------------------
+# 文生分流接线可达（#427）：导演台 t2v 条目集经同一派生口定为 t2v 段形状
+# ---------------------------------------------------------------------------
+
+_T2V_QC_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
+
+
+def test_director_t2v_post_gate_uses_description_scope(workbench, monkeypatch):
+    """真链可达（#427）：桩管线下导演台 t2v 会话的 stage1_state POST 经同一
+    派生口把三段式条目集定为 t2v 段形状，查面只认画面描述节——锁句只留在声
+    音节时词终审 approve 被 identity_break 422 拦下（手法与 #407 锁句用例同
+    形：桩正文不走注入，往会话文件放带锁句的 film_lock 卡）。分流若没接线
+    （形状回落整条查面），声音节里的锁句会蒙混过关、本断言当场红。形状本身
+    由后半派生口直钉补：同一条目集同一镜头表，文生事实下定 t2v 段形状、
+    不带事实回落文本支 base 段形状（t2v 与 base 拦截结果同形，分不出身）。"""
+    monkeypatch.setenv(ENV, "1")
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        created = client.post("/api/v1/sessions", json=_director_body("t2v"))
+        assert created.status_code == 201, created.text
+        session_id = created.json()["session_id"]
+        _advance_to_gate(client, session_id)
+        directory = root / Path(session_id)
+        session_file = directory / SESSION_FILENAME
+        disk = session_file.read_text(encoding="utf-8")
+        assert _T2V_QC_LOCK not in disk
+        card_json = (
+            '{"appearance": ["' + _T2V_QC_LOCK + '"], "defects": [],'
+            ' "exclusions": [], "music_intent": ""}'
+        )
+        needle = '"stage_state": {'
+        assert disk.count(needle) >= 1
+        disk = disk.replace(
+            needle, '"stage_state": {"film_lock": ' + card_json + ", ", 1)
+        session_file.write_text(disk, encoding="utf-8")
+        detail = _approve(client, session_id, "mainstream_shot_review")
+        assert len(_pending(detail, "mainstream_prompt_review")) == 1, detail
+        resp = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/"
+            f"{_pending(detail, 'mainstream_prompt_review')[0]['item_id']}/resolve",
+            json={"decision": "approve"})
+    assert resp.status_code == 422, resp.text
+    assert "identity_break" in resp.json()["detail"]
+    from minimax_h3_prompt.qc_gates import entry_shape_inputs
+    prompts = [{"number": 1, "prompt": _PER_SHOT_REPLY}]
+    table = "[Shot 1] At 00:00.000, a medium shot of the woman under a black umbrella.\n"
+    shape_t2v, _ = entry_shape_inputs(prompts, table, total_duration_s=4.0, director_t2v=True)
+    shape_base, _ = entry_shape_inputs(prompts, table, total_duration_s=4.0)
+    assert shape_t2v == "t2v_segment"
+    assert shape_base == "base_segment"
+

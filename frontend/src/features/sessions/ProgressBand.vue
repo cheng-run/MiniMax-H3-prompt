@@ -48,6 +48,9 @@ const STATE_TEXT: Record<ProgressStep['state'], string> = {
   done: '已完成',
   current: '进行中',
   pending: '未开始',
+  // 恒列但跳过的格子（#427 开场帧对 t2v）：读屏要能分清「已跳过」和「未开始」，
+  // 两者视觉都是灰的（见样式），文字是唯一区分口。
+  skipped: '已跳过',
 }
 function stepLabelText(step: ProgressStep, index: number): string {
   const position = `第 ${index + 1} 步（共 ${props.view.steps.length} 步）`
@@ -263,6 +266,19 @@ const scrollable = computed(() => props.view.steps.length > 7)
 }
 .step--done .tick {
   background: var(--color-state-done);
+}
+/* 已跳过（#427）：刻度画短缺口与 done 的满刻度分开——视觉上就是「这格在、
+   但没跑」，读屏文案另有「已跳过」一词，不靠颜色单独区分。 */
+.step--skipped .tick {
+  height: 6px;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--color-state-pending) 0 2px,
+    transparent 2px 4px
+  );
+}
+.step--skipped .step-label {
+  color: var(--color-ink-soft);
 }
 /* 当前步是双线 + 钠黄（与 rail-contract 的「等待人工」同一语法）：
    两根 2px 平行、间 2px，用渐变一次画完，不必新增 DOM。 */

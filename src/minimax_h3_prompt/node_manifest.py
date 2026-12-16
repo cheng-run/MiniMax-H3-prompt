@@ -103,6 +103,7 @@ _LABELS: dict[str, str] = {
     "asset_restore": "恢复原文",
     "asset_replace": "素材替换",
     # 导演台阶段 2 与段循环、交付
+    "director_opening_frame": "开场帧",
     "director_plan": "段规划",
     "director_segment_write": "段写词",
     "director_firstframe_batch": "批量段首帧词",
@@ -150,6 +151,10 @@ _SKIP_WHEN: dict[str, str] = {
         "仅素材台账路线（ref 与导演台 r2v）且用户选择改词再掷时出现",
     "asset_restore":
         "仅素材台账路线（ref 与导演台 r2v）且用户选择恢复原文时出现",
+    # #427 汇合集成分支尖端（#434）时两项登记撞同一位置：两格是并列的图外/导演台步，
+    # 各保留一份人读说明，不互覆盖（同一语义只许一处口径，但两格语义不同、各写各的）。
+    "director_opening_frame":
+        "恒列（#427）：i2v/fl2v 经开场首帧待办收图；t2v/r2v 报已跳过、不消失",
     "asset_replace":
         "仅导演台 r2v 素材循环走完后、用户替换已定稿参考素材时出现（#434）",
     "director_firstframe_batch":
@@ -237,6 +242,7 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     add(_spec(jobs.ASSET_REPLACE_NODE, MODES_DIRECTOR, "asset"))
 
     # 导演台阶段 2、段循环、打包与交付
+    add(_spec(jobs.DIRECTOR_OPENING_NODE, MODES_DIRECTOR, "director"))
     add(_spec(jobs.DIRECTOR_PLAN_NODE, MODES_DIRECTOR, "director"))
     add(_spec(jobs.DIRECTOR_WRITE_NODE, MODES_DIRECTOR, "director"))
     add(_spec(jobs.DIRECTOR_FIRSTFRAME_BATCH_NODE, MODES_DIRECTOR, "director"))
