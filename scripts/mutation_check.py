@@ -4237,6 +4237,45 @@ MUTATIONS: tuple[Mutation, ...] = (
         "开场首帧读图重注＝读图描述回流写段请求、破坏 ADR 0045 决定 4——"
         "「开场读图关闭」这条守卫必须咬住（#419）",
     ),
+    Mutation(
+        "dual_frame_variant_inference_restored",
+        # 双帧齐备改回从帧存在性反推（#421 收敛的反面）：构造处缺变体不再大声拒，
+        # 缺一帧的 FL2VA 会被反推成 I2VA 静默放行、出片才发现（spec #414 US12）。
+        "src/minimax_h3_prompt/generation.py",
+        '        if variant not in _FRAME_NAMES_BY_VARIANT:\n'
+        '            raise ValueError(f"FL2VA 帧包必须带显式变体（I2VA/FL2VA/L2VA 之一）：{self.variant!r}")',
+        '        if variant not in _FRAME_NAMES_BY_VARIANT:\n'
+        '            variant = _infer_frame_variant(self.first, self.last)  # 变异：反推复活（#421）',
+        ("tests/test_fl2va_dual_frame_421.py"
+         "::test_fl2va_bundle_without_variant_is_refused_at_construction",),
+        "构造处退回反推变体＝缺变体/缺帧被吞成单帧变体静默放行——"
+        "「双帧齐备一处显式查」这条守卫必须咬住（#421）",
+    ),
+    Mutation(
+        "final_segment_tail_promise_dropped",
+        # 末段尾帧落点承诺消失（#421 关闭面的另一半）：承诺删掉后末段不再声明必须
+        # 落到尾帧图，终态无人罩着——关闭读图≠删承诺，两半各钉一条（#421）。
+        "src/minimax_h3_prompt/segment_prompts.py",
+        "    if is_last:\n",
+        "    if False:  # 变异：末段承诺消失（#421）\n",
+        ("tests/test_fl2va_dual_frame_421.py"
+         "::test_final_segment_promise_survives_without_any_reading",),
+        "末段尾帧承诺被删＝视频收尾不再被段计划文本罩着——"
+        "「末段落点承诺保留」这条守卫必须咬住（#421）",
+    ),
+    Mutation(
+        "downgrade_matrix_i2va_upgrades_on_extra_frame",
+        # 显式 I2VA 因多余尾帧升级成 FL2VA（#421 保全条的反面）：交帧降级矩阵
+        # 「显式变体不因多余帧升级」被改一格，纯函数矩阵用例必须当场红（#421）。
+        "src/minimax_h3_prompt/ui/wizard.py",
+        '    if requested == "I2VA":\n'
+        '        return "I2VA" if have_first else "T2VA"',
+        '    if requested == "I2VA":\n'
+        '        return "FL2VA" if (have_first and have_last) else ("I2VA" if have_first else "T2VA")  # 变异：多余帧升级（#421）',
+        ("tests/test_fl2va_dual_frame_421.py::test_downgrade_matrix_is_unchanged",),
+        "显式 I2VA 多一帧就升级＝用户选的变体被交帧事实改口——"
+        "「交帧降级矩阵原样保留」这条守卫必须咬住（#421）",
+    ),
 )
 
 

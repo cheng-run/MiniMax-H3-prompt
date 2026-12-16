@@ -420,7 +420,7 @@ def test_validate_fl2va_bundle_variant_aware():
                          time_seconds=9.0, scene_anchor="medieval tavern interior"),
     )
     bad = FL2VAPromptBundle(scene_anchor="medieval tavern interior", first=(), last=bad_last,
-                            continuity_constraints=("c",))
+                            continuity_constraints=("c",), variant="L2VA")
     assert "FL2VA_LAST_FRAME_TIME_EXCEEDS_DURATION" in validate_fl2va_bundle(bad, duration=5, variant="L2VA")
 
 

@@ -319,7 +319,12 @@ def _require_text(value: str, label: str) -> None:
 
 
 def _infer_frame_variant(first: tuple, last: tuple) -> str:
-    """从关键帧存在性推断变体：双帧→FL2VA、仅首帧→I2VA、仅尾帧→L2VA、无帧→FL2VA（保持报缺失错误）。"""
+    """从关键帧存在性推断变体：双帧→FL2VA、仅首帧→I2VA、仅尾帧→L2VA、无帧→FL2VA（保持报缺失错误）。
+
+    收敛后（#421）这只剩 ``FL2VAPromptBundle.from_dict`` 读旧产物时补显式变体的一处
+    调用：新构造一律带显式 ``variant`` 字段、不许再调它反推（构造校验与结果层都按
+    字段显式查）。留着这一份是为旧盘面兼容，调用点只许一处。
+    """
     if first and last:
         return "FL2VA"
     if first:
@@ -587,10 +592,25 @@ class FL2VAPromptBundle:
     last_frame_slot_id: str = "last_frame"
     required_scene_terms: tuple[tuple[str, ...], ...] = ()
     schema_version: str = "fl2va_prompt_bundle.v1"
+    # 有效变体（#421 收敛）：双帧齐备与 profile/槽位校验都按它显式查，构造处必须自带，
+    # 不许再从帧存在性反推（``__post_init__`` 对空值大声拒绝）。旧产物读回在 ``from_dict``
+    # 按帧存在性补齐这一份显式值——兼容只停在读口，往后一律显式。
+    variant: str = ""
 
     def __post_init__(self) -> None:
         _require_text(self.scene_anchor, "FL2VA scene_anchor")
-        variant = _infer_frame_variant(self.first, self.last)
+        # 双帧齐备只按**显式变体**查（#421 收敛）：变体从包字段取，构造处必须自带，
+        # 缺帧就当场报——不许再从帧存在性反推变体（那正是「缺一帧时静默按单帧变体
+        # 放行、出片才发现」的老形态，见 spec #414 US12）。旧产物读回时 ``from_dict``
+        # 会按帧存在性补一个显式变体写进字段，兼容只停在读口一处。
+        variant = str(self.variant or "").upper()
+        if variant not in _FRAME_NAMES_BY_VARIANT:
+            raise ValueError(f"FL2VA 帧包必须带显式变体（I2VA/FL2VA/L2VA 之一）：{self.variant!r}")
+        own = variant_frame_names(variant)
+        if "first" not in own and self.first:
+            raise ValueError(f"{variant} 帧包不含 first 帧：变体不许因多余帧改口")
+        if "last" not in own and self.last:
+            raise ValueError(f"{variant} 帧包不含 last 帧：变体不许因多余帧改口")
         if variant == "FL2VA" and (not self.first or not self.last):
             raise ValueError("FL2VA 必须同时包含首帧和尾帧提示词")
         for frame_name in variant_frame_names(variant):
@@ -651,7 +671,19 @@ class FL2VAPromptBundle:
 
         first = parse_frame("first")
         last = parse_frame("last")
-        variant = _infer_frame_variant(first, last)
+        # 显式变体优先（#421 收敛）：盘上存了 ``variant`` 就按它查，缺帧在构造处报；
+        # 旧产物没有这一字段时才按帧存在性补一份显式值——兼容只停在这一处读口，
+        # 不许把反推留在构造校验里当第二份判据（`_infer_frame_variant` 只许这里调）。
+        explicit_variant = str(raw.get("variant") or "").upper()
+        variant = explicit_variant or _infer_frame_variant(first, last)
+        # 外来帧在读回这里直接拒（#421）：``strip_foreign_frames`` 的剥离发生在建包
+        # 之前，读回若按存在性归一就会把显式 I2VA 的多余 last 吞成 FL2VA——口径必须
+        # 与构造处同一份显式查。strip 后的合法载荷（本变体的帧恰在）不受影响。
+        own = variant_frame_names(variant) if variant in _FRAME_NAMES_BY_VARIANT else ()
+        if "first" not in own and first:
+            raise ValueError(f"{variant} 帧包不含 first 帧：变体不许因多余帧改口")
+        if "last" not in own and last:
+            raise ValueError(f"{variant} 帧包不含 last 帧：变体不许因多余帧改口")
         profile_default = "h3_fl2va_v2" if variant == "FL2VA" else ""
         return cls(
             scene_anchor=str(raw.get("scene_anchor", "")),
@@ -668,6 +700,7 @@ class FL2VAPromptBundle:
                 for group in raw.get("required_scene_terms", [])
             ),
             schema_version=str(raw.get("schema_version", "fl2va_prompt_bundle.v1")),
+            variant=variant,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -683,6 +716,7 @@ class FL2VAPromptBundle:
             "last_frame_slot_id": self.last_frame_slot_id,
             "required_scene_terms": [list(group) for group in self.required_scene_terms],
             "schema_version": self.schema_version,
+            "variant": self.variant,
         }
 
 
@@ -692,8 +726,20 @@ def validate_fl2va_bundle(
     duration: float | None = None,
     variant: str | None = None,
 ) -> list[str]:
-    """返回该变体关键帧提示词的确定性问题，不调用模型或外部服务。"""
-    variant = str(variant or _infer_frame_variant(bundle.first, bundle.last)).upper()
+    """返回该变体关键帧提示词的确定性问题，不调用模型或外部服务。
+
+    变体口径（#421 收敛）：显式参数优先，其次包上声明的 ``variant`` 字段——**不再**
+    从帧存在性反推。旧调用方（``GenerationResult`` 构造校验、结果层）不传参时读包上
+    的显式变体，判据仍只有一处；反推口只剩 ``from_dict`` 读旧产物补字段那一处。
+    """
+    if variant:
+        variant = str(variant).upper()
+    else:
+        variant = str(bundle.variant or "").upper()
+        if variant not in _FRAME_NAMES_BY_VARIANT:
+            # 旧包无显式变体（读口已补齐时的正常路径走不到这里）：按显式口径报缺，
+            # 不替它猜——猜就是第二份判据。
+            return ["FL2VA_VARIANT_MISSING"]
     issues: list[str] = []
     if variant == "FL2VA":
         if bundle.first_frame_slot_id != "first_frame" or bundle.last_frame_slot_id != "last_frame":
@@ -809,6 +855,9 @@ def fl2va_bundle_from_dict(raw: dict[str, Any], brief: Brief) -> FL2VAPromptBund
     # 尺寸交给 from_dict 按 ``brief.canvases`` 权威解析（issue #42 AC1）：模型幻觉的
     # width/height、帧级回退形状的残留一律不认——画布是请求下发的数据，不是模型的
     # 自由发挥；不认它就成了「产物尺寸与请求【画布】块漂开」，AC3 的同源被破坏。
+    # 显式变体写进载荷再建包（#421 收敛）：双帧齐备在此按 ``variant`` 显式查，
+    # ``from_dict`` 不许替它从帧存在性反推——显式 I2VA 多一帧在读口就被拒。
+    enriched["variant"] = variant
     bundle = FL2VAPromptBundle.from_dict(enriched, brief.canvases)
     if variant == "FL2VA" and (not bundle.first or not bundle.last):
         raise ValueError("FL2VA 必须同时包含首帧和尾帧提示词")
@@ -852,6 +901,10 @@ class GenerationResult:
                 raise ValueError("FL2VA GenerationResult 必须包含首尾帧提示词")
             if kinds != ["video"]:
                 raise ValueError("FL2VA GenerationResult 只保存 video artifact；人物、道具、场景必须融合到首尾帧")
+            # 结果层双帧齐备按**包上显式变体**查（#421 收敛）：包声明非 FL2VA 与
+            # 结果变体对不上时在这里拒，不许靠包构造时的反推把缺帧吞成单帧变体。
+            if str(self.fl2va_prompt_bundle.variant or "").upper() != "FL2VA":
+                raise ValueError("FL2VA GenerationResult 的帧包必须声明 FL2VA 变体")
         else:
             missing = [kind for kind in _PROMPT_KINDS if kind != "script" and kind not in kinds]
             if "script" in kinds or missing:

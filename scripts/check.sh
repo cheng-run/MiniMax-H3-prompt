@@ -216,6 +216,11 @@ FAST_TESTS=(
   # 导演台文生入链（#426）：选链只放行 t2v 一格（创建口/链现推/清单 modes 三面）
   # 与图外规划写段幂等两跳——与 #406/#415 同族，慢一档就退化成「全量才跑到」。
   tests/test_director_t2v_mainstream_426.py
+  # FL2VA 双帧收敛（#421 / spec #414 base 首尾帧章）：双帧齐备一处显式查（构造/
+  # 建包/结果层三面）、末段尾帧读图关闭与落点承诺、降级矩阵纯函数逐格——都是
+  # 秒级守卫且配三条专属变异（dual_frame_*/final_segment_*/downgrade_matrix_*），
+  # 放行面慢一档就退化成全量才跑到（#370 同族）。
+  tests/test_fl2va_dual_frame_421.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

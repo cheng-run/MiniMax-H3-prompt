@@ -802,24 +802,35 @@ def _frame_state(**extra):
 
 
 def test_segment_v2_request_carries_first_frame_description():
-    """段 1 请求必须注入首帧读图结果，并声明画面压过分镜表。"""
+    """段 1 请求不再注入首帧读图描述（#419 关开场读图回写，此处钉关闭面）。
+
+    原断言「段 1 必须注入首帧读图结果」随 #419 翻面：读图只供执行侧人判，
+    写段请求只声明「图片是唯一事实源」——描述文本本身不进请求（ADR 0045 决定 4）。
+    本票 #421 把末段尾帧读图一并收口后，三处读图回写一起关（见同文件末段用例）。
+    """
     from minimax_h3_prompt.segment_prompts import build_segment_v2_request
 
     plans = _v2_plans()
     request = build_segment_v2_request(plans[0], plans, _frame_state())
-    assert FIRST_FRAME_DESC in request, "分段请求未注入首帧实际画面 → 段 1 会照分镜表写错开场状态"
+    assert FIRST_FRAME_DESC not in request, "首帧读图描述又进段 1 请求了"
     assert "唯一事实源" in request
-    # 冲突时的裁定方向：分镜表让位于图片
-    assert "以画面为准" in request
+    # 冲突时的裁定方向不变：图片压过计划文本（以交图事实为准，不以读图文本为准）
+    assert "以帧词文本" in request or "以交图事实" in request or "图片是唯一事实源" in request
 
 
 def test_segment_v2_request_carries_last_frame_description_for_final_segment():
-    """末段请求必须注入尾帧读图结果，正文结尾要落到该状态。"""
+    """末段请求不再注入尾帧读图描述（#421 末段尾帧读图关闭面）。
+
+    原断言「末段必须注入尾帧读图结果」随 #421 翻面：终态以段计划文本（本段末态
+    声明）与交图事实为准，承诺保留但读图描述文本不进请求。与 #419 关开场/桥接
+    两处同族——执行侧人判仍可从 state 取原文，关的是注入口。
+    """
     from minimax_h3_prompt.segment_prompts import build_segment_v2_request
 
     plans = _v2_plans()
     request = build_segment_v2_request(plans[-1], plans, _frame_state())
-    assert LAST_FRAME_DESC in request
+    assert LAST_FRAME_DESC not in request, "尾帧读图描述又进末段请求了"
+    assert "最后一段" in request and "尾帧" in request
 
 
 # ---------------------------------------------------------------------------
@@ -849,7 +860,11 @@ def test_segment_v2_request_scopes_shot_text_to_this_segment():
 
 
 def test_segment_v2_request_handles_last_frame_only_variant():
-    """仅尾帧模式（L2VA）：段 1 的 Picture 1 是尾帧图，不能写成首帧图。"""
+    """仅尾帧模式（L2VA）：尾帧读图描述不进请求（#421 翻面），锚文仍认尾帧图事实。
+
+    L2VA 是降级产物、不在创建档，本用例只钉关闭面的一致性：state 里有 last
+    读图时，请求也不带描述文本（终态以段计划文本为准），与 FL2VA 末段同口径。
+    """
     from minimax_h3_prompt.segment_prompts import build_segment_v2_request
 
     plans = _v2_plans()
@@ -858,8 +873,9 @@ def test_segment_v2_request_handles_last_frame_only_variant():
         "fl2va_frame_descriptions": [{"role": "last", "description": LAST_FRAME_DESC}],
     }
     request = build_segment_v2_request(plans[0], plans, state)
-    assert "尾帧图" in request
-    assert LAST_FRAME_DESC in request
+    # 段 1（非末段）不再因 state 里有 last 读图就把尾帧落点承诺塞进段 1——
+    # 承诺只属于末段（见 _frame_anchor_note 的 is_last 分支）。
+    assert LAST_FRAME_DESC not in request
 
 
 def test_segment_v2_request_does_not_invite_negating_visible_entities():
@@ -890,7 +906,7 @@ def test_segment_v2_request_flags_unscoped_fallback():
 # ---------------------------------------------------------------------------
 
 def test_rewrite_segment_prompt_carries_first_frame_anchor():
-    """回退路径的第一段同样要以首帧实际画面为锚。"""
+    """回退路径第一段同样不注入首帧读图描述（#419 同族，翻面钉关闭面）。"""
     from minimax_h3_prompt.segment_prompts import rewrite_segment_prompt
 
     segments = split_shots_from_prompt(SAMPLE_PROMPT, total_duration=12.0)
@@ -900,12 +916,12 @@ def test_rewrite_segment_prompt_carries_first_frame_anchor():
         state={"fl2va_frame_descriptions": [{"role": "first", "description": FIRST_FRAME_DESC}]},
         is_first=True,
     )
-    assert FIRST_FRAME_DESC in llm.last_request
+    assert FIRST_FRAME_DESC not in llm.last_request
     assert "唯一事实源" in llm.last_request
 
 
 def test_rewrite_segment_prompt_carries_last_frame_anchor():
-    """回退路径的末段要带尾帧落点。"""
+    """回退路径末段：尾帧落点承诺在、读图描述不进请求（#421 关闭面）。"""
     from minimax_h3_prompt.segment_prompts import rewrite_segment_prompt
 
     segments = split_shots_from_prompt(SAMPLE_PROMPT, total_duration=12.0)
@@ -915,7 +931,8 @@ def test_rewrite_segment_prompt_carries_last_frame_anchor():
         state={"fl2va_frame_descriptions": [{"role": "last", "description": LAST_FRAME_DESC}]},
         is_last=True,
     )
-    assert LAST_FRAME_DESC in llm.last_request
+    assert LAST_FRAME_DESC not in llm.last_request
+    assert "最后一段" in llm.last_request and "尾帧" in llm.last_request
 
 
 def test_rewrite_segment_prompt_without_state_stays_generic():
@@ -1141,7 +1158,10 @@ def test_gate_surfaces_validation_issue(tmp_path, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 REVISION_TEXT = "汉服太朴素了，参考现代汉服，颜值高"
-REVISION_PRIORITY_MARKER = "首帧读图结果 > 用户累积修订 > 分镜表"
+# 优先序旧字面「首帧读图结果 > 用户累积修订 > 分镜表」随 #419/#421 读图关闭翻面：
+# 现行判据字符串住在 segment_prompts.PRIORITY_TIERS（「提交帧图 > 用户累积修订 > 分镜表」），
+# 本文件按常量认这条声明，不再抄旧字面——抄字面就是第二份副本、改真源时悄悄红错地方。
+from minimax_h3_prompt.segment_prompts import PRIORITY_TIERS as REVISION_PRIORITY_MARKER  # noqa: E402
 
 
 def _revision_state(**extra):
