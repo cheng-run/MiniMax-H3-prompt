@@ -345,6 +345,38 @@ MUTATIONS: tuple[Mutation, ...] = (
         "r2v 不再产出资产图提示词＝导演台 r2v 段没有参考素材",
     ),
     Mutation(
+        "director_rewrite_scope_not_threaded",
+        "src/minimax_h3_prompt/director/prompts.py",
+        '        label=f"第 {segment.index} 段导演台改词", registry=registry,\n'
+        '        budget=budget, film_lock=film_lock)',
+        '        label=f"第 {segment.index} 段导演台改词", registry=(),\n'
+        '        budget=None, film_lock=film_lock)',
+        ("tests/test_director_prompts.py::"
+         "test_r2v_rewrite_recomputes_segment_subset_and_returns_record",
+         "tests/test_director_prompts.py::"
+         "test_r2v_rewrite_rejects_out_of_budget_picture_by_slot"),
+        "改词器不接台账与预算＝子集不重裁、预算外引用直通（#433 堵洞的原形："
+        "改词路径没有把事实递进循环）",
+    ),
+    Mutation(
+        "director_rewrite_reconcile_disabled",
+        "src/minimax_h3_prompt/director/prompts.py",
+        '                              if int(row["original"]) not in registered]',
+        '                              if False]',
+        ("tests/test_director_prompts.py::"
+         "test_r2v_rewrite_rejects_broken_picture_reconciliation",),
+        "台账对账被关＝模型编的悬空槽号被当未登记素材收进子集静默放行（#433）",
+    ),
+    Mutation(
+        "director_rewrite_preserve_disabled",
+        "src/minimax_h3_prompt/director/prompts.py",
+        '            if actual.get(name, "") != expected.get(name, "")]',
+        '            if False]',
+        ("tests/test_director_prompts.py::"
+         "test_r2v_rewrite_rejects_tampered_preserved_sections",),
+        "保留面逐字断言被关＝定义块与保留分析被顺手改掉也照样落盘（#433）",
+    ),
+    Mutation(
         "schema_key_removed",
         "src/minimax_h3_prompt/graph/state.py",
         "    asset_proofreads: dict\n",

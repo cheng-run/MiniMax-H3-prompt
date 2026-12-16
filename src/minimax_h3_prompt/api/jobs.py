@@ -7350,6 +7350,13 @@ class JobRunner:
             llm = build_chat_model()
         if cancel_event.is_set():
             raise JobCancelled(node)
+        # #433 改词子集重裁：台账与本段预算与首写同源（经 ``rewrite_scope_facts`` 同一口），
+        # 判据在改词器内（子集与新词 Picture 对账＋预算校验），这里只递事实、不另立预算。
+        from ..ui.wizard_director import rewrite_scope_facts
+
+        registry, segment_budget = rewrite_scope_facts(
+            mode=plan.mode, state=state, brief=session.brief,
+            session_dir=directory, segment_index=number)
         try:
             outcome = rewrite_director_segment(
                 plan, segment, llm=llm, current_text=before,
@@ -7360,7 +7367,7 @@ class JobRunner:
                 start_frame=start_frame,
                 start_frame_description=start_frame_description,
                 segment_start_descriptions=segment_start_descriptions,
-                feedback=feedback,
+                feedback=feedback, registry=registry, budget=segment_budget,
                 **write_context_blocks(state, shot_table),
             )
         except (OSError, ValueError, RuntimeError) as exc:
@@ -7382,6 +7389,13 @@ class JobRunner:
         # ② 先落盘再重打（反过来包里是旧词）。
         after = outcome.text.rstrip() + "\n"
         path.write_text(after, encoding="utf-8")
+        if outcome.record:
+            # #433 新子集表写回：与首写同一份合并口（``write_rewrite_segment_assets``），
+            # 改后立与段文件同批落盘（打包失败回滚时子集表仍是新词对应的子集，与回滚段
+            # 文件同批；与 CLI ``_rewrite_director_segment_round`` 同一顺序契约，两边同改）。
+            from ..ui.wizard_director import write_rewrite_segment_assets
+
+            write_rewrite_segment_assets(directory, number, outcome.record)
         try:
             from ..director.film_canvas import film_settings
             from ..director.pack import prepare_director_pack

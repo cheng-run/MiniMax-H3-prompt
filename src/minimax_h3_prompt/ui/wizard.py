@@ -1061,7 +1061,8 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     # #395：意见穿给改词器（CLI 恒空）；上下文块与首写同源（#298/#299/#300）。
     from .wizard_director import (
         delete_rewritten_segment_cache, prepare_director_still_facts,
-        segment_start_descriptions_for, write_context_blocks,
+        rewrite_scope_facts, segment_start_descriptions_for,
+        write_context_blocks, write_rewrite_segment_assets,
     )
 
     facts = prepare_director_still_facts(session.directory, plan.mode)
@@ -1069,6 +1070,12 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
         print("  本轮改词没有执行，本段提示词保持原样；可重选出路（贴视频 / 再按 e / q）。")
         return "retry"
     film_end = facts.film_end
+    # #433 改词子集重裁：台账＋本段预算经共享口取（与首写、与工作台同一份事实）；
+    # 新子集回写走 ``write_rewrite_segment_assets``。守卫在改词器内、取数口在子模块，
+    # 本文件只多这一句调用、不再长编排。
+    registry, segment_budget = rewrite_scope_facts(
+        mode=plan.mode, state=state, brief=session.brief,
+        session_dir=session.directory, segment_index=segment.index)
     # #385：改词也是写段请求，i2v 硬切段的起点描述必须与首写同源（从盘上 sidecar
     # 取回，图没换就命中缓存不重读）。不传则组装口不出起点块——首写能写、改词
     # 看不到起点，两条路径就在同一个请求契约上分家了。其它模式为 None，逐字节不变。
@@ -1089,7 +1096,7 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
                 start_frame_description=facts.start_frame_description,
                 segment_start_descriptions=segment_start_descriptions,
                 # #395：用户意见穿给改词器（CLI 恒为空串；带意见入口在工作台 #397）。
-                feedback=feedback,
+                feedback=feedback, registry=registry, budget=segment_budget,
                 # #298／#299／#300：改词与首写共用同一份上下文来源（write_context_blocks）。
                 **write_context_blocks(state, str(state.get("shot_table", ""))),
             )
@@ -1114,6 +1121,7 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
 
     after = outcome.text.rstrip() + "\n"
     path.write_text(after, encoding="utf-8")
+    write_rewrite_segment_assets(session.directory, segment.index, outcome.record)
 
     try:
         from ..director.film_canvas import film_settings

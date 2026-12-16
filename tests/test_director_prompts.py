@@ -1600,6 +1600,183 @@ def test_rewrite_request_without_feedback_is_byte_for_byte_unchanged():
 
 
 # ---------------------------------------------------------------------------
+# #433：r2v 改词子集重裁堵洞与保留面逐字断言
+# ---------------------------------------------------------------------------
+
+def _r2v_rewrite_fixture(monkeypatch, replies):
+    """造一份可跑的 r2v 改词：台账两张图、预算只许 1 号图、模型每次回给定回复。
+
+    子集定义块里给两张图的定义（``sections`` 是盘上原词那两节），新词正文只点名
+    1 号图时子集就该裁到 1 张——这是「子集重裁」的最小形态。
+    """
+    from minimax_h3_prompt.director import prompts
+
+    plan = _plan("r2v")
+    segment = plan.segments[1]
+    calls = {"n": 0}
+
+    def fake_direct_write(llm, request, *, role, label):
+        calls["n"] += 1
+        return replies[min(calls["n"] - 1, len(replies) - 1)]
+
+    monkeypatch.setattr(prompts, "_direct_write", fake_direct_write)
+    return plan, segment, calls
+
+
+_R2V_TWO_PICTURE_SECTIONS = """subject_definitions:
+<Picture 1> is a woman in a grey trench coat holding a black umbrella.
+<Picture 2> is a convenience store sign glowing red.
+
+retention_analysis:
+<Picture 1>: fully_preserved.
+<Picture 2>: fully_preserved."""
+
+# 模型新词：只点名 1 号图（正文与摘要都不提红招牌），子集应裁到只剩 1 号。
+_R2V_REPLY_ONLY_PICTURE_1 = """subject_definitions:
+<Picture 1> is a woman in a grey trench coat holding a black umbrella.
+<Picture 2> is a convenience store sign glowing red.
+
+summary:
+[reference generation] A woman waits outside a convenience store in the rain.
+
+retention_analysis:
+<Picture 1>: fully_preserved.
+<Picture 2>: fully_preserved.
+
+detailed_description:
+[Shot 1] <Picture 1> steps under the shop awning out of the rain.
+[Shot 2] At 00:02.500, the camera pushes in until her face fills the frame.
+
+overall_soundscape:
+Rain drums on the metal awning; a shop chime rings once.
+
+non_diegetic_music:
+N/A
+"""
+
+
+def test_r2v_rewrite_recomputes_segment_subset_and_returns_record(monkeypatch):
+    """#433 改词子集重裁：新词只点名 1 号图 → 交回的子集只剩 1 号、段词已按新号。
+
+    为什么必须断言「交回 record」而不只断言「没报错」：子集表写回的唯一来源就是这份
+    record，调用方照它落 ``assets-in-segment.json``；record 恒空的话表永远是旧的，
+    「词指新图、包挂旧图」原样复现而测试仍绿。
+    """
+    from minimax_h3_prompt.director import prompts
+    from minimax_h3_prompt.tools.h3_validator import split_ref_sections
+
+    plan, segment, _calls = _r2v_rewrite_fixture(
+        monkeypatch, [_R2V_REPLY_ONLY_PICTURE_1])
+    current = _r2v_text(segment, plan)  # 盘上原词（只引用 1 号图的全量形态）
+
+    outcome = prompts.rewrite_director_segment(
+        plan, segment, llm=object(), current_text=current,
+        sections=split_ref_sections(_R2V_TWO_PICTURE_SECTIONS),
+        registry=((1, "coat woman"), (2, "red sign")))
+
+    assert outcome.errors == ()
+    assert outcome.record == ({"new": 1, "original": 1, "name": "coat woman"},)
+    assert "<Picture 2>" not in outcome.text
+    detail = split_ref_sections(outcome.text)["detailed_description"]
+    assert "<Picture 1> steps under the shop awning" in detail
+
+
+def test_r2v_rewrite_rejects_out_of_budget_picture_by_slot(monkeypatch):
+    """#433 预算拦截：新词引用预算外的图（2 号）→ 错里点名段号与槽号、拒写。
+
+    预算只许 1 号图，模型三轮都写 2 号：有界重写用尽后 ``errors`` 必须带点名信息，
+    调用方据 ``errors`` 不落盘——只断言「有错」会放行把点名删掉的文案，用户不知道
+    哪段哪个槽超了预算。
+    """
+    from minimax_h3_prompt.director import prompts
+    from minimax_h3_prompt.director.planning import BudgetPicture, SegmentBudget
+    from minimax_h3_prompt.tools.h3_validator import split_ref_sections
+
+    reply_two = _R2V_REPLY_ONLY_PICTURE_1.replace(
+        "<Picture 1> steps under the shop awning",
+        "<Picture 2> glows above the doorway")
+    plan, segment, _calls = _r2v_rewrite_fixture(monkeypatch, [reply_two])
+    budget = SegmentBudget(pictures=(BudgetPicture(1, "coat woman"),))
+
+    outcome = prompts.rewrite_director_segment(
+        plan, segment, llm=object(), current_text=_r2v_text(segment, plan),
+        sections=split_ref_sections(_R2V_TWO_PICTURE_SECTIONS),
+        registry=((1, "coat woman"), (2, "red sign")), budget=budget)
+
+    assert outcome.errors, "预算外引用必须拒写（errors 非空＝调用方不落盘）"
+    violation = [i for i in outcome.errors if i.code == "DIRECTOR_BUDGET_VIOLATION"]
+    assert violation, [i.code for i in outcome.errors]
+    assert "第 2 段" in violation[0].message
+    assert "<Picture 2>" in violation[0].message
+
+
+def test_r2v_rewrite_rejects_broken_picture_reconciliation(monkeypatch):
+    """#433 对账拦截：新词正文引用不存在的槽号（9 号，台账只有 1、2 号）→ 校验器拒。
+
+    子集按正文点名算、重编号后正文里的悬空标签原样保留（``rewrite_picture_labels``
+    的既有纪律），再走同一条校验器判悬空——本用例钉住「对账不一致时改词器交回错误
+    清单而不是合格新词」，与预算那条的文案可区分（预算文案带段号槽号、对账走校验器码）。
+    """
+    from minimax_h3_prompt.director import prompts
+    from minimax_h3_prompt.tools.h3_validator import split_ref_sections
+
+    reply_ghost = _R2V_REPLY_ONLY_PICTURE_1.replace(
+        "<Picture 1> steps under the shop awning",
+        "<Picture 9> hangs over the doorway")
+    plan, segment, _calls = _r2v_rewrite_fixture(monkeypatch, [reply_ghost])
+
+    outcome = prompts.rewrite_director_segment(
+        plan, segment, llm=object(), current_text=_r2v_text(segment, plan),
+        sections=split_ref_sections(_R2V_TWO_PICTURE_SECTIONS),
+        registry=((1, "coat woman"), (2, "red sign")))
+
+    assert outcome.errors, "悬空槽号必须拒写"
+    mismatch = [i for i in outcome.errors
+                if i.code == "DIRECTOR_PICTURE_RECONCILE_MISMATCH"]
+    assert mismatch, [f"{i.code}: {i.message}" for i in outcome.errors]
+    assert "第 2 段" in mismatch[0].message
+    assert "<Picture 9>" in mismatch[0].message
+
+
+def test_r2v_rewrite_rejects_tampered_preserved_sections(monkeypatch):
+    """#433 保留面断言：子集重裁后的定义块与「原词按新子集裁剪后」对不上 → 点名节名拒写。
+
+    构造：原词两节含 1、2 号两条定义（台账两张图），新词正文只点名 1 号 → 子集裁到
+    1 号，预期定义块只剩 1 号条目；但归一化用传入 ``sections``（含 2 号条目）重建、
+    子集裁剪按新子集裁——两边口径本该一致。真正的不一致形态是：原词文件里的两节与
+    传入 ``sections`` 不是同一份（盘上原词被外部改过、或子集已变而原词未跟），
+    此时「按原词裁剪的预期」与「按传入定义块拼出的实际」对不上，断言须点名节名拒写，
+    而不是把一份定义块与原词不一致的新词落盘。
+    """
+    from minimax_h3_prompt.director import prompts
+    from minimax_h3_prompt.tools.h3_validator import split_ref_sections
+
+    plan, segment, _calls = _r2v_rewrite_fixture(
+        monkeypatch, [_R2V_REPLY_ONLY_PICTURE_1])
+    # 盘上原词：两节都含 1、2 号条目（正文点名两图），时间戳成片坐标。
+    current_two = _R2V_REPLY_ONLY_PICTURE_1.replace(
+        "[Shot 2] At 00:02.500", "[Shot 2] At 00:06.958").replace(
+        "[Shot 1] <Picture 1> steps",
+        "[Shot 1] <Picture 1> and <Picture 2> steps")
+    # 传入 sections 与原词两节**故意差一字**（1 号条目描述被改）：归一化照 sections
+    # 重建那两节，实际与「按原词裁剪的预期」不一致，须点名节名拒写。
+    tampered_sections = split_ref_sections(_R2V_TWO_PICTURE_SECTIONS.replace(
+        "holding a black umbrella", "holding a white umbrella"))
+
+    outcome = prompts.rewrite_director_segment(
+        plan, segment, llm=object(), current_text=current_two,
+        sections=tampered_sections,
+        registry=((1, "coat woman"), (2, "red sign")))
+
+    assert outcome.errors, "保留面不一致必须拒写（errors 非空＝调用方不落盘）"
+    mismatch = [i for i in outcome.errors
+                if i.code == "DIRECTOR_REWRITE_PRESERVE_MISMATCH"]
+    assert mismatch, [f"{i.code}: {i.message}" for i in outcome.errors]
+    assert "第 2 段" in mismatch[0].message
+    assert "subject_definitions" in mismatch[0].message
+
+
+# ---------------------------------------------------------------------------
 # #193 落点语义：end_hook 是切点，不是要停下来的终点画面
 # ---------------------------------------------------------------------------
 

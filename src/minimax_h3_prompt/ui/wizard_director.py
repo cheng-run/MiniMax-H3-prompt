@@ -825,3 +825,38 @@ def delete_rewritten_segment_cache(*, config, brief, segment_index: int) -> str:
     if deleted:
         return f"本段旧缓存已删 {len(deleted)} 个文件。"
     return "本段没有可删的旧缓存（本来就不在）。"
+
+
+def rewrite_scope_facts(*, mode: str, state, brief, session_dir, segment_index: int):
+    """改词子集重裁要的两个事实（#433）：全片台账 ＋ 本段预算。
+
+    为什么住这里：``ui/wizard.py`` 受 ``tests/test_wizard_size.py`` 行数闸管着不许再长，
+    而 CLI 改词与工作台改词（``api.jobs._execute_director_rewrite``）要的是同一份事实——
+    台账走 ``ref_asset_registry`` 同一口、预算读盘上 ``asset-budget.json`` 本段那条——
+    两处各写一遍就会在取数口漂（「同一契约两处口径」）。非 r2v 返回空台账与 ``None``，
+    改词请求与落盘逐字节不变；读不到预算文件的旧会话 ``for_segment`` 返回 ``None``，
+    改词器据此不做预算校验（与首写 ``write_director_segments`` 同一口径，#189）。
+    """
+    if mode != "r2v":
+        return (), None
+    from ..director.planning import load_asset_budget
+    from ..generation import ref_asset_registry
+
+    registry = tuple(
+        (item.picture, item.name) for item in ref_asset_registry(state, brief))
+    budget = load_asset_budget(Path(session_dir)).for_segment(segment_index)
+    return registry, budget
+
+
+def write_rewrite_segment_assets(session_dir, segment_index: int, record) -> None:
+    """改词成功后把新子集表写回（#433）：与首写同一份 ``write_segment_assets`` 合并口。
+
+    子集表不跟新词一起走，打包期就照旧表挂图——「词指新图、包挂旧图」正是本票要堵的洞；
+    合并写保证其它段的子集原样保留（与首写逐段落盘同一纪律）。住在这里同上：向导行数闸
+    不许 ``wizard.py`` 再长，CLI 与工作台两个编排方经这一处共用同一句纪律。
+    """
+    if not record:
+        return
+    from ..director.prompts import write_segment_assets
+
+    write_segment_assets(session_dir, {int(segment_index): list(record)})

@@ -52,6 +52,7 @@ from .film_end import render_film_end_block
 from .opening_still import render_opening_still_block, render_segment_still_block
 from ..segment_refs import (
     SegmentAssetOverflowError,
+    SegmentAssetScope,
     compute_segment_scope,
     rewrite_picture_labels,
     scope_ref_sections,
@@ -1270,13 +1271,32 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                     previous_text=previous_text))
                 errors = [issue for issue in issues if issue.severity == "error"]
                 if not errors:
-                    # 子集 ⊆ 预算才算合格（#188）：超出去的图是规划与写段各推一套的
-                    # 证据，回灌给模型自己取舍——用尽后由调用方的硬失败接住。
-                    violation = _budget_violation(segment, record, budget)
-                    if violation is None:
-                        return text, issues, record
-                    issues = (*issues, violation)
-                    errors = [violation]
+                    # 台账对账（#433）：子集原号必须都在台账里。不在台账的号是模型
+                    # 编出来的槽位——``compute_segment_scope`` 会把它当「未登记素材」
+                    # 一并收进子集、重编号后正文与子集自洽，校验器便无从判悬空；
+                    # 不在这里拦，就会落一份引用不存在槽位的段词（定义块还被裁空）。
+                    # 与预算校验同格、同一条回灌路：点名段号与槽号，可区分于预算文案。
+                    registered = {int(row[0]) for row in registry}
+                    ghosts = [row for row in (record or [])
+                              if int(row["original"]) not in registered]
+                    if ghosts:
+                        listed = "、".join(
+                            f"<Picture {row['original']}>" for row in ghosts)
+                        mismatch = ValidationIssue(
+                            "error", "DIRECTOR_PICTURE_RECONCILE_MISMATCH",
+                            f"第 {segment.index} 段引用了台账上不存在的槽位：{listed}。"
+                            "新词 Picture 与台账子集对账不一致，已拒写；"
+                            "请删掉不存在的引用，或先把素材登记进台账。")
+                        issues = (*issues, mismatch)
+                        errors = [mismatch]
+                    else:
+                        # 子集 ⊆ 预算才算合格（#188）：超出去的图是规划与写段各推一套的
+                        # 证据，回灌给模型自己取舍——用尽后由调用方的硬失败接住。
+                        violation = _budget_violation(segment, record, budget)
+                        if violation is None:
+                            return text, issues, record
+                        issues = (*issues, violation)
+                        errors = [violation]
         elif not errors:
             return text, issues, record
         if attempt + 1 == MAX_SEGMENT_ATTEMPTS:
@@ -1347,6 +1367,9 @@ class RewriteOutcome:
 
     text: str | None
     issues: tuple[ValidationIssue, ...] = ()
+    # 新子集记录（#433）：改词器完成子集重裁后交回，调用方照它回写段内素材表——
+    # 否则新词换了引用图、表还是旧的，打包期照旧表挂图就成了「词指新图、包挂旧图」。
+    record: tuple[dict, ...] = ()
 
     @property
     def errors(self) -> tuple[ValidationIssue, ...]:
@@ -1429,6 +1452,8 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
                              revision_context: str = "",
                              feedback: str = "",
                              visual_decision: VisualDecisionSource = "",
+                             registry: Sequence[Sequence] = (),
+                             budget: SegmentBudget | None = None,
                              film_lock: FilmLockCard | None = None) -> RewriteOutcome:
     """按「看过成片、不满意」重写一段（#113）：与 ``write_director_segment`` 同形。
 
@@ -1450,6 +1475,16 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
     ``feedback`` ＝用户意见全文（#395），原样穿给 ``build_rewrite_request``：本函数
     只负责「把意见递到模型眼前」，不清洗不截断——账行记的是同一份原文，两处各洗一次
     就会在账上对不上（「同一语义只许一处口径」）。
+
+    ``registry`` / ``budget``（#433）：改词也按新正文重裁本段子集——台账是全片登记、
+    预算是本段那条，与首写同源；新子集与新词 Picture 对账、预算校验在循环内拦截，
+    合格才把新子集记录交回（看 ``RewriteOutcome.record``）。不传则退回改词前行为
+    （不裁子集，适合非 r2v 与无台账的旧调用）。
+
+    保留面断言（#433）：r2v 时返回前逐字核对新词的定义块与保留分析两节——全量口径
+    （子集＝台账全量、未发生重编号）下须与传入 ``sections`` 逐字一致；子集重裁口径下
+    须与原词那两节裁剪重编号后的预期一致（否则「定义块悄悄变了」会被当作新词落盘）。
+    哪一节不一致就合成一条 ``DIRECTOR_REWRITE_PRESERVE_MISMATCH`` 点名节名拒写。
     """
     parts = _sections_mapping(sections)
     sections = _require_r2v_sections(parts) if plan.mode == "r2v" else None
@@ -1465,11 +1500,33 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_REVISER_ROLE,
-        label=f"第 {segment.index} 段导演台改词", film_lock=film_lock)
+        label=f"第 {segment.index} 段导演台改词", registry=registry,
+        budget=budget, film_lock=film_lock)
     if result is None:
         return RewriteOutcome(text=None)
-    text, issues, _record = result
-    return RewriteOutcome(text=text, issues=issues)
+    text, issues, record = result
+    if plan.mode == "r2v" and record is not None:
+        # 保留面逐字断言（#433）：子集重裁后那两节已按新子集裁剪重编号，不能再拿传入
+        # 的全量/旧子集原文比——比的必须是「原词那两节按新子集裁剪后」的预期形态。
+        # 这也是对账的一部分：新词若在重裁之外又动了定义块，预期与实际就对不上。
+        scope = SegmentAssetScope.from_dict(
+            {"pictures": [{"new": item["new"], "original": item["original"],
+                            "name": item.get("name", "")} for item in record],
+             "subjects": [item["original"] for item in record]})
+        expected = scope_ref_sections(split_ref_sections(current_text), scope)
+        actual = split_ref_sections(text)
+        mismatched = [
+            name for name in ("subject_definitions", "retention_analysis")
+            if actual.get(name, "") != expected.get(name, "")]
+        if mismatched:
+            detail = "；".join(
+                f"第 {segment.index} 段改词保留面不一致：节「{name}」被改动"
+                "（定义块与保留分析须逐字保留，只许随子集裁剪重编号），已拒写"
+                for name in mismatched)
+            issues = (*issues, ValidationIssue(
+                "error", "DIRECTOR_REWRITE_PRESERVE_MISMATCH", detail))
+            return RewriteOutcome(text=text, issues=issues, record=tuple(record))
+    return RewriteOutcome(text=text, issues=issues, record=tuple(record) if record else ())
 
 
 # 段内素材表（r2v）：``director/assets-in-segment.json``，段号 → 该段挂的图
