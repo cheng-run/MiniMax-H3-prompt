@@ -3206,6 +3206,15 @@ class JobRunner:
         state = dict(session.stage_state)
         last_completed = str((state.get("_progress") or {}).get("last_completed_node", ""))
         planned = step_machine.stage1_resume(tuple(full_chain), last_completed)
+        # 链外断点必须大声拒绝（#418）：判定层只发 unknown_node 信号，静默从头跑
+        # 会把整条链的 LLM 调用重付一遍（US10「已完成不重跑」），且没有任何错误
+        # 留痕——断点与所选链对不上只能是会话文件被改过／跨链恢复，当场点名。
+        # 空断点（no_checkpoint）是「还没跑过」，仍从头跑，不在此拦截。
+        if planned.reason == step_machine.RESUME_UNKNOWN_NODE:
+            raise ValueError(
+                f"阶段 1 断点节点 {last_completed!r} 不在所选链上"
+                f"（所选链：{' → '.join(full_chain)}）：拒绝从头重付整条链"
+                "——会话文件与所选链对不上，请先核对会话状态。")
         resume_from = (
             planned.node if planned.reason == step_machine.RESUME_FROM_NODE else None)
         # 链上已跑完且没有常识质检要补：没有剩下的事可做，别再整条重跑（D2-AC9）。
@@ -5885,7 +5894,7 @@ class JobRunner:
         """
         if self.fake_pipeline:
             return self._execute_revise_fake(session_id, job_id, cancel_event)
-        from ..graph.pipeline import _STAGE1_CHAIN
+        from ..graph.pipeline import _stage1_chain_for
         from ..user_revisions import (
             LAYER_FRAME,
             LAYER_SPECS,
@@ -5901,7 +5910,9 @@ class JobRunner:
             raise RuntimeError(f"会话文件读不到：{session_id}")
         brief = self._stage1_brief(session)
         state = dict(session.stage_state)
-        chain = list(_STAGE1_CHAIN)
+        # 链按「所选链」现推（#418）：排序、分工与重跑切片都认这次修订实际走的那条链——
+        # 钉死旧链常量时新主干会话会在第一层就被送进旧链切片（#416 跨票约束点名在案）。
+        chain = _stage1_chain_for(session.brief)
         setting_entries = [entry for entry in entries if entry["layer"] in LAYER_SPECS]
         setting_entries.sort(key=lambda entry: chain.index(
             LAYER_SPECS[entry["layer"]].resume_from))
@@ -5948,7 +5959,7 @@ class JobRunner:
         内容是假的不等于形状是假的：state 里仍带累积修订（``_decide`` 已写入），
         产物仍走同一个落盘入口——浏览器 E2E 要验的是「重跑后看到新稿」。
         """
-        from ..graph.pipeline import _STAGE1_CHAIN
+        from ..graph.pipeline import _stage1_chain_for
         from .fake_pipeline import stage1_state
 
         directory = self.store.session_directory(session_id)
@@ -5956,12 +5967,14 @@ class JobRunner:
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
         # 桩修订只报链首/链尾两条：计划仍登记实际会报的那条链，序号总数才对得上（#416）。
-        self._set_run_plan(job_id, _STAGE1_CHAIN)
-        self._emit_progress(session_id, job_id, _STAGE1_CHAIN[0], "started")
+        # 链按所选链现推（#418）：新主干会话报新链首尾、旧链会话报旧链首尾，不钉常量。
+        chain = _stage1_chain_for(session.brief)
+        self._set_run_plan(job_id, chain)
+        self._emit_progress(session_id, job_id, chain[0], "started")
         if cancel_event.is_set():
-            raise JobCancelled(_STAGE1_CHAIN[0])
+            raise JobCancelled(chain[0])
         state = stage1_state(self._stage1_brief(session), dict(session.stage_state))
-        self._emit_progress(session_id, job_id, _STAGE1_CHAIN[-1], "done")
+        self._emit_progress(session_id, job_id, chain[-1], "done")
         self._write_stage1_artifacts(session_id, job_id, state)
         return {"state": state, "brief": session.brief}
 
@@ -5976,10 +5989,12 @@ class JobRunner:
                       initial_state: dict[str, Any],
                       start_node: str) -> dict[str, Any]:
         """从 ``start_node`` 截断重跑阶段 1（复用 ``run_stage1(resume_from_node=...)``）。"""
-        from ..graph.pipeline import _STAGE1_CHAIN, run_stage1
+        from ..graph.pipeline import _stage1_chain_for, run_stage1
 
-        steps = list(_STAGE1_CHAIN)[
-            list(_STAGE1_CHAIN).index(start_node):]
+        # 切片与应跑总数都从「所选链」现推（#418）：brief 是这次修订真实的执行面，
+        # 链外起点让 ``chain.index`` 当场抛错（大声拒绝），而不是钉死旧链静默降级。
+        chain = _stage1_chain_for(brief)
+        steps = chain[chain.index(start_node):]
         # 本次重跑真正会边走边报的节点序列（#416）：来自切出来的 steps，不另抄链表。
         self._set_run_plan(job_id, steps)
 

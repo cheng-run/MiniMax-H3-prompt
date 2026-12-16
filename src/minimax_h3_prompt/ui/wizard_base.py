@@ -65,14 +65,16 @@ def facts_from_session(session: Any, *, frames_shown: bool) -> step_machine.Fact
     ``frames_shown`` 沿用向导既有的语义：本进程里人工闸门是否已经问过。它就是
     「闸门已 resolve、下一步该进阶段 2」那条判据，不再另造一个标志。
     """
-    from ..graph.pipeline import _STAGE1_CHAIN
+    from ..graph.pipeline import _stage1_chain_for
 
     progress = session.stage_state.get("_progress") or {}
     return step_machine.Facts(
         status=session_status_to_step(session.status),
         last_completed_node=str(progress.get("last_completed_node", "")),
         gate_resolved=frames_shown,
-        stage1_chain=tuple(_STAGE1_CHAIN),
+        # 链按所选链现推（#418）：新主干会话的断点判定认新链，钉死旧链会把
+        # 链外断点报成 unknown、静默从头跑，与执行面的续跑裁定分家。
+        stage1_chain=tuple(_stage1_chain_for(session.brief)),
     )
 
 

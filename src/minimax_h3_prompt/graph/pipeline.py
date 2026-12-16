@@ -348,19 +348,32 @@ def rerun_silent_nodes(mode: str = "base") -> frozenset[str]:
     )
 
 
-def stage1_rerun_plan(layer: str, *, mode: str = "base") -> Stage1RerunPlan:
+def stage1_rerun_plan(layer: str, *, mode: str = "base",
+                      brief: Brief | None = None,
+                      chain: list[str] | tuple[str, ...] | None = None) -> Stage1RerunPlan:
     """设定级层次 → 截断重跑计划（起点、步数、会被替换的产物）。
 
     起点取自 ``user_revisions.LAYER_SPECS``（层次＝重跑起点，只有一张表）；「跑几步」与
     「替换哪些产物」都从链上现推，不另手写——手写的清单在链变了之后不报错，只会让确认门
     少报一件产物。
+
+    链按「所选链」现推（#418）：给了 ``brief`` 就走 ``_stage1_chain_for`` 的选链判据，
+    新主干会话的切片与替换集跟着新链（镜头表/QC 三门），旧链会话与改动前逐字相同；
+    都不给时回退旧链（双链维护期保留，无判据不改行为）。显式 ``chain`` 优先于
+    ``brief``——它是给测试与特殊装配的注入点，不是第二份选链判据。层次起点落所选链
+    之外必须大声拒绝：静默回退旧链会让同一入口对新旧链会话给出两套数、且没人报错。
     """
     spec = LAYER_SPECS.get(str(layer))
     if spec is None:
         raise ValueError(f"不是设定级层次：{layer!r}")
-    if spec.resume_from not in _STAGE1_CHAIN:
-        raise ValueError(f"层次的起点不在阶段 1 链上：{spec.resume_from}")
-    nodes = tuple(_STAGE1_CHAIN[_STAGE1_CHAIN.index(spec.resume_from):])
+    if chain is None:
+        # 所选链只有 ``_stage1_chain_for`` 一处判据；无 brief 时回退旧链，
+        # 是票面「无判据回退旧链、双链维护期保留」的明写口径，不另抄一份名单。
+        chain = _stage1_chain_for(brief) if brief is not None else list(_STAGE1_CHAIN)
+    plan_chain = list(chain)
+    if spec.resume_from not in plan_chain:
+        raise ValueError(f"层次的起点不在所选阶段 1 链上：{spec.resume_from}")
+    nodes = tuple(plan_chain[plan_chain.index(spec.resume_from):])
     artifacts = tuple(
         label
         for name in nodes

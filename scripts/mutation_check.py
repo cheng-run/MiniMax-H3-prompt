@@ -4012,6 +4012,65 @@ MUTATIONS: tuple[Mutation, ...] = (
         "序号/总数不从本次真正会跑的序列现推＝#418 切「所选链」后分母静默说错数——"
         "「发射点现推」这条守卫必须咬住（#416 跨票约束）",
     ),
+    Mutation(
+        "rerun_plan_pins_legacy_chain",
+        # 设定级重跑计划钉死旧链常量（本票要切掉的正是这一行）：新主干会话的
+        # 确认门会念旧链步数/产物，执行面切片也跟着错（#418）。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        "        chain = _stage1_chain_for(brief) if brief is not None else list(_STAGE1_CHAIN)\n",
+        "        chain = list(_STAGE1_CHAIN)  # 变异：钉死旧链（#418）\n",
+        ("tests/test_chain_cut_rerun_418.py"
+         "::test_setting_rerun_plan_follows_the_selected_mainstream_chain",),
+        "重跑计划不按所选链现推＝新主干确认门念旧链步数与产物、执行面分母静默错——"
+        "「所选链现推」这条守卫必须咬住（#418）",
+    ),
+    Mutation(
+        "rerun_stage1_pins_legacy_chain",
+        # 执行体重跑切片钉死旧链：新主干会话的应跑总数变成旧链切片长度分母说错数，
+        # 且 resume_from_node 落旧链之外时 graph 层会先炸——本条盯执行面（#418）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        chain = _stage1_chain_for(brief)\n"
+        "        steps = chain[chain.index(start_node):]\n",
+        "        from ..graph.pipeline import _STAGE1_CHAIN as _LEGACY  # 变异：钉死旧链（#418）\n"
+        "        chain = list(_LEGACY)\n"
+        "        steps = chain[chain.index(start_node):]\n",
+        ("tests/test_chain_cut_rerun_418.py"
+         "::test_setting_revision_rerun_reports_the_selected_chain_slice",),
+        "重跑执行面钉死旧链常量＝新主干切片总数静默说错数（#416 跨票约束的执行面）——"
+        "「发射点现推」这条守卫必须咬住（#418）",
+    ),
+    Mutation(
+        "execute_stage1_downgrades_unknown_node",
+        # 执行面把链外断点降级成从头跑（协调验收抓到的越权假设③形态）：删掉拒绝，
+        # unknown_node 与 no_checkpoint 同路——已完成节点整链重付且无错误留痕。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if planned.reason == step_machine.RESUME_UNKNOWN_NODE:\n"
+        "            raise ValueError(\n"
+        '                f"阶段 1 断点节点 {last_completed!r} 不在所选链上"\n',
+        "        if planned.reason == step_machine.RESUME_UNKNOWN_NODE:\n"
+        "            pass  # 变异：链外断点降级从头跑（#418）\n"
+        "        if False:\n"
+        '            f"阶段 1 断点节点 {last_completed!r} 不在所选链上"\n',
+        ("tests/test_chain_cut_rerun_418.py"
+         "::test_execute_stage1_refuses_a_checkpoint_outside_the_selected_chain",),
+        "链外断点被降级成从头跑＝US10「已完成不重跑」在链外断点处失效、整链重付——"
+        "「执行面拒绝」这条守卫必须咬住（#418）",
+    ),
+    Mutation(
+        "wizard_resume_downgrades_unknown_node",
+        # 向导把链外断点降级成从头跑（旧形态：打印提示后 _phase1_new）：删掉拒绝抛错，
+        # 链外断点与空断点同路，已完成节点被悄悄重付。
+        "src/minimax_h3_prompt/ui/wizard.py",
+        "        raise ValueError(\n"
+        '            f"阶段 1 断点节点 {last_node!r} 不在所选链上"\n',
+        "        return _phase1_new(config)  # 变异：链外断点降级从头跑（#418）\n"
+        "        raise ValueError(\n"
+        '            f"阶段 1 断点节点 {last_node!r} 不在所选链上"\n',
+        ("tests/test_chain_cut_rerun_418.py"
+         "::test_wizard_resume_refuses_a_checkpoint_outside_the_selected_chain",),
+        "向导链外断点被降级成从头跑＝整链重付且只留一句提示——"
+        "「向导拒绝」这条守卫必须咬住（#418）",
+    ),
 )
 
 

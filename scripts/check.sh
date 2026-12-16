@@ -196,6 +196,11 @@ FAST_TESTS=(
   # 链、skipped/failed/waiting_checkpoint 真信号）三面都是走假管线的秒级守卫——
   # #418 切「所选链」后如果这里钉死链常量，这条当场红。
   tests/test_progress_nodes.py
+  # 重跑计划与节点截断续跑切链（#418 / spec #414 共享章）：计划面（所选链现推、无判据
+  # 回退旧链、落链外拒绝）、续跑面（stage1_resume 链外 unknown_node）与执行面
+  # （假管线 revise 的应跑总数取重跑切片）——#416 的跨票约束在这里兑现，慢一档就
+  # 退化成「全量才跑到」（#370 同族）。
+  tests/test_chain_cut_rerun_418.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

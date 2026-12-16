@@ -1502,7 +1502,7 @@ def _offer_resume(config: Config) -> SessionState | None:
 
 def _resume_stage1(config: Config, session: SessionState) -> SessionState | None:
     """阶段 1 中断续跑：从上次最后一个完成节点的下一阶段继续。"""
-    from ..graph.pipeline import _STAGE1_CHAIN
+    from ..graph.pipeline import _stage1_chain_for
     from ..step_machine import (
         RESUME_EXHAUSTED,
         RESUME_NO_CHECKPOINT,
@@ -1513,15 +1513,22 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
     progress = session.stage_state.get("_progress") or {}
     last_node = str(progress.get("last_completed_node", ""))
     # 起点判定只在步骤机里算一份：向导与后续执行器共用它，才不会各算一次、慢慢算出
-    # 不同的落点（本仓「同一个契约两处口径」的老形态）。
-    resume = stage1_resume(_STAGE1_CHAIN, last_node)
+    # 不同的落点（本仓「同一个契约两处口径」的老形态）。链按所选链现推（#418）：
+    # 新主干会话的断点要在新链上判，钉死旧链会把新链断点误报成「不在链上」、
+    # 静默从头重跑整条链——已完成节点被重付而没人报错。
+    resume = stage1_resume(tuple(_stage1_chain_for(session.brief)), last_node)
     if resume.reason == RESUME_NO_CHECKPOINT:
         print("[提示] 会话没有记录阶段 1 断点位置，从头开始跑。")
         # 直接走阶段 1 全新跑法
         return _phase1_new(config)
     if resume.reason == RESUME_UNKNOWN_NODE:
-        print(f"[提示] 上次完成节点 {last_node} 不在阶段 1 链里，从头开始。")
-        return _phase1_new(config)
+        # 链外断点必须大声拒绝（#418）：静默 ``_phase1_new`` 从头跑会把已完成
+        # 节点的 LLM 调用整链重付、且只留一句轻描淡写的提示——与执行面同一口径：
+        # 抛错点名，调用方（向导主循环）据此停住，不替用户把一册脏会话跑成新会话。
+        raise ValueError(
+            f"阶段 1 断点节点 {last_node!r} 不在所选链上"
+            f"（所选链：{' → '.join(_stage1_chain_for(session.brief))}）："
+            "拒绝从头重付整条链——会话文件与所选链对不上，请先核对会话状态。")
     brief = session.brief
     generation_dir = session.directory
     model = agents = None
@@ -2151,7 +2158,9 @@ def _user_revision_loop(state: dict, generation_dir: Path, brief: Brief, config:
             layer = _ask_revision_layer() if allow_setting_layers else LAYER_FRAME
             spec = LAYER_SPECS.get(layer)
             if spec is not None:
-                plan = stage1_rerun_plan(layer, mode=brief.mode)
+                # 计划按所选链现推（#418）：确认门念的步数与替换集必须与实际
+                # 会跑的那条链同源；无判据的旧链会话走回退口径，行为一字不变。
+                plan = stage1_rerun_plan(layer, mode=brief.mode, brief=brief)
                 if not _confirm_setting_rerun(plan, mode=brief.mode):
                     # 拒绝＝不跑也不留痕（票面 AC-3）：不记这条、不推轮次、不写台账——
                     # 只有内存里的这条意见被丢掉，产物一个字节都没变。
