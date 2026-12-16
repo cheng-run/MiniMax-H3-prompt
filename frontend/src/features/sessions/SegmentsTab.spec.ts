@@ -388,10 +388,9 @@ describe('SegmentsTab 换一段（#258）', () => {
     expect(wrapper.text()).not.toContain('正在准备本段按需词')
   })
 
-  // 意见入口（#398 / spec #394）：只挂在导演台的已通过段。ref 的换一段只换视频、
-  // 不动段词，后端对带意见的 ref 请求回 409 `segment_resubmit_unsupported`，所以
-  // 界面也不摆一个必然失败的入口。
-  it('导演台的已通过段出现意见输入框，未通过段与 ref 不出现', () => {
+  // 意见入口（#398 导演台；#425 ref）：挂在已通过段，空意见走「换一段」、带意见走改词。
+  // #425 之前 ref 只换视频、后端对带意见回 409，界面不摆入口；本票起 ref 两档同端点分流。
+  it('导演台与 ref 的已通过段出现意见输入框，未通过段与 base 不出现', () => {
     const passed = mountTab({
       mode: 'director',
       segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
@@ -408,7 +407,57 @@ describe('SegmentsTab 换一段（#258）', () => {
       mode: 'ref',
       segments: [makeSegment({ status: 'passed' })],
     })
-    expect(ref.find('[data-feedback]').exists()).toBe(false)
+    expect(ref.find('[data-feedback]').exists()).toBe(true)
+
+    const base = mountTab({
+      mode: 'base',
+      segments: [makeSegment({ status: 'passed' })],
+    })
+    expect(base.find('[data-feedback]').exists()).toBe(false)
+  })
+
+  it('ref 带意见提交走改词路径：请求体带 feedback，提示只废本段（#425）', async () => {
+    let body: unknown = null
+    server.use(
+      http.post(reopenUrl, async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json(makeJob({ kind: 'ref_rewrite' }))
+      }),
+    )
+
+    const wrapper = mountTab({
+      mode: 'ref',
+      segments: [makeSegment({ status: 'passed' })],
+    })
+    await wrapper.find('[data-feedback]').setValue('把猫改成伸懒腰')
+    await reopenButton(wrapper).trigger('click')
+    await settle()
+
+    expect(body).toEqual({ feedback: '把猫改成伸懒腰' })
+    expect(wrapper.text()).toContain('正在按你的意见改写本段提示词')
+    expect(wrapper.text()).toContain('只换画面正文')
+    // ref 改词不重打包、不级联：文案绝不能出现导演台那套「重新打包」。
+    expect(wrapper.text()).not.toContain('重新打包')
+  })
+
+  it('ref 空意见提交只换视频：不带请求体（#425 第二档）', async () => {
+    let body = 'unset'
+    server.use(
+      http.post(reopenUrl, async ({ request }) => {
+        body = await request.text()
+        return HttpResponse.json(makeItem({ status: 'pending', segment_index: 1 }))
+      }),
+    )
+
+    const wrapper = mountTab({
+      mode: 'ref',
+      segments: [makeSegment({ status: 'passed' })],
+    })
+    await reopenButton(wrapper).trigger('click')
+    await settle()
+
+    expect(body).toBe('')
+    expect(wrapper.text()).not.toContain('按意见改写')
   })
 
   it('空意见提交走现行换一段：不带请求体，提示沿用现行准备文案', async () => {

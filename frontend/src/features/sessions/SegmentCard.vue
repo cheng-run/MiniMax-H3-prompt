@@ -43,6 +43,9 @@ const props = defineProps<{
   // 路线能力（D7 §5.5 / #258；D8 §11 / #265）：ref 与导演台的已通过段都能「换一段」，
   // base 不开这条边（中间段换掉会断掉下一段的帧锚）。
   canResubmit: boolean
+  // 是否 ref 路线（#425）：ref 两档同端点——空意见只换视频、带意见只换画面正文。
+  // 意见入口的放行条件住在父组件的 mode 上（组件不按 mode 字符串再分叉一遍）。
+  isRef?: boolean
   // 导演台换段是**级联**：服务端作废第 N..末段并删缓存，随后起段任务重生成按需词，
   // 这次没有待办可立刻返回。前端据此给一句「在准备」而不是等一个不存在的待办。
   isDirector: boolean
@@ -107,9 +110,9 @@ function shotsLabel(shots: number[] | undefined): string {
 // 作废。重交后照样重过双闸门。base 走不到这里（按钮不渲染，服务端也会 409）。
 const reopening = ref(false)
 const reopenError = ref<string | null>(null)
-// 意见原话（#398）：只在导演台已通过段出现。留空＝现行原词重掷；填写＝带意见改词。
-// ref 的换一段只换视频、不动段词，后端对带意见的 ref 请求回 409，所以入口按
-// isDirector 收起，不在 ref 上摆一个必然失败的键。
+// 意见原话（#398 导演台；#425 ref）：已通过段出现。留空＝现行原词重掷；
+// 填写＝带意见改词（只换画面正文、保留面逐字保留）。导演台只废波及段、ref 只废本段，
+// 文案按路线分开（``isRef``）——两档在同一端点上，后端按 feedback 是否非空分流。
 const feedback = ref('')
 // 改词是后台 job：POST 只拿到 job 摘要，成败要等后续快照里的同一 job_id。这两个
 // 本地量只做「自己提交的那轮 job 的认领与提示」，不是新的业务状态——段状态仍只
@@ -126,7 +129,10 @@ const preparingHint = computed(() => {
   if (rewriting.value) {
     // 票面字面「正在按你的意见改写本段提示词」原样给用户；后半句让「按意见改写」
     // 这个短语也出现在文案里（AC 明确要求含这四个字），并说明这段时间在干什么。
-    return '正在按你的意见改写本段提示词…按意见改写需要几分钟，完成后会重新打包并挂出本段视频待办。'
+    // ref 改词不重打包、不级联（#425）：完成后只废本段并挂新视频待办，文案据此分开。
+    return props.isRef
+      ? '正在按你的意见改写本段提示词…按意见改写需要几分钟，只换画面正文，完成后只重交本段视频。'
+      : '正在按你的意见改写本段提示词…按意见改写需要几分钟，完成后会重新打包并挂出本段视频待办。'
   }
   return props.directorMode === 'i2v'
     ? '正在重出本段按需词…只会作废本段，其余段仍算通过。完成后会挂出本段视频待办。'
@@ -155,7 +161,10 @@ async function reopen(): Promise<void> {
       // 带意见走改词 job：响应是 job 摘要（ActionItemOut 带 item_id，不会混淆）。
       rewriteJobId.value = result.job_id
     }
-    preparing.value = props.isDirector
+    // 导演台空意见也要等段任务重生成按需词（提示「正在准备」）；ref 带意见改词的
+    // 后台 job 结束前段保持已通过，也要挂改写提示——两条都是 rewriting 驱动，
+    // preparing 只管空意见那条路（#425：ref 意见入口放开后同口径）。
+    preparing.value = props.isDirector || rewriting.value
     emit('refresh')
   } catch (error) {
     rewriting.value = false
@@ -371,9 +380,12 @@ async function submitVideo(): Promise<void> {
         {{ reopening ? '正在换段…' : '换一段' }}
       </Button>
     </header>
-    <!-- 意见入口（#398 / spec #394）：只在导演台的已通过段出现。留空＝现行「换一段」
-         原词重掷；填写＝改词 job。未通过段维持交视频路径，ref 不摆这条边（后端回 409）。 -->
-    <label v-if="canResubmit && segment.status === 'passed' && isDirector" class="field feedback">
+    <!-- 意见入口（#398 导演台；#425 ref）：在已通过段出现。留空＝现行「换一段」
+         原词重掷；填写＝改词 job。ref 与导演台同端点、按 feedback 分流（#425）。 -->
+    <label
+      v-if="canResubmit && segment.status === 'passed' && (isDirector || isRef)"
+      class="field feedback"
+    >
       <span>对这段成片的意见（留空＝原词重掷，填写＝按意见改词）</span>
       <textarea
         v-model="feedback"

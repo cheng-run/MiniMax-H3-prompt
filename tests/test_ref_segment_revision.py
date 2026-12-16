@@ -16,7 +16,12 @@ from __future__ import annotations
 
 import pytest
 
-from minimax_h3_prompt.ref_segments import revise_ref_segment_body
+from minimax_h3_prompt.ref_segments import (
+    REF_REWRITE_PRESERVED_SECTIONS,
+    RefRewritePreservationError,
+    assert_ref_rewrite_preserved,
+    revise_ref_segment_body,
+)
 from minimax_h3_prompt.segment_planner import SegmentPlan
 from minimax_h3_prompt.segment_prompts import (
     assemble_ref_segment,
@@ -24,7 +29,7 @@ from minimax_h3_prompt.segment_prompts import (
     render_ref_segment_annotations,
     split_ref_segment_detailed,
 )
-from minimax_h3_prompt.tools.h3_validator import split_ref_sections
+from minimax_h3_prompt.tools.h3_validator import REF_SECTIONS, split_ref_sections
 
 _PLAN = SegmentPlan(
     index=0, start_s=0, end_s=10,
@@ -219,3 +224,73 @@ def test_revision_rejects_empty_output():
     """空产出＝没改成，抛错（不许把空正文拼成一段没画面的提示词）。"""
     with pytest.raises(ValueError):
         revise_ref_segment_body(_segment_text(), "随便改改", _StubLLM("   "))
+
+
+# ---------------------------------------------------------------------------
+# 保留面逐字断言（#425）：只换正文，五节＋锁死声明逐字保留，动了点名哪一块
+# ---------------------------------------------------------------------------
+
+def test_preserved_sections_derive_from_validator_section_table():
+    """保留面清单从校验器六节表派生（#425）：正文是唯一可写节，其余五节进入
+    保留面——校验器加一节时这里自动跟，不另抄一份五节清单（抄一份就会静默漏）。"""
+    assert set(REF_REWRITE_PRESERVED_SECTIONS) == (
+        set(REF_SECTIONS) - {"detailed_description"})
+    assert "detailed_description" not in REF_REWRITE_PRESERVED_SECTIONS
+
+
+def test_preserved_assertion_passes_when_only_the_body_changes():
+    """只有画面正文不同 → 不响：断言拦的是保留面，不是「改了就拒」。"""
+    old = _segment_text()
+    new = _segment_text(_BODY.replace("raising the jar", "lowering the jar onto the table"))
+    assert_ref_rewrite_preserved(old, new)
+
+
+@pytest.mark.parametrize("section", [
+    "subject_definitions", "retention_analysis",
+    "overall_soundscape", "non_diegetic_music",
+])
+def test_preserved_assertion_rejects_each_preserved_section(section):
+    """任一保留节动正文 → 点名那一节拒写（#425）：逐节改坏才测得出「哪一块
+    没被断言守着」——只测一节会让漏掉另一节的清单假绿。summary 单独钉正文
+    （下一条），因为它的比对口径要归一任务前缀重拼的空格差。"""
+    old = _segment_text()
+    tampered = old.replace(
+        split_ref_sections(old)[section].strip(), "被顺手改掉的一节。", 1)
+    assert tampered != old, "构造的改动没生效"
+    with pytest.raises(RefRewritePreservationError) as exc:
+        assert_ref_rewrite_preserved(old, tampered)
+    assert exc.value.changed_sections == (section,)
+    assert section in str(exc.value)
+
+
+def test_preserved_assertion_summary_compares_body_not_task_prefix():
+    """summary 比对正文、不比任务前缀重拼（#425）：原文无前缀、拼装后补
+    默认前缀「[reference generation]」是合法改词的正常形态——整节原文
+    比对会把每次合法改词都判成动了保留面（fixture「segment」→
+    「[reference generation] segment」实测）。正文被改仍须点名拒写。"""
+    old = _segment_text()  # summary 带 [reference generation] 前缀
+    re_prefixed = old.replace(
+        "[reference generation] The girl sets the jar down.",
+        "The girl sets the jar down.")
+    assert re_prefixed != old, "构造的改动没生效"
+    assert_ref_rewrite_preserved(old, re_prefixed)
+
+    tampered_body = old.replace(
+        "The girl sets the jar down.", "The girl puts the jar back.")
+    with pytest.raises(RefRewritePreservationError) as exc:
+        assert_ref_rewrite_preserved(old, tampered_body)
+    assert exc.value.changed_sections == ("summary",)
+
+
+def test_preserved_assertion_rejects_a_tampered_locked_declaration():
+    """正文里的锁死声明被改 → 点名「detailed_description（锁死声明）」拒写
+    （#425）：声明是段间衔接的对照物，改它就要级联改下一段——静默放行会让
+    用户拿着自相矛盾的词去生成。"""
+    old = _segment_text()
+    tampered = old.replace(
+        "This segment ends with the jar rests on the wooden table.",
+        "This segment ends with the jar already put down.")
+    assert tampered != old, "构造的改动没生效"
+    with pytest.raises(RefRewritePreservationError) as exc:
+        assert_ref_rewrite_preserved(old, tampered)
+    assert exc.value.changed_sections == ("detailed_description（锁死声明）",)

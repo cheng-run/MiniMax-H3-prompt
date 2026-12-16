@@ -91,7 +91,7 @@ from .segment_prompts import (
     validate_ref_segment,
     write_ref_segment_v2,
 )
-from .tools.h3_validator import split_ref_sections, validate_ref
+from .tools.h3_validator import REF_SECTIONS, split_ref_sections, validate_ref
 from .workflow_config import DEFAULT_REFS_PER_SEGMENT, workflow_settings
 
 def is_single_segment_route(total_s: float) -> bool:
@@ -1240,6 +1240,82 @@ REF_SEGMENT_FEEDBACK_HEAD = "【改写意见】"
 # 否则成本表上分不清哪笔钱花在「重写正文」上（这一段是用户按键才发生的，最该看得见）。
 REF_SEGMENT_REVISER_ROLE = "role_ref_segment_reviser"
 
+# 带意见改词时只允许动的节（#425）：画面正文是六节里唯一可写的，其余五节进入
+# 保留面，这个划分直接从校验器 REF_SECTIONS 派生（正文节名取
+# detailed_description 这一官方节名，唯一字面量）——再抄一份五节清单的话，校验器
+# 加一节时这里会静默漏掉一节，等于「只许动正文」被偷偷放宽一格。
+_REF_REWRITE_EDITABLE_SECTION = "detailed_description"
+REF_REWRITE_PRESERVED_SECTIONS: tuple[str, ...] = tuple(
+    section for section in REF_SECTIONS if section != _REF_REWRITE_EDITABLE_SECTION)
+
+
+class RefRewritePreservationError(ValueError):
+    """带意见改词动了保留面（#425）：信息带在错上——哪一块被改、原内容是什么。
+
+    为什么要单列一个类型而不是复用裸 ValueError：工作台执行体要靠它区分
+    「保留面被改（代码摆在错码里，失败文案点名节名）」与「调用失败/空产出」，
+    复用裸异常就得在调用方再猜一遍。`changed_sections` 就是失败文案的原料：节名
+    从 REF_SECTIONS 派生、逐节比对出来的，不由人手抄清单拼出来。
+    """
+
+    def __init__(self, changed_sections: Sequence[str]) -> None:
+        self.changed_sections = tuple(changed_sections)
+        super().__init__(
+            "带意见改词动了保留面（只许换画面正文）："
+            + "、".join(self.changed_sections)
+            + "——定义块、摘要、两条音轨与锁死声明必须逐字保留，"
+            "改动即拒、不静默覆盖（#425）")
+
+
+def _preserved_section_text(section: str, sections: dict[str, str]) -> str:
+    """一节保留面的比对文本（#425）：summary 比对去任务前缀之后的正文。
+
+    为什么 summary 只比正文、不比整节原文：组装器 ``assemble_ref_segment``
+    把 ``[任务类型]`` 前缀与正文重拼时既可能补默认前缀（原文「segment」变
+    「[reference generation] segment」），也可能重拼空格——那是拼装口径的
+    重拼，不是模型动了摘要。拿整节原文比对会把每次合法改词都判成「动了
+    保留面」（fixture 实测）。任务前缀本身归组装器口径（官方格式要求带
+    前缀），不在保留面之列——保留面守的是摘要正文不被顺手改掉。
+    """
+    raw = str(sections.get(section, "")).strip()
+    if section != "summary":
+        return raw
+    _task, body = split_task_type(raw)
+    return body
+
+
+def assert_ref_rewrite_preserved(before: str, after: str) -> None:
+    """断言改词前后保留面逐字一致（#425）：动了哪一块就点名哪一块。
+
+    改词的合格结果只许在画面正文节不同；subject_definitions、summary、
+    retention_analysis、overall_soundscape、non_diegetic_music 五节与正文里
+    的锁死声明（时间轴注记＋起止状态两句）都必须逐字不变——模型顺手「优化」
+    定义块或把末态句改了，就是把相邻段的衔接画蛇添足（与相邻段的末态是同一
+    瞬间的同一画面），静默覆盖会让用户拿着自相矛盾的词去生成。
+
+    锁死声明的逐字判据不另写一份：`split_ref_segment_detailed` 首行切点与
+    `assert_locked_annotations_intact` 已是同一套口径（#56），这里只决定
+    「拿哪一份原文比」——声明取改词前那一份，改后正文里若出现与它不同的注记
+    类句子即判动过（模型照抄一份原样无害，改过的才响）。本函数收口成一个门，
+    工作台与向导两处改词入口共用同一判据，不各写一份比对。
+    """
+    before_sections = split_ref_sections(before)
+    after_sections = split_ref_sections(after)
+    changed = [
+        section for section in REF_REWRITE_PRESERVED_SECTIONS
+        if _preserved_section_text(section, before_sections)
+        != _preserved_section_text(section, after_sections)
+    ]
+    locked_before, _body_before = split_ref_segment_detailed(
+        before_sections.get(_REF_REWRITE_EDITABLE_SECTION, ""))
+    try:
+        assert_locked_annotations_intact(
+            after_sections.get(_REF_REWRITE_EDITABLE_SECTION, ""), locked_before)
+    except ValueError:
+        changed.append(_REF_REWRITE_EDITABLE_SECTION + "（锁死声明）")
+    if changed:
+        raise RefRewritePreservationError(changed)
+
 
 def build_ref_segment_revision_request(*, body: str, locked: str, feedback: str) -> str:
     """「修改提示词」的请求文本（纯函数，返回字符串即契约）。
@@ -1314,7 +1390,7 @@ def revise_ref_segment_body(old_text: str, feedback: str, llm) -> str:
     if not new_body:
         raise ValueError("改写结果为空（只剩锁死声明）")
     task_type, summary_body = split_task_type(sections.get("summary", ""))
-    return assemble_ref_segment(
+    rewritten = assemble_ref_segment(
         subject_definitions=sections.get("subject_definitions", ""),
         retention_analysis=sections.get("retention_analysis", ""),
         task_type=task_type or _task_type_of(sections),
@@ -1324,6 +1400,11 @@ def revise_ref_segment_body(old_text: str, feedback: str, llm) -> str:
         non_diegetic_music=sections.get("non_diegetic_music", ""),
         annotations=locked,
     )
+    # 保留面是机器断言不是客套（#425）：组装器原样取回五节是第一道，这里再对
+    # 「改词前原文 vs 拼装结果」逐节比对一遍并点名哪一块动过——组装器将来若
+    # 在某一节上偷偷归一（比如 summary 前缀重拼），这一道当场红而不是静默漂。
+    assert_ref_rewrite_preserved(old_text, rewritten)
+    return rewritten
 
 
 def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path,

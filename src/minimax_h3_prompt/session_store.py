@@ -106,6 +106,9 @@ FRAME_SUBMISSION_KEY = "_frame_submission"
 # 长期留着会让下一次无关唤醒把旧意见当新意见再改一轮。键名字面量在本模块
 # ``DIRECTOR_REWRITE_FEEDBACK_KEY`` 一处声明，``api.jobs`` 引用同一常量。
 DIRECTOR_REWRITE_FEEDBACK_KEY = "_director_rewrite_feedback"
+# ref 带意见改词交接键（#425）：与导演台键同形态、另立一把——复用同一键会让一条
+# 路线的意见被另一条路线的收尾误摘（带意见的失败文案会点错是哪一段的意见没了）。
+REF_REWRITE_FEEDBACK_KEY = "_ref_rewrite_feedback"
 
 _STATE_KEYS = (
     "production_plan", "director_brief", "script",
@@ -153,6 +156,9 @@ _STATE_KEYS = (
     FRAME_SUBMISSION_KEY,
     # 带意见改词交接键（#397）：换一段受理写入、改词 job 读后即摘（理由见上方常量处）。
     DIRECTOR_REWRITE_FEEDBACK_KEY,
+    # ref 带意见改词交接键（#425）：同形态、各自摘——受理写 ref 键、ref 改词 job
+    # 读后即摘；导演台收尾只摘导演台键（理由见上方常量处）。
+    REF_REWRITE_FEEDBACK_KEY,
     # **故意不在**这里的：`director_mode`（导演台选定的生成模式，issue #101）。它是
     # ``mode``/``variant`` 的同族——路线级选择只住 brief 一份，`run_stage1` 每次从 brief
     # 现取进图 state。落一份进白名单就等于同一契约两处口径：brief 与 stage_state 一旦
@@ -219,6 +225,10 @@ PERSISTED_OUTSIDE_GRAPH: dict[str, str] = {
         "带意见改词交接键：api.jobs.JobRunner.reopen_segment 写入、"
         "api.jobs.JobRunner._execute_director_rewrite 读走，收尾（成功/失败/取消）摘掉"
         "（只在请求与后台 job 两次落盘之间有效，不参与 StateGraph 搬运；#397）"),
+    REF_REWRITE_FEEDBACK_KEY: (
+        "ref 带意见改词交接键：api.jobs.JobRunner.reopen_segment 写入、"
+        "api.jobs.JobRunner._execute_ref_rewrite 读走，收尾（成功/失败/取消）摘掉"
+        "（只换 detailed_description 画面正文、保留面逐字断言；#425）"),
 }
 
 # 资产图提示词三键（父 spec #77 / issue #80）：只属于多参路线。键名从 `graph/state.py`

@@ -2249,6 +2249,36 @@ MUTATIONS: tuple[Mutation, ...] = (
         "静默缺席（#259）",
     ),
     Mutation(
+        "ref_rewrite_preservation_skipped",
+        # 带意见改词的保留面断言被摘掉（#425）：断言函数里「changed 非空就抛」
+        # 这条条件被改成恒不抛——模型顺手改锁死末态时改词仍会落盘记账，
+        # 纯函数用例与工作台用例两条守卫面同时红（打在被测断言面本身）。
+        "src/minimax_h3_prompt/ref_segments.py",
+        "    if changed:\n"
+        "        raise RefRewritePreservationError(changed)",
+        "    if False:  # 变异：保留面断言恒不抛（#425）\n"
+        "        raise RefRewritePreservationError(changed)",
+        ("tests/test_ref_segment_revision.py::"
+         "test_preserved_assertion_rejects_a_tampered_locked_declaration",
+         "tests/test_api_segment_ref_loop.py::"
+         "test_ref_feedback_rewrite_preservation_failure_keeps_the_word_and_segment"),
+        "保留面断言摘掉＝模型改掉定义块/锁死声明静默落盘，段间衔接的对照物"
+        "与正文失同步无人拦（#425）",
+    ),
+    Mutation(
+        "ref_rewrite_feedback_entry_closed",
+        # ref 带意见入口被关回去（#425）：受理面把非空意见又打回 409，
+        # 「补带意见改词入口」这条守卫当场红（应返回 ref_rewrite job 得 409）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                if is_ref_mode(mode):\n"
+        "                    if feedback:",
+        "                if is_ref_mode(mode):\n"
+        "                    if False:  # 变异：ref 带意见入口关回（#425）",
+        ("tests/test_api_segment_ref_loop.py::"
+         "test_ref_feedback_rewrite_changes_only_the_body_and_wastes_only_this_segment",),
+        "ref 带意见入口关回＝用户有意见时只能整段重掷、画面正文改不动（#425）",
+    ),
+    Mutation(
         "mutation_anchor_drift_detected",
         "src/minimax_h3_prompt/workbench_store.py",
         '_ACTION_ITEM_INDEX_KEYS: tuple[str, ...] = ("segment_index", "asset_index")',

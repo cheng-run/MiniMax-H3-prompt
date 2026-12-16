@@ -122,6 +122,7 @@ function startFrameFor(index: number): ArtifactInfo | null {
           :start-frame-artifact="startFrameFor(segment.index)"
           :can-resubmit="canResubmit"
           :is-director="isDirector"
+          :is-ref="isRef"
           :director-mode="directorMode ?? ''"
           :jobs="jobs ?? []"
           @refresh="emit('refresh')"

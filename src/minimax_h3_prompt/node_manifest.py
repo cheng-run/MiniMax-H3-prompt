@@ -45,6 +45,8 @@ MODES_DIRECTOR = ("director",)
 MODES_SEGMENT = ("base", "ref")
 # 素材循环只在素材台账路线（ref 与导演台 r2v）里发生。
 MODES_ASSET = ("ref", "director")
+# ref 带意见改词只在 ref 路线出现（#425）：标签与导演台改词同模板、码单列。
+MODES_REF = ("ref",)
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,10 @@ _LABELS: dict[str, str] = {
     "director_tailframe": "第 {n} 段尾帧词",
     "director_finalize": "第 {n} 段收尾",
     "director_rewrite": "第 {n} 段改词",
+    # ref 带意见改词（#425）：与导演台改词同是「第 N 段改词」但标签不许重名
+    # （进度条两格长得一样用户分不清卡在哪，test_node_manifest 钉着）——用
+    # 「正文改词」点明它只换画面正文，与导演台整段改词在文案上可区分。
+    "ref_rewrite": "第 {n} 段正文改词",
     "director_pack": "打包",
     "director_delivery": "交付归档",
 }
@@ -153,6 +159,8 @@ _SKIP_WHEN: dict[str, str] = {
         "段视频收下且同步判帧通过后才跑（段循环内部收尾）",
     "director_rewrite":
         "仅用户按意见改已通过段词时出现",
+    "ref_rewrite":
+        "仅 ref 用户按意见改已通过段画面正文时出现（#425）",
 }
 
 
@@ -214,6 +222,8 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=True))
     add(_spec(jobs.SEGMENT_VALIDATE_NODE, MODES_SEGMENT, "segment", per_segment=True))
     add(_spec(jobs.SEGMENT_ASSEMBLE_NODE, MODES_SEGMENT, "segment"))
+    # ref 带意见改词（#425）：图外步、按段展开——码取 jobs 常量，与进度事件同源。
+    add(_spec(jobs.REF_REWRITE_NODE, MODES_REF, "segment", per_segment=True))
 
     # 素材循环（ref / 导演台 r2v）
     add(_spec(jobs.ASSET_WRITE_NODE, MODES_ASSET, "asset"))

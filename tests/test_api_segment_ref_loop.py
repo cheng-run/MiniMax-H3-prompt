@@ -524,6 +524,132 @@ def test_reopen_pending_segment_is_conflict(ref_app):
     assert resp.json()["code"] == "segment_not_passed"
 
 
+def _passed_ref_segment(harness, number: int = 1) -> dict:
+    """跑到第 ``number`` 段已通过（两段片：猫在第 1 段、灯在第 2 段）。
+    带意见改词两档与保留面断言共用这一前置：段已通过才有换段的资格面。"""
+    harness.to_segment_todo(18.0, (CAT, LAMP))
+    harness.submit_segment_video(number, 9.0)
+    detail = harness.wait_until(
+        lambda body: body["status"] != "running"
+        and bool([segment for segment in body["segments"]
+                  if segment["index"] == number
+                  and segment["status"] == "passed"]))
+    return detail
+
+
+def _reopen_with_feedback(harness, number: int, feedback: str):
+    return harness.client.post(
+        f"/api/v1/sessions/{harness.session_id}/segments/{number}/reopen",
+        json={"feedback": feedback})
+
+
+def test_ref_feedback_rewrite_changes_only_the_body_and_wastes_only_this_segment(ref_app, monkeypatch):
+    """带意见改词（#425）：只换画面正文、保留面逐字不动、只废本段。
+
+    桩模型按「本段画面正文」块回一段新正文——改词请求面与向导同一份
+    （``build_ref_segment_revision_request``），执行体走的是
+    ``revise_ref_segment_body`` 这一真实路径，不是另写一套拼装。"""
+    harness, _app = ref_app
+    detail = _passed_ref_segment(harness, 1)
+    assets_before = detail["segments"][0]["assets"]
+    monkeypatch.setattr(
+        model_factory, "build_chat_model",
+        lambda: _RefRewriteStub())
+    resp = _reopen_with_feedback(harness, 1, "把猫改成站在窗台上伸懒腰")
+    assert resp.status_code == 200, resp.text
+    job = harness.wait_job(resp.json()["job_id"], timeout=30.0)
+    assert job["status"] == "succeeded", job
+    assert job["kind"] == "ref_rewrite"
+
+    after = harness.detail()
+    segment = after["segments"][0]
+    # 只废本段：本段回等视频、视频引用清空；子集与提示词门面不动。
+    assert segment["status"] == "waiting_video"
+    assert segment["video_asset_id"] == ""
+    assert segment["assets"] == assets_before
+    assert segment["prompt_artifact_id"]
+    # 本段恰好一条新待办（第 2 段的待办是段循环批式挂的，不在本断言面内）。
+    todos = [item for item in after["action_items"]
+             if item["kind"] == "segment_video" and item["status"] == "pending"
+             and item["segment_index"] == 1]
+    assert [item["segment_index"] for item in todos] == [1]
+    text = harness.artifact_text("segments/segment-01.md")
+    assert "伸懒腰" in text
+    assert "segment 1 stub" not in text
+    # 下一段未通过、未被改词波及：仍在等它自己的视频，状态与引用都没被动过
+    # （「只废本段」的反面就是下游段不动——段间独立、没有帧锚级联）。
+    assert after["segments"][1]["status"] == "waiting_video"
+    ledger = harness.on_disk()
+    assert ledger["stage_state"].get("_ref_rewrite_feedback") is None
+
+
+def test_ref_empty_feedback_reopen_only_clears_the_video_reference(ref_app):
+    """「换一段」空意见档（#425 分清两档）：段词一字不动、只清视频引用。
+
+    与带意见档在触发面/失败文案上可区分：这一档点下即挂待办（无 job），
+    段词文件前后逐字一致——带意见改词的桩正文绝不该出现在这一档的盘面上。"""
+    harness, _app = ref_app
+    _passed_ref_segment(harness, 1)
+    before = harness.artifact_text("segments/segment-01.md")
+    resp = harness.client.post(
+        f"/api/v1/sessions/{harness.session_id}/segments/1/reopen")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["kind"] == "segment_video"
+    after = harness.detail()
+    assert after["segments"][0]["status"] == "waiting_video"
+    assert harness.artifact_text("segments/segment-01.md") == before
+
+
+def test_ref_feedback_rewrite_preservation_failure_keeps_the_word_and_segment(ref_app, monkeypatch):
+    """保留面被模型顺手改了 → 整轮不成立（#425）：段词保持原样、段仍已通过。
+
+    桩故意在新正文里改掉锁死末态句——``assert_locked_annotations_intact`` 与
+    ``assert_ref_rewrite_preserved`` 两道里任一一道漏了，断言面就假绿。
+    失败文案必须点名「保留面」，用户看的是哪一块被动过，不是笼统一句。"""
+    harness, _app = ref_app
+    _passed_ref_segment(harness, 1)
+    before = harness.artifact_text("segments/segment-01.md")
+    monkeypatch.setattr(
+        model_factory, "build_chat_model",
+        lambda: _RefRewriteStub(tamper_locked=True))
+    resp = _reopen_with_feedback(harness, 1, "把猫改成站在窗台上伸懒腰")
+    assert resp.status_code == 200, resp.text
+    job = harness.wait_job(resp.json()["job_id"], timeout=30.0)
+    assert job["status"] == "failed", job
+    # 失败文案点名被改的那句锁死声明（注记断言原文），不是笼统一句「改词失败」。
+    assert "This segment ends with a completely different final pose" in str(
+        job.get("detail") or "")
+    assert harness.artifact_text("segments/segment-01.md") == before
+    assert harness.detail()["segments"][0]["status"] == "passed"
+
+
+class _RefRewriteStub:
+    """带意见改词桩（#425）：按请求里的「本段画面正文」块回新正文。
+
+    ``revise_ref_segment_body`` 请求里带正文块与意见块，桩把正文块里的
+    ``segment 1 stub`` 换成新画面句——正文真的变了，但五节与锁死声明由
+    组装器原样取回。``tamper_locked`` 时顺手改掉末态声明句，用来钉
+    保留面断言那一刀（改一处保留面、删一道断言，这条用例就绿）。"""
+
+    def __init__(self, *, tamper_locked: bool = False) -> None:
+        self.tamper_locked = tamper_locked
+
+    def invoke(self, request: str, config=None):  # noqa: ANN001 - 桩签名同 DeterministicChatModel
+        from langchain_core.messages import AIMessage
+
+        body = request.replace(
+            "segment 1 stub", "the cat stretching on the windowsill 伸懒腰")
+        if self.tamper_locked:
+            # 固定段词里没有注记行（夹具形态），追加一句与锁定声明不同的末态句
+            # 冒充顺手改写——``assert_locked_annotations_intact`` 按形态正则命中
+            # 并判「不在锁定文本里」，与声明真实存在时同一条判据。
+            body += "\nThis segment ends with a completely different final pose."
+        return AIMessage(content=body)
+
+
+
+
+
 # ---------------------------------------------------------------------------
 # 路线错配
 # ---------------------------------------------------------------------------

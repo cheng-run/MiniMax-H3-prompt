@@ -183,6 +183,11 @@ FAST_TESTS=(
   # 双口径判定点「不改来源」这条边界新登记在此，整文件是秒级纯函数守卫，
   # 不挂快档就退化成「全量才跑到」（#370 同族）——故整文件挂入而非只挑一例。
   tests/test_ref_segments.py
+  # ref 带意见改词与保留面断言（#425）：纯函数逐节拒写（五节＋锁死声明各钉一例）
+  # 与工作台两档端到端——变异 ref_rewrite_* 两条打这两个文件，漏挂则退化成
+  # 「全量才跑到」（#370 同族）。
+  tests/test_ref_segment_revision.py
+  tests/test_api_segment_ref_loop.py
   tests/test_mainstream_qc_checkpoints_407.py
   # 圆桌与声音下线（#409，约 4s）：链面/盘面/出站三面机检——与 #406 同族。
   tests/test_mainstream_roundtable_sound_retired_409.py
