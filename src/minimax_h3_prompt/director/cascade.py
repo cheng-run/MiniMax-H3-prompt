@@ -23,6 +23,13 @@
 （段词/首帧词/尾帧词）在 ``fl2v_image_swap_derived`` 里扩收，只删缓存不删词等于
 让旧词继续生效，「作废」三字才落得了地。
 
+「i2v 换图两档」（#429）：同样的帧槽语义、不同的半径事实——i2v 硬切段互不引用
+（ADR 0043 决定 3），换任一段首帧图只废本段、换开场图只废开场段，两档都不级联。
+判定只住 ``i2v_image_swap_*`` 纯函数一处：开场档半径可复用 ``fl2v_image_swap_opening``
+（同一「只有第 1 段」事实，不另抄一份），段首帧档问给图契约现推首帧槽、不抄
+``hard_cut`` 字面量。派生件收录与 fl2v 同口——只收被废段自己的段词与首帧词，
+不收尾帧词（i2v 无尾帧槽），不收紧邻下一段任何文件（硬切不引用，收录即越界）。
+
 **第 N 段自己也要作废＋删**（设计只写了「第 N+1..」，这里按票面口径扩到含 N）：
 
 - 不作废 N 的通过行：陪跑按账跳过它，用户输入的「重跑第 N 段」被静默吞掉；
@@ -287,6 +294,8 @@ def fl2v_image_swap_derived(
         segment_type = segment_types.get(segment)
         if segment_type is None:
             continue
+        # 段词收录行须与 i2v ``i2v_image_swap_derived`` 的同名行可区分（#431 变异锚
+        # 唯一性）：下一行挂 fl2v 三档特有的尾帧词收录，锚点选三行连文唯一命中。
         paths.append(segment_path(directory, segment))
         if needs_first_frame_image(segment_type, mode):
             paths.append(firstframe_path(directory, segment))
@@ -345,6 +354,136 @@ def fl2v_image_swap_rerun(
     passed = ledger.passed_director_rows(directory)
     invalidated = tuple(segment for segment in ordered if segment in passed)
     note = reason or "换图：帧槽半径作废（#431）"
+    for segment in invalidated:
+        ledger.log_director_invalidate(directory, segment=segment, reason=note)
+
+    return CascadeResult(
+        from_segment=ordered[0], total_segments=total,
+        invalidated=invalidated, deleted=deleted,
+        derived_deleted=derived_deleted, follow_downstream=False)
+
+
+# ---------------------------------------------------------------------------
+# i2v 换图两档（#429）：硬切互不引用——半径恒单段，问给图契约现推首帧槽
+# ---------------------------------------------------------------------------
+
+def i2v_image_swap_opening(
+        segment_types: Mapping[int, str], *, mode: str,
+) -> tuple[int, ...]:
+    """换开场图作废的段（#429 第一档，纯函数）：只有开场段（第 1 段）。
+
+    半径事实与 fl2v 开场档同一条（「开场图是开场段的起点」），直接委托
+    ``fl2v_image_swap_opening``——另写一份 ``return (1,)`` 就是第二份口径，
+    两处各改一处迟早分家（本仓「同一语义只许一处口径」）。硬切段起点不在
+    上一段终点（ADR 0043），所以不连带任何下游段。
+    """
+    return fl2v_image_swap_opening(segment_types, mode=mode)
+
+
+def i2v_image_swap_segment_first_frame(
+        segment_types: Mapping[int, str], *, segment: int, mode: str,
+) -> tuple[int, ...]:
+    """换任一段首帧图作废的段（#429 第二档，纯函数）：只有本段。
+
+    本段首帧图是本段唯一画面来源（硬切段零依赖，ADR 0043 决定 3）——换图只废
+    本段段词与本段首帧词，不连带紧邻下一段：下一段起点是它自己的首帧词与首帧图，
+    与本段像素无关。是否真有首帧槽问 ``needs_first_frame_image`` 给图契约现推，
+    不在此抄 ``hard_cut`` 字面量（开场段同样有首帧槽，统一走这一档判定）。
+    无首帧槽的段抛 ``ValueError``——调用方翻成 422 点名「没有首帧图槽」。
+    """
+    from .frames import needs_first_frame_image
+
+    total = max(segment_types) if segment_types else 0
+    if not 1 <= segment <= total:
+        raise ValueError(
+            f"要换首帧图的段号 {segment} 不在 1..{total} 之间"
+            "（越界会把作废半径引到段表之外）")
+    segment_type = segment_types.get(segment)
+    if segment_type is None or not needs_first_frame_image(segment_type, mode):
+        raise ValueError(
+            f"第 {segment} 段（{segment_type or '未知类型'}）没有首帧图槽："
+            "这类段在本模式下不起跑于本段首帧图，换图无从作废。")
+    return (segment,)
+
+
+def i2v_image_swap_derived(
+        directory: str | Path, segments: Sequence[int], *,
+        segment_types: Mapping[int, str], mode: str) -> tuple[Path, ...]:
+    """i2v 换图两档要删的**词文件**（纯函数：只算路径，不碰磁盘，#429）。
+
+    两类，按档点名、不摊到半径外任何一段：
+
+    - **段词**（``segment_path``）：被废段的运动词按旧首帧图写的画面事实；
+    - **首帧词**（``firstframe_path``）：只在该段有首帧槽（``needs_first_frame_image``
+      现推）时收——第 1 段（opening）同样有首帧槽，但它没有独立首帧词文件
+      （``write_firstframe_prompts`` 只产段 2..N，盘上压根没有这一份）；列进来
+      只会删一个不存在的文件并误导人以为开场有这一档。
+
+    不收尾帧词：i2v 没有尾帧槽（``give_images_for`` 对 i2v 只给 ``first``），
+    收录它等于替不存在的槽位扩半径。不收下一段的任何文件：硬切互不引用，
+    「顺手连带」就是票面明文禁止的级联。
+    """
+    from .firstframe import firstframe_path
+    from .frames import needs_first_frame_image
+    from .prompts import segment_path
+
+    ordered = tuple(sorted({int(segment) for segment in segments}))
+    paths: list[Path] = []
+    for segment in ordered:
+        segment_type = segment_types.get(segment)
+        if segment_type is None:
+            continue
+        paths.append(segment_path(directory, segment))
+        if segment > 1 and needs_first_frame_image(segment_type, mode):
+            paths.append(firstframe_path(directory, segment))
+    return tuple(paths)
+
+
+def i2v_image_swap_rerun(
+        directory: str | Path, *, segments: Sequence[int],
+        segment_types: Mapping[int, str], mode: str,
+        cache_directory: str | Path | None = None,
+        reason: str | None = None) -> CascadeResult:
+    """换图两档执行（#429）：删词文件＋作废通过行，与 ``fl2v_image_swap_rerun`` 同纪律。
+
+    先校验再删、最后写作废行——校验跑完之前一个文件都不删，删除失败时一行作废
+    都不写（理由见 ``subset_cascade_rerun`` 的 docstring，这里不复述）。差别只有
+    删除面：``i2v_image_swap_derived`` 只收段词与首帧词，不收 ``subset_cascade_derived``
+    的尾帧文档与末帧导出图（i2v 无尾帧槽位，收录即越界删他段派生件）。
+
+    ``from_segment`` 记集合最小段号（空集记 0），与子集级联同一旧口径，不从它推区间。
+    """
+    ordered = tuple(sorted({int(segment) for segment in segments}))
+    if not ordered:
+        return CascadeResult(
+            from_segment=0, total_segments=max(segment_types, default=0),
+            invalidated=(), deleted=(), derived_deleted=(),
+            follow_downstream=False)
+    total = max(segment_types)
+    for segment in ordered:
+        if not 1 <= segment <= total:
+            raise ValueError(
+                f"要作废的段号 {segment} 不在 1..{total} 之间"
+                "（越界会删到段表之外的段，或让整条时间线看起来像没跑过）")
+    cache_targets = (
+        [path for segment in ordered
+         for path in cache.segment_cache_files(cache_directory, segment)]
+        if cache_directory is not None else [])
+    derived_targets = i2v_image_swap_derived(
+        directory, ordered, segment_types=segment_types, mode=mode)
+    if cache_directory is not None:
+        cache.assert_files_inside(cache_directory, cache_targets, what="缓存目录")
+    cache.assert_files_inside(directory, derived_targets, what="会话目录")
+
+    deleted = (
+        cache.delete_files_under(cache_directory, cache_targets, what="缓存目录")
+        if cache_directory is not None else ())
+    derived_deleted = cache.delete_files_under(
+        directory, derived_targets, what="会话目录")
+
+    passed = ledger.passed_director_rows(directory)
+    invalidated = tuple(segment for segment in ordered if segment in passed)
+    note = reason or "换图：帧槽半径作废（#429）"
     for segment in invalidated:
         ledger.log_director_invalidate(directory, segment=segment, reason=note)
 

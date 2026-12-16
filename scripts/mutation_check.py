@@ -4305,9 +4305,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "director_fl2v_swap_derived_keeps_segment_prompt",
         # fl2v 换图派生件收录摘掉段词（只删帧词留段词）：段词文件还在盘上，
         # 步进机下一判直接放行——本票「作废等于没发生」用例当场红。
+        # 锚点选三行连文（#429 汇合修订）：i2v 档同名收录行出现后单行锚双命中，
+        # 锚点唯一性守卫要求恰好 1 次——连文锚被测面仍是同一条收录行不跳段
+        # （见 cascade.py 注释）。
         "src/minimax_h3_prompt/director/cascade.py",
-        "        paths.append(segment_path(directory, segment))",
-        "        pass  # 变异：段词不收录（#431 点名）",
+        "        paths.append(segment_path(directory, segment))\n"
+        "        if needs_first_frame_image(segment_type, mode):\n"
+        "            paths.append(firstframe_path(directory, segment))\n"
+        "        if needs_tailframe(segment_type, mode):",
+        "        pass  # 变异：段词不收录（#431 点名）\n"
+        "        if needs_first_frame_image(segment_type, mode):\n"
+        "            paths.append(firstframe_path(directory, segment))\n"
+        "        if needs_tailframe(segment_type, mode):",
         ("tests/test_director_fl2v_image_swap_redo_431.py"
          "::test_fl2v_image_swap_segment_tail_invalidates_owner_and_guided_next",),
         "段词留盘＝作废落空（步进机跳过重产）——"
@@ -4363,6 +4372,76 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_fl2v_pack_carries_only_opening_media",),
         "多段尾帧排进包＝验收面破口（用户在 UI 挂的图被预置覆盖）——"
         "「只带开场段双图」这条守卫必须咬住（#431）",
+    ),
+    Mutation(
+        "director_i2v_swap_segment_first_leaks_downstream",
+        # i2v 换某段首帧图半径外泄到下游（效仿 fl2v 尾帧档连带）：把只本段
+        # 改成连带下一段——本票三段计划 seg3 逐字节不动用例当场红（硬切不级联）。
+        # 两段计划下「只本段」与「本段起全部」在 seg2 上同值、用例观测不到
+        # 差异（#429 变异存活实测），故用例走三段。
+        "src/minimax_h3_prompt/director/cascade.py",
+        "    return (segment,)",
+        "    return tuple(sorted(s for s in segment_types if s >= segment))  # 变异：i2v 半径泄下游（#429 点名）",
+        ("tests/test_director_i2v_image_swap_firstframe_429.py"
+         "::test_i2v_swap_segment_first_invalidates_only_owner",),
+        "半径泄下游＝硬切级联、为整条尾巴重付——"
+        "「换段首帧图只废本段」这条守卫必须咬住（#429）",
+    ),
+    Mutation(
+        "director_i2v_swap_opening_keeps_segment_row",
+        # i2v 换开场图收尾不推废段行回 pending：段行还顶 passed——本票
+        # 「开场段行非 passed」断言当场红。原锚（派生件段词收录行）存活
+        # 实测（#429）：开场档词文件被步进机一跳补回盘面，摘收录行与
+        # 重写在文件存在性上同值；段行状态是唯一可观测面，故锚改收尾处
+        # （与 #431 同一执行面同一收尾，锚带 affected 上下文唯一命中）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        '                if int(row["index"]) in affected:\n                    row["status"] = SEGMENT_STATUS_PENDING',
+        '                if int(row["index"]) in affected:  # 变异：废段行不推 pending（#429 点名）\n                    pass',
+        ("tests/test_director_i2v_image_swap_firstframe_429.py"
+         "::test_i2v_swap_opening_invalidates_only_opening",),
+        "废段行留 passed＝用户以为已换、实则旧段词顶着——"
+        "「换开场图必须推废开场段行」这条守卫必须咬住（#429）",
+    ),
+    Mutation(
+        "director_i2v_swap_segment_tail_slot_accepted",
+        # i2v 会话接受 segment_tail 槽位（模式错配放行）：配对表字面量行把
+        # 尾帧槽放行给 i2v——本票「槽位错配 409」用例当场红。原锚（在
+        # segment_first 支追加放行）存活实测（#429）：该支只在槽位是
+        # segment_first 时执行，segment_tail 请求恒走不到，变异自洽错误。
+        "src/minimax_h3_prompt/api/jobs.py",
+        '                "segment_tail": ("fl2v",),',
+        '                "segment_tail": ("fl2v", "i2v"),  # 变异：尾帧槽放行 i2v（#429 点名）',
+        ("tests/test_director_i2v_image_swap_firstframe_429.py"
+         "::test_i2v_swap_rejections",),
+        "槽位错配放行＝拿错模式半径套段删词——"
+        "「槽位只对对应模式开放」这条守卫必须咬住（#429）",
+    ),
+    Mutation(
+        "director_i2v_swap_fresh_review_dropped",
+        # i2v 换图收尾不挂新鲜 pending 审批卡（旧批残留）：新首帧词会被旧
+        # resolved approve 放行直接写段词——本票 supersede 用例当场红。
+        # 锚点与 #431 同一行（同执行面同一行，两票共用同一条落点——锚点
+        # 唯一性要求全表恰好命中一次，这里命中同一行即被测面同一行，
+        # 扰动面是同一条收尾语句，两个用例各钉一面）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            items.extend(item.model_dump(mode=\"json\") for item in review_items)",
+        "            pass  # 变异：新鲜审批卡不挂（#429 点名）",
+        ("tests/test_director_i2v_image_swap_firstframe_429.py"
+         "::test_i2v_swap_supersedes_stale_approval",),
+        "新鲜卡不挂＝旧批放行新词、帧词批准门被绕过去——"
+        "「换图必须 supersede 旧批」这条守卫必须咬住（#429）",
+    ),
+    Mutation(
+        "director_i2v_firstframe_redo_drops_baseline",
+        # i2v 首帧词重出摘掉底稿（请求不再带上一版正文）：模型从白纸重写、
+        # 上一版正确部分全丢——本票真实重出语义用例当场红（底稿块不在请求里）。
+        "src/minimax_h3_prompt/director/firstframe.py",
+        '    baseline_section = ""\n    if baseline_text and str(baseline_text).strip():',
+        '    baseline_section = ""\n    if False and baseline_text and str(baseline_text).strip():  # 变异：底稿块摘掉（#429 点名）',
+        ("tests/test_director_i2v_image_swap_firstframe_429.py"
+         "::test_redo_firstframe_prompt_keeps_baseline_and_history",),
+        "底稿块摘掉＝重出从白纸重写、上一版满意部分全丢——"
+        "「首帧词重出带基线」这条守卫必须咬住（#429）",
     ),
     Mutation(
         "director_out_steps_smuggled_into_main_chain",

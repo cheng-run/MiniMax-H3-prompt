@@ -232,6 +232,10 @@ FAST_TESTS=(
   # 推离 passed＋未动段逐字不变）与旧批 supersede——端到端守卫，慢一档就退化成
   # 全量才跑到（#370 同族），故整文件挂入。
   tests/test_director_fl2v_image_swap_redo_431.py
+  # 导演台 i2v 换图两档与首帧词定向重出（#429）：两档半径双向钉（只废本段＋
+  # 未动段逐字不变）、准入拒绝三面、旧批 supersede 与真实重出带底稿语义——
+  # 端到端守卫，慢一档就退化成全量才跑到（#370 同族），故整文件挂入。
+  tests/test_director_i2v_image_swap_firstframe_429.py
   # 导演台多参入链最后一格与素材格同格（#432）：选链放行 r2v、拦截只拒不存在
   # 组合且文案从放行集派生、素材格与 ref 同一格定义——秒级判据守卫（#370 同族）。
   tests/test_director_r2v_mainstream_432.py

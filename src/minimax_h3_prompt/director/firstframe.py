@@ -135,6 +135,9 @@ FIRSTFRAME_ROUNDS_FILENAME = "firstframe-rounds.jsonl"
 # Standards）：两份字面量里改一份漏一份，工作台按旧档名放行、CLI 按新档名拒绝，同一
 # 条修订在两个入口得到两种结论。
 FIRSTFRAME_REVISION_LAYER = LAYER_FRAME
+# 重出底稿块头（#429）：与尾帧重出的 ``_REDO_BASELINE_HEAD``（tailframe.py）同款纪律——
+# 块头只住一处，守卫与留痕问它，不各抄一份字面量（抄错一份、变异锚不到就是假守卫）。
+_REDO_BASELINE_HEAD = "【当前首帧词底稿（上一版，本次重出保留其正确部分）】"
 # sidecar 里记录**首帧词自身哈希**的字段名（父 spec：原 ``segment_prompt_sha256``
 # 因「先图后词」改变了时序，语义改为记录首帧词）。不沿用旧名：尾帧 sidecar 里
 # ``segment_prompt_sha256`` 仍指本段视频词，同名不同义会在复审与续跑时互相误读。
@@ -280,16 +283,27 @@ def redo_firstframe_prompt(segment: DirectorSegment, *, llm,
     意见清单按段号取（``firstframe_revisions_for``），重出只写本段——ADR 0043 的
     段间零依赖在产词层的落点。产出失败返回 ``None``（不写半份）；轮次号已经推进，
     台账宁可多一行失败前的轮次也不回退（只增不减）。
+
+    带基线（#429）：请求由 ``write_firstframe_prompt`` 内的
+    ``build_firstframe_request`` 拼装，本函数把盘上上一版正文先读出来、以
+    ``baseline_text`` 传进去——没有底稿，意见重的只是「从上一版改哪里」这件事模型
+    读不到，会从白纸重写，用户上一版满意的部分全丢（与尾帧重出 ``redo_tailframe_prompt``
+    同一条纪律）。底稿只系本段，他段原文一字节不读不写。
     """
     resolved_model = model or load_frame_image_model()
     revisions = firstframe_revisions_for(session_dir, segment.index)
     store = _load_revision_store(session_dir)
     round_index = _next_round(store, segment.index)
     _save_revision_store(session_dir, store)
+    baseline_path = firstframe_path(session_dir, segment.index)
+    baseline_text = (
+        baseline_path.read_text(encoding="utf-8")
+        if baseline_path.is_file() else "")
     text = write_firstframe_prompt(
         segment, llm=llm, shot_table=shot_table, brief=brief,
         session_dir=session_dir, model=resolved_model, state=state,
-        revisions=revisions, revision_round=round_index)
+        revisions=revisions, revision_round=round_index,
+        baseline_text=baseline_text or None)
     if text is None:
         return None
     _log_round(session_dir, {
@@ -384,7 +398,8 @@ def window_shot_numbers(shot_table: str, start_s: float,
 def build_firstframe_request(segment: DirectorSegment,
                              shot_table: str, brief, model: str,
                              *, state: Mapping[str, object] | None = None,
-                             revisions: Iterable[dict] | None = None) -> str:
+                             revisions: Iterable[dict] | None = None,
+                             baseline_text: str | None = None) -> str:
     """只问**一帧**的请求：本段起点那一格，不要 last、不要中间节点。
 
     ``state`` 是阶段 1 的会话状态：分场剧本、人物/道具/背景设计、美术统筹、镜头
@@ -396,6 +411,11 @@ def build_firstframe_request(segment: DirectorSegment,
     逐段首帧词吸收它们，否则用户在开场首帧提的意见到第 2 段就丢了（父 spec US14）。
     ``revisions`` 是**本段自己的**意见清单（按段号隔离，重出时喂进来）；两者分开
     渲染，模型才知道哪些是「整个会话都成立」、哪些只改这一段。
+
+    ``baseline_text``（#429）：本段上一版首帧词正文（重出时的地基）。给了才拼底稿块
+    ——首产没有底稿可带，拼一块「当前底稿」空块只会让模型对着空地基猜；重出不带
+    底稿，意见重的「从上一版改哪里」模型读不到、从白纸重写（与尾帧重出同一条纪律）。
+    块头常量 ``_REDO_BASELINE_HEAD`` 只住此处一处，重出留痕与守卫都问它，不另抄一份。
     """
     # 画布／出图模型／场景词三块与关键帧节点同一份真源（节点侧是私有函数，但两边
     # 描述的是同一件事；另写一份就会各漂）。
@@ -438,6 +458,13 @@ def build_firstframe_request(segment: DirectorSegment,
             + segment_revisions)
     revision_section = ("\n\n" + "\n\n".join(revision_blocks)
                         if revision_blocks else "")
+    # 重出底稿块（#429）：上一版正文在最前面、标明「保留其正确部分」，意见块随后——
+    # 次序即语义：模型先知道地基长什么样，再知道要在哪儿动刀。首产（baseline 为空）
+    # 不拼这一块，见函数 docstring。
+    baseline_section = ""
+    if baseline_text and str(baseline_text).strip():
+        baseline_section = (
+            f"\n\n{_REDO_BASELINE_HEAD}\n{str(baseline_text).strip()}\n")
     return (
         "只生成**一张**静态生图提示词：下面这一段的**段首帧**（本段第一格画面）。\n"
         "本段是切镜段：起点不在上一段终点（换了空间或时间），所以这一帧必须按本段的\n"
@@ -451,7 +478,7 @@ def build_firstframe_request(segment: DirectorSegment,
         f"{segment.end_hook}\n"
         "（这是本段**结束时**才达到的落定画面，用来说明运动终点；段首帧要画的是"
         "这一段的**起点**，不要把完成态画进开场。）\n\n"
-        f"{design_context}{revision_section}\n\n"
+        f"{design_context}{revision_section}{baseline_section}\n\n"
         f"【本段镜头（分镜表节选）】\n{excerpt}\n\n"
         "【整片分镜表（对照用）】\n"
         f"{shot_table}\n\n"
@@ -580,7 +607,8 @@ def write_firstframe_prompt(segment: DirectorSegment, *, llm,
                             model: str | None = None,
                             state: Mapping[str, object] | None = None,
                             revisions: Iterable[dict] | None = None,
-                            revision_round: int | None = None) -> str | None:
+                            revision_round: int | None = None,
+                            baseline_text: str | None = None) -> str | None:
     """为切镜段产出段首帧词并落盘；调用失败返回 ``None``（不写半份）。
 
     正文只落正向提示词（用户说「复制给生图模型」的就是这一段）；composition /
@@ -588,6 +616,9 @@ def write_firstframe_prompt(segment: DirectorSegment, *, llm,
 
     ``revisions`` 是本段意见清单：调用方（重出）显式传入就用它，否则从按段台账
     现读——批量补缺与重出因此共用同一条注入路径，不会出现「重出带意见、批量不带」。
+    ``baseline_text``（#429）是上一版正文：重出时由 ``redo_firstframe_prompt`` 现读
+    盘上文件传入，首产恒 ``None``（没有上一版可带）。透传给 ``build_firstframe_request``
+    拼底稿块，两处签名同增同改，不在一处藏私货。
     """
     from ..agents import build_role_agents, run_agent  # noqa: PLC0415
     from ..tools.image_prompt_discipline import (  # noqa: PLC0415 - 与写词路径同层
@@ -599,7 +630,7 @@ def write_firstframe_prompt(segment: DirectorSegment, *, llm,
         revisions = firstframe_revisions_for(session_dir, segment.index)
     request = build_firstframe_request(
         segment, shot_table=shot_table, brief=brief, model=model, state=state,
-        revisions=revisions)
+        revisions=revisions, baseline_text=baseline_text)
     agents = build_role_agents(
         llm, brief.refs, brief.mode, brief.duration, brief.variant)
     raw = run_agent(agents["frame_prompt_engineer"], request)

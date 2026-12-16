@@ -1226,13 +1226,14 @@ class AssetReplaceIn(BaseModel):
 
 
 class ImageSwapIn(BaseModel):
-    """fl2v 换图三档载荷（#431）：``slot`` 选哪一档，``asset_id`` 是新图（本会话
-    已上传图片素材）。
+    """换图载荷（#431 fl2v 三档／#429 i2v 两档）：``slot`` 选哪一档，``asset_id``
+    是新图（本会话已上传图片素材）。
 
-    ``segment`` 只在 ``slot="segment_tail"`` 时必填（换哪一段的尾帧图）；开场／
-    全片终帧两档的段号由段表现推（开场恒第 1 段、终帧恒末段），带了就只能与那个
-    段号一致——另写一份段号口径会让「换终帧却点名中间段」这种错配带着明确段号
-    蒙混过关。``sha256`` 不由客户端带，服务端按盘上文件算（与同内容判据同一口径）。
+    ``segment`` 只在 ``slot="segment_tail"``／``slot="segment_first"`` 时必填
+    （换哪一段的尾帧图／首帧图）；开场／全片终帧两档的段号由段表现推（开场恒
+    第 1 段、终帧恒末段），带了就只能与那个段号一致——另写一份段号口径会让
+    「换终帧却点名中间段」这种错配带着明确段号蒙混过关。``sha256`` 不由客户端
+    带，服务端按盘上文件算（与同内容判据同一口径）。
     """
 
     slot: str
@@ -1257,10 +1258,11 @@ _IMAGE_SWAP_RESPONSES = {
     404: {"model": ProblemDetail,
           "description": "会话不存在，或新图不在本会话的素材里（problem+json）"},
     409: {"model": ProblemDetail,
-          "description": "路线不是导演台 fl2v、或会话有任务在跑"
+          "description": "路线不是导演台 fl2v／i2v（或槽位与路线不配）、"
+                         "或会话有任务在跑"
                          "（image_swap_unsupported / session_busy，problem+json）"},
     422: {"model": ProblemDetail,
-          "description": "槽位不存在（该段没有尾帧图槽）、新图非图片、"
+          "description": "槽位不存在（该段没有对应帧槽）、新图非图片、"
                          "或与现行图同内容（problem+json）"},
 }
 
@@ -1332,14 +1334,15 @@ async def replace_director_image(
     payload: ImageSwapIn,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> JobSummary:
-    """把 fl2v 的某个帧槽换成新图，按对应档半径作废词文件（#431）。
+    """把 fl2v 或 i2v 的某个帧槽换成新图，按对应档半径作废词文件（#431／#429）。
 
     与上面的素材替换（``/assets/{id}/replace``）分码、分入口：素材替换改台账正本
     并废引用段，这里改帧槽图片并按帧槽半径废段词——混进一个端点会让前端分不清
-    「换了正本」与「换了终点画面」。三档共用一个端点、一个 ``slot`` 参数：半径判据
-    （``cascade.fl2v_image_swap_*``）与执行体（``_execute_image_swap``）都只住一处，
-    开三个端点就是同一条纪律的三份副本。响应体是替换作业的摘要；替换失败的原
-    因在 job 详情里（已落盘的新图不回滚，废段可由下一次推进补写）。
+    「换了正本」与「换了帧槽画面」。五档共用一个端点、一个 ``slot`` 参数：半径判据
+    （``cascade.fl2v_image_swap_*``／``cascade.i2v_image_swap_*``）与执行体
+    （``_execute_image_swap``）都只住一处，开五个端点就是同一条纪律的五份副本。
+    响应体是替换作业的摘要；替换失败的原因在 job 详情里（已落盘的新图不回滚，
+    废段可由下一次推进补写）。
 
     准入判据与落盘顺序在 ``JobRunner.replace_director_image`` 的锁内判定，这里
     不先查一遍状态——两处判据会在并发下各说各话。

@@ -394,6 +394,12 @@ _BRANCH_DIRECTOR_TAILFRAME_REVIEW = (
 # 之一，另一触发面是 ``replace_director_image`` 专用端点（见该方法）。
 _BRANCH_DIRECTOR_SEGMENT_TAILFRAME = (
     step_machine.ACTION_DIRECTOR_SEGMENT_TAILFRAME)
+# 第六个四分之三去向（#429 i2v 换图第二档）：段首帧图交回卡。与尾帧卡同形——
+# 卡只在段已成片、用户明确要换图时由前端发起；裁定支在锁内 ``_decide`` 落新图并按
+# 帧槽半径只作废本段，随后起同一条换图作业执行面（``_run_image_swap``，与专用端点
+# 同一触发面形态）。两卡分 kind：事件与回显必须能分清「换首帧图」与「换尾帧图」。
+_BRANCH_DIRECTOR_SEGMENT_FIRSTFRAME = (
+    step_machine.ACTION_DIRECTOR_SEGMENT_FIRSTFRAME)
 # 第七个去向（D8 §12 / #266）：交付归档。它有自己的同步校验（包段数/成片宽高），
 # 过了才起 job；与其他交图分支不同，这一支的 job kind 是 ``delivery``。
 _BRANCH_DIRECTOR_DELIVERY = step_machine.ACTION_DIRECTOR_DELIVERY
@@ -1711,31 +1717,37 @@ class JobRunner:
         segment: int | None = None, confirm_aspect_mismatch: bool = False,
         idempotency_key: str | None = None,
     ) -> tuple[JobSummary, bool]:
-        """把 fl2v 的某个帧槽换成新图，按对应档半径作废词文件（#431 三档共用）。
+        """把 fl2v／i2v 的某个帧槽换成新图，按对应档半径作废词文件（#431 三档／#429 两档共用）。
 
         这是循环**之外**的粗动作，与循环内交图（开场图卡／段图卡）分码、分入口：
-        作废面不在受理时反查，而是受理时按 ``cascade.fl2v_image_swap_*`` 纯函数
-        现算半径（开场→第 1 段、段尾帧→本段＋紧邻下一引导段、终帧→末段），
-        执行体当场删词（见 ``_execute_image_swap``）。触发面与作废面同理分开写：
-        触发面＝锁内落新图（``store_director_still`` 写回同一落点）；
+        作废面不在受理时反查，而是受理时按 ``cascade.fl2v_image_swap_*``／
+        ``cascade.i2v_image_swap_*`` 纯函数现算半径（fl2v：开场→第 1 段、段尾帧
+        →本段＋紧邻下一引导段、终帧→末段；i2v：开场→第 1 段、段首帧→只本段，
+        硬切不级联），执行体当场删词（见 ``_execute_image_swap``）。触发面与作废
+        面同理分开写：触发面＝锁内落新图（``store_director_still`` 写回同一落点）；
         作废面＝纯函数半径，执行体只照单删词。
 
-        三档共用一个入口、一个 ``slot`` 枚举（``opening``／``segment_tail``／
-        ``film_end``），不另开三个端点：半径判据在 cascade 一处、执行体一处，
-        前端只多一个槽位参数；开三端点会让同一纪律出现三份副本（本仓
-        「同一语义只许一处口径」）。开场／终帧两档复用 ``_accept_director_start_image``
+        五档共用一个入口、一个 ``slot`` 枚举（``opening``／``segment_tail``／
+        ``film_end``／``segment_first``），不另开五个端点：半径判据在 cascade
+        一处、执行体一处，前端只多一个槽位参数；另开端点会让同一纪律出现多份
+        副本（本仓「同一语义只许一处口径」）。模式错配（槽位与路线对不上）回
+        ``image_swap_unsupported`` 点名路线——槽位存在性只问该路线自己的给图
+        契约，不另抄模式字面量表。开场／终帧两档复用 ``_accept_director_start_image``
         的落盘口（画幅预检／落点词干同一份，不另写一份）；段尾帧档走
-        ``store_director_still(..., END_STEM, segment=N)`` 自己这一格。
+        ``store_director_still(..., END_STEM, segment=N)`` 自己这一格；段首帧档
+        走 ``store_director_still(..., START_STEM, segment=N)`` 并记 sidecar。
 
         准入判据（按序，失败文案全部点名槽位与判定依据）：
 
-        1. 只对导演台 fl2v、且已定稿（plan 在盘上）——主流与否不挡：旧链 fl2v
-           同样有帧槽，换图半径与双批门无关；非 fl2v 回 ``image_swap_unsupported``；
+        1. 只对导演台 fl2v（开场／段尾帧／全片终帧三档）与 i2v（开场／段首帧
+           两档）、且已定稿（plan 在盘上）——主流与否不挡：旧链同样有帧槽，
+           换图半径与（双）批门无关；模式外回 ``image_swap_unsupported``；
         2. 会话忙（有任务在跑）回 ``session_busy``：换图要删词文件，与正在写的
            段词同写一个目录，并发下去会互相覆盖（与 ``replace_director_asset``
            同一判据）；
-        3. 槽存在性：段尾帧档要求该段有尾帧槽（``needs_tailframe``），无槽回
-           422 ``frame_invalid`` 点名段型——这是「图放错了位置」，不是路线错配；
+        3. 槽存在性：段尾帧档要求该段有尾帧槽（``needs_tailframe``）、段首帧档
+           要求该段有首帧槽（``needs_first_frame_image``），无槽回 422
+           ``frame_invalid`` 点名段型——这是「图放错了位置」，不是路线错配；
            开场／终帧两档的槽由落盘口径现推（开场首帧总在第 1 段、终帧总在末段）；
         4. 同内容不是替换：新图字节与槽内现行图字节相同回 422
            ``asset_image_invalid`` 并点名槽位——「换了个一模一样的图」只会触发无谓
@@ -1757,20 +1769,39 @@ class JobRunner:
             if loaded is None:
                 raise RuntimeError(f"会话文件读不到：{session_id}")
             brief = loaded.brief
-            if not (is_director_mode(brief.mode)
-                    and str(brief.director_mode) == "fl2v"):
+            director_mode = str(brief.director_mode or "")
+            # 槽位与路线配对表只住这里一处（五档）：开场档两模式共有、终帧只 fl2v、
+            # 段尾帧只 fl2v、段首帧只 i2v——配错回 409 点名当前路线，不默默落到
+            # 别的模式的半径上（拿 fl2v 半径套 i2v 段就是越界删词）。
+            _slot_modes = {
+                "opening": ("fl2v", "i2v"),
+                "segment_tail": ("fl2v",),
+            }
+            if slot == "film_end":
+                _slot_modes[slot] = ("fl2v",)
+            elif slot == "segment_first":
+                _slot_modes[slot] = ("i2v",)
+            if not is_director_mode(brief.mode) or director_mode not in ("fl2v", "i2v"):
                 raise ImageSwapUnsupported(
-                    "fl2v 换图三档只对导演台 fl2v 开放：开场首帧、段尾帧图与"
-                    "全片终帧图是 fl2v 的帧槽（给图契约 ``give_images_for``），"
+                    "换图只对导演台 fl2v（开场／段尾帧／全片终帧三档）与 i2v"
+                    "（开场／段首帧两档）开放：开场首帧、段首帧图、段尾帧图与"
+                    "全片终帧图是两条路线的帧槽（给图契约 ``give_images_for``），"
                     "其余模式没有可换的帧槽。"
                     f"当前是 {brief.mode}/{brief.director_mode}。")
+            allowed_modes = _slot_modes.get(slot)
+            if allowed_modes is not None and director_mode not in allowed_modes:
+                raise ImageSwapUnsupported(
+                    f"槽位 {slot} 只对导演台 {'/'.join(allowed_modes)} 开放："
+                    f"当前是 {brief.mode}/{director_mode}，该槽位在这一模式下"
+                    "不存在（给图契约无此槽位），换图无从作废。")
             if loaded.status == step_machine.STATUS_RUNNING:
                 raise SessionBusy("会话有任务在跑，等它停下再换图。")
             from ..director import cascade as _cascade
             from ..director.aspect import image_size
             from ..director.aspect_flow import segment_still_aspect_message
+            from ..director.frames import needs_first_frame_image
             from ..director.pack import (
-                END_STEM, end_still, film_end_still, start_still,
+                END_STEM, START_STEM, end_still, film_end_still, start_still,
             )
             from ..director.planning import plan_path, read_plan_json
             from ..director.tailframe import needs_tailframe
@@ -1781,9 +1812,11 @@ class JobRunner:
             except (OSError, ValueError) as exc:
                 raise FrameInvalid(
                     f"导演台段表读不回来，无法换图：{exc}") from exc
-            if str(plan.mode) != "fl2v":
+            plan_mode = str(plan.mode)
+            if plan_mode != director_mode:
                 raise ImageSwapUnsupported(
-                    f"段表模式是 {plan.mode}，不是 fl2v：换图三档只对 fl2v 开放。")
+                    f"段表模式是 {plan_mode}，与会话模式 {director_mode} 不一致："
+                    "换图只对与会话同模式的段表开放（拿错表换图会把半径落到错段上）。")
             segment_types = {
                 int(seg.index): str(seg.type) for seg in plan.segments}
             total = max(segment_types)
@@ -1793,8 +1826,14 @@ class JobRunner:
                         "开场图槽位只对应第 1 段（segment 不必带，带了也只能是 1）。"
                         f"收到 segment={segment}。")
                 number = 1
-                affected = _cascade.fl2v_image_swap_opening(
-                    segment_types, mode=str(plan.mode))
+                # 开场半径两模式同一事实（只有第 1 段）：i2v 经 ``i2v_image_swap_opening``
+                # 委托同一纯函数，不在这里分叉成两份返回——模式分流只认 plan.mode。
+                if plan_mode == "i2v":
+                    affected = _cascade.i2v_image_swap_opening(
+                        segment_types, mode=plan_mode)
+                else:
+                    affected = _cascade.fl2v_image_swap_opening(
+                        segment_types, mode=plan_mode)
                 current_still = start_still(directory, 1)
             elif slot == "segment_tail":
                 if segment is None:
@@ -1804,20 +1843,38 @@ class JobRunner:
                 seg_type = segment_types.get(number)
                 if seg_type is None:
                     raise FrameInvalid(f"会话里没有第 {number} 段。")
-                if not needs_tailframe(seg_type, str(plan.mode)):
+                if not needs_tailframe(seg_type, plan_mode):
                     raise FrameInvalid(
                         f"第 {number} 段（{seg_type or '未知类型'}）没有尾帧图槽："
                         "这类段在本模式下不以终点画面起跑，换图无从作废。")
                 affected = _cascade.fl2v_image_swap_segment_tail(
-                    segment_types, segment=number, mode=str(plan.mode))
+                    segment_types, segment=number, mode=plan_mode)
                 current_still = end_still(directory, number)
+            elif slot == "segment_first":
+                if segment is None:
+                    raise FrameInvalid(
+                        "换某段首帧图（segment_first）必须带段号 segment。")
+                number = int(segment)
+                seg_type = segment_types.get(number)
+                if seg_type is None:
+                    raise FrameInvalid(f"会话里没有第 {number} 段。")
+                if not needs_first_frame_image(seg_type, plan_mode):
+                    raise FrameInvalid(
+                        f"第 {number} 段（{seg_type or '未知类型'}）没有首帧图槽："
+                        "这类段在本模式下不起跑于本段首帧图，换图无从作废。")
+                try:
+                    affected = _cascade.i2v_image_swap_segment_first_frame(
+                        segment_types, segment=number, mode=plan_mode)
+                except ValueError as exc:
+                    raise FrameInvalid(str(exc)) from exc
+                current_still = start_still(directory, number)
             elif slot == "film_end":
                 if segment is not None and int(segment) != total:
                     raise FrameInvalid(
                         f"全片终帧图槽位只对应末段（第 {total} 段）：收到 segment={segment}。")
                 number = total
                 affected = _cascade.fl2v_image_swap_film_end(
-                    segment_types, mode=str(plan.mode))
+                    segment_types, mode=plan_mode)
                 # 单段时全片终帧的真源在段 1 目录的 end 词干（打包单段口径），
                 # 多段时在 assets/ 根目录的 film-end 词干——判据按段数分流，
                 # 同内容核对永远读「这一档现在真认的那一格」。
@@ -1827,7 +1884,7 @@ class JobRunner:
             else:
                 raise FrameInvalid(
                     f"不认识的换图槽位 slot={slot!r}：应为 opening / "
-                    "segment_tail / film_end 之一。")
+                    "segment_tail / segment_first / film_end 之一。")
             # 新图归属与类型走存储层 ``resolve_image_asset`` 同一口（与各交图卡
             # 同一取数路径），不在这里另写一份判定。
             image_path = await asyncio.to_thread(
@@ -1872,10 +1929,20 @@ class JobRunner:
                     raise AspectMismatchUnconfirmed(mismatch_note)
                 mismatch_detail = mismatch_note
             # ③ 同步落新图：开场／终帧走 ``_accept_director_start_image`` 同一落盘口
-            # （画幅已在上面判过，这里传 confirm=True 不重复拒），段尾帧走段尾帧词干。
+            # （画幅已在上面判过，这里传 confirm=True 不重复拒），段尾帧走段尾帧词干，
+            # 段首帧走段首帧词干并记 sidecar（步进机的「图在不在」判据读 sidecar，
+            # 与第一次交段图同一登记口；第 1 段没有首帧词 sidecar，不记）。
             if slot == "opening":
                 self._accept_director_start_image(
                     session_id, loaded, image_path, None, confirm=True)
+            elif slot == "segment_first":
+                stored_first_image = store_director_still(
+                    image_path, directory, START_STEM, segment=int(number))
+                if int(number) > 1:
+                    from ..director.firstframe import record_first_frame_image
+
+                    record_first_frame_image(
+                        directory, int(number), stored_first_image)
             elif slot == "film_end":
                 if total == 1:
                     # 单段 fl2v：全片终帧就是开场段的终点画面，落点随打包口径
@@ -2229,6 +2296,8 @@ class JobRunner:
             tailframe_review = (branch == _BRANCH_DIRECTOR_TAILFRAME_REVIEW)
             segment_tailframe = (
                 branch == _BRANCH_DIRECTOR_SEGMENT_TAILFRAME)
+            segment_firstframe = (
+                branch == _BRANCH_DIRECTOR_SEGMENT_FIRSTFRAME)
             firstframe_redo = (firstframe_review
                                and decision == step_machine.DECISION_REVISE)
             # #431 补尾帧词重出：revise 不再只是「记裁定等步进机再挂卡」，而是与
@@ -2297,6 +2366,11 @@ class JobRunner:
                 # #431：换某段尾帧图——锁内 ``_decide`` 只落新图，删词在后台
                 # 作业执行体第一步（与专用端点同一执行面，见
                 # ``_execute_image_swap``），镜像 r2v 素材替换（#434）的 kind。
+                kind = JOB_KIND_ASSET_REPLACE
+            elif segment_firstframe:
+                # #429：换某段首帧图——与尾帧换图同一执行面、同一 kind（作废半径
+                # 只差纯函数一处，执行不分叉）；锁内 ``_decide`` 只落新图，删词在
+                # 后台作业执行体第一步（见 ``_execute_image_swap``）。
                 kind = JOB_KIND_ASSET_REPLACE
             elif branch in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
                             _BRANCH_MAINSTREAM_PROMPT_REVIEW):
@@ -3014,6 +3088,111 @@ class JobRunner:
                     holder["swap_stored"] = str(stored)
                     recorded_decision = (
                         step_machine.DECISION_SUBMIT_SEGMENT_TAILFRAME)
+                elif target.kind == step_machine.ACTION_DIRECTOR_SEGMENT_FIRSTFRAME:
+                    # 换某段首帧图（#429 第二档）：新首帧图落 ``assets/NN/start.*``
+                    # （段目录 ``start`` 词干，与第一次交段图同一落点——镜像包内
+                    # 首帧槽 ``START_STEM``），随后按帧槽半径只作废本段段词与首帧词
+                    # （硬切互不引用，不连带，判定全在 ``cascade.i2v_image_swap_*``
+                    # 纯函数，这里不抄第二份）。第 1 段（opening）同样可走本支：
+                    # 它的首帧槽在 i2v 给图契约里同样是 ``first``，半径仍是本段
+                    # （与专用端点 opening 档同一事实，不在这里分叉）。
+                    # 段行状态推回 pending 与删待办在替换作业收尾做——这里只同步
+                    # 落图，与尾帧换图同一条纪律：词还在时用户看到的段词与新图对不上。
+                    if decision != step_machine.DECISION_SUBMIT_SEGMENT_FIRSTFRAME:
+                        raise FrameInvalid(
+                            "director_segment_firstframe 待办需要 "
+                            "decision=submit_segment_firstframe。")
+                    if revisions:
+                        raise FrameInvalid(
+                            "director_segment_firstframe 待办不接受 revisions。")
+                    if frames is not None:
+                        raise FrameInvalid(
+                            "director_segment_firstframe 待办不接受 frames。")
+                    if video_asset_id is not None:
+                        raise FrameInvalid(
+                            "director_segment_firstframe 待办不接受 video_asset_id。")
+                    if start_asset_id is not None or end_asset_id is not None:
+                        raise FrameInvalid(
+                            "director_segment_firstframe 待办只收 asset_id，"
+                            "开场首帧/全片尾帧走 director_start_image。")
+                    submitted_first = str(asset_id or "").strip()
+                    if not submitted_first:
+                        raise FrameInvalid(
+                            "director_segment_firstframe 待办必须带 asset_id。")
+                    number = target.segment_index
+                    if number is None:
+                        raise FrameInvalid(
+                            "这条 director_segment_firstframe 待办缺段号，无法核对。")
+                    if not is_director_mode(current.brief.mode):
+                        raise RouteMismatch(
+                            "只有导演台会话有段首帧图槽。")
+                    from ..director import cache as _cache
+                    from ..director import cascade as _cascade_first
+                    from ..director.aspect import image_size
+                    from ..director.aspect_flow import segment_still_aspect_message
+                    from ..director.firstframe import record_first_frame_image
+                    from ..director.pack import START_STEM as _START_STEM_FIRST
+                    from ..director.planning import plan_path as _plan_path_first
+                    from ..director.planning import read_plan_json as _read_plan_first
+                    from ..ui.wizard_director import store_director_still as _store_first
+
+                    directory = self.store.session_directory(session_id)
+                    try:
+                        _plan_first = _read_plan_first(_plan_path_first(directory))
+                    except (OSError, ValueError) as exc:
+                        raise FrameInvalid(
+                            f"导演台段表读不回来，无法换首帧图：{exc}") from exc
+                    segment_types_first = {
+                        int(seg.index): str(seg.type) for seg in _plan_first.segments}
+                    seg_type_first = segment_types_first.get(int(number))
+                    if seg_type_first is None:
+                        raise FrameInvalid(f"会话里没有第 {number} 段。")
+                    mode_first = str(_plan_first.mode)
+                    try:
+                        affected_first = _cascade_first.i2v_image_swap_segment_first_frame(
+                            segment_types_first, segment=int(number), mode=mode_first)
+                    except ValueError as exc:
+                        raise FrameInvalid(str(exc)) from exc
+                    swapped_first = _cascade_first.i2v_image_swap_derived(
+                        directory, affected_first,
+                        segment_types=segment_types_first, mode=mode_first)
+                    # 画幅核对与段首图同口径（#379 US18）：超差要显式确认，
+                    # 否则 409 点名段号；确认了把警告落 reason。判据同一份。
+                    image_path_first = self.store.resolve_image_asset(
+                        session_id, submitted_first)
+                    mismatch_first = segment_still_aspect_message(
+                        mode_first,
+                        actual_size=image_size(image_path_first),
+                        declared=self._director_film_size(current.brief))
+                    if mismatch_first:
+                        mismatch_first = (
+                            f"第 {number} 段首帧图的画幅与成片画幅不符："
+                            f"{mismatch_first}")
+                        if not confirm_aspect_mismatch:
+                            raise AspectMismatchUnconfirmed(mismatch_first)
+                    # 先校验后删（``i2v_image_swap_rerun`` 同一纪律）：目录越界
+                    # 此刻抛错，一个词文件都没动。删除面在替换作业里一次做完。
+                    _cache.assert_files_inside(
+                        directory, swapped_first, what="会话目录")
+                    stored_first = _store_first(
+                        image_path_first, directory, _START_STEM_FIRST,
+                        segment=int(number))
+                    # 路径记进本段首帧词 sidecar（#158）：步进机的「图在不在」判据
+                    # 读这一字段（``_director_segment_step``），不记则换图后步进机
+                    # 以为没图、重挂段图待办，与本支「已交图」这件事实自相矛盾。
+                    # 第 1 段没有首帧词 sidecar（``record_first_frame_image`` 会为
+                    # 它新写一份孤儿 sidecar）——按段写词工厂段号 >1 才记，见
+                    # ``i2v_image_swap_derived`` 同一条段号线。
+                    if int(number) > 1:
+                        record_first_frame_image(
+                            directory, int(number), stored_first)
+                    holder["reason"] = mismatch_first or ""
+                    holder["number"] = int(number)
+                    holder["swap_segments"] = list(affected_first)
+                    holder["swap_slot"] = (
+                        "opening" if int(number) == 1 else "segment_first")
+                    recorded_decision = (
+                        step_machine.DECISION_SUBMIT_SEGMENT_FIRSTFRAME)
                 elif target.kind in (
                         step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
                         step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):
@@ -3368,6 +3547,15 @@ class JobRunner:
                     session_id, job.job_id, event,
                     int(holder.get("number") or 0),
                     tuple(int(s) for s in holder.get("swap_segments") or ()))
+            elif segment_firstframe:
+                # 换段首帧图（#429）：与尾帧换图共用同一执行面（``_run_image_swap``），
+                # 段号与作废集（只本段）由锁内 ``_decide`` 写进 holder，槽位名随
+                # holder 进收尾文案，不挤进 ``_resume_step`` 的按盘判据。
+                coroutine = self._run_image_swap(
+                    session_id, job.job_id, event,
+                    int(holder.get("number") or 0),
+                    tuple(int(s) for s in holder.get("swap_segments") or ()),
+                    str(holder.get("swap_slot") or "segment_first"))
             elif branch in (_BRANCH_MAINSTREAM_SHOT_REVIEW,
                             _BRANCH_MAINSTREAM_PROMPT_REVIEW):
                 # 新主干续段（#407）：与改词同形——门名与被点名镜号由锁内
@@ -3436,6 +3624,8 @@ class JobRunner:
             return _BRANCH_DIRECTOR_TAILFRAME_REVIEW
         if kind == step_machine.ACTION_DIRECTOR_SEGMENT_TAILFRAME:
             return _BRANCH_DIRECTOR_SEGMENT_TAILFRAME
+        if kind == step_machine.ACTION_DIRECTOR_SEGMENT_FIRSTFRAME:
+            return _BRANCH_DIRECTOR_SEGMENT_FIRSTFRAME
         if kind == step_machine.ACTION_DIRECTOR_DELIVERY:
             return _BRANCH_DIRECTOR_DELIVERY
         if kind == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW:
@@ -6921,6 +7111,26 @@ class JobRunner:
                         step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
                     and not segment_path(directory, number).is_file()):
                 return (DIRECTOR_STEP_SEGMENT_WRITE, number)
+        # 主流 i2v 换图运动词缺席兜底（#429）：换段首帧图删了本段段词后，
+        # 步进机下一判先认「本段运动词在不在」——不在且首帧词已批（新鲜卡
+        # 批准后）、段首图已在盘（换图受理时已落 sidecar），停在补写运动词
+        # 执行步（``DIRECTOR_STEP_SEGMENT_WRITE``，与 fl2v 补写同一执行体）。
+        # 判据与 fl2v 兜底同款（图在＋批在＋词不在），模式只认 i2v 一份：
+        # i2v 旧链与主流 fl2v 该支恒假、行为不变；不在批前先判——未批时落回
+        # 下面切镜段审批步停机（先图后词闸与帧词批准门分列两条，不合并）。
+        if (plan.mode == "i2v" and is_mainstream_brief(session.brief)
+                and needs_first_frame_image(segment.type, plan.mode)
+                and number > 1
+                and firstframe_path(directory, number).is_file()
+                and self._director_frame_prompt_approved(
+                    session, number,
+                    step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
+                and not segment_path(directory, number).is_file()):
+            _meta_i2v = frame_meta.read_frame_meta(
+                firstframe_path(directory, number)) or {}
+            _img_i2v = str(_meta_i2v.get(FIRST_FRAME_IMAGE_FIELD) or "")
+            if _img_i2v and Path(_img_i2v).is_file():
+                return (DIRECTOR_STEP_SEGMENT_WRITE, number)
         # 切镜段：首帧词自动产出；产完后等用户把用它生成的图挂回来。开场段的首帧
         # 已经在阶段 2 前的 director_start_image 收过，不再重复产词（CLI 同一判据）。
         if (segment.type != FIRST_SEGMENT_TYPE
@@ -6933,6 +7143,16 @@ class JobRunner:
             # 旧链 fl2v 与 i2v 的步进一字不变；i2v 的批准事实由阶段 2 收尾门管，
             # 这里不重复判（``plan.mode == "fl2v"`` ＋主流才拦）。
             if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)
+                    and not self._director_frame_prompt_approved(
+                        session, number,
+                        step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)):
+                return (DIRECTOR_STEP_FIRSTFRAME_REVIEW, number)
+            # i2v 换图审批步（#429）：主流 i2v 换图收尾挂的新鲜 pending 卡
+            # supersede 旧批后，步进机须停在审批步等这张新卡裁定——判据与
+            # fl2v 同款（主流＋未批），只扩到 i2v 一份：i2v 旧链该支恒假。
+            # 未批时停在这里，不落到下面的段图判据；批准后由上方兜底支在
+            # 「词缺」时补写段词、词在时落回段图判据（图已在盘则等视频）。
+            if (plan.mode == "i2v" and is_mainstream_brief(session.brief)
                     and not self._director_frame_prompt_approved(
                         session, number,
                         step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)):
@@ -8050,14 +8270,16 @@ class JobRunner:
         cancel_event: threading.Event, number: int,
         affected: tuple[int, ...], slot: str = "segment_tail",
     ) -> None:
-        """换图三档的后台执行（#431）：自己的执行入口（镜像 ``_run_asset_replace``）。
+        """换图三档两档的后台执行（#431 fl2v／#429 i2v）：自己的执行入口（镜像 ``_run_asset_replace``）。
 
         新图已在受理锁内落盘，词文件此刻还**在盘上**——本作业第一步就按受理时算
-        好的作废集删词（``cascade.fl2v_image_swap_rerun`` 的词文件面，先校验后删），
-        随后强制重打导演包、只重写废段简报。失败照常落 ``job.failed``：已落盘的新
-        图与已删的词不回滚，下一次推进的阶段 2 只补缺会把缺段词写回来，用户重提
-        即可恢复。``slot`` 只决定收尾文案点名哪一档（见 ``_finish_image_swap``），
-        作废半径与执行顺序三档共用同一条线，不在这里分叉。
+        好的作废集删词（``cascade.fl2v_image_swap_rerun``／``i2v_image_swap_rerun``
+        的词文件面，先校验后删），随后强制重打导演包、只重写废段简报。失败照常
+        落 ``job.failed``：已落盘的新图与已删的词不回滚，下一次推进的阶段 2 只
+        补缺会把缺段词写回来，用户重提即可恢复。``slot`` 只决定收尾文案点名哪一
+        档（见 ``_finish_image_swap``），作废半径与执行顺序五档共用同一条线；
+        半径纯函数按 ``plan.mode`` 在执行体内分流（fl2v 三档／i2v 两档同口），
+        不在这里按槽位字符串分叉成两份执行。
         """
         try:
             result = await asyncio.to_thread(
@@ -8085,27 +8307,34 @@ class JobRunner:
         cancel_event: threading.Event, number: int,
         affected: tuple[int, ...], slot: str = "segment_tail",
     ) -> dict[str, Any]:
-        """一次换图替换的线程体（#431）：顺序照受理时落下的事实，不重新反查。
+        """一次换图替换的线程体（#431 fl2v 三档／#429 i2v 两档）：顺序照受理时落下的事实，不重新反查。
 
-        ① 按帧槽半径删词文件（``cascade.fl2v_image_swap_rerun``，只取词文件 +
-        作废行落账面；段缓存删除面不在这里——换图不改各段视频本身，缓存是插件
-        侧证据，删它只会逼重跑剥帧；见 ``fl2v_image_swap_rerun`` 的
-        ``cache_directory=None`` 口径）；② 强制重打导演包（删旧 zip 再走
-        ``_execute_pack``，绕开「zip 已在不重建」的续跑纪律——与改词强制重打同一条
-        例外）；③ 只重写废段简报（``force_segments``，词换了必须换新简报）。
+        ① 按帧槽半径删词文件（``cascade.fl2v_image_swap_rerun``／
+        ``i2v_image_swap_rerun`` 按 ``plan.mode`` 分流，只取词文件 + 作废行落账面；
+        段缓存删除面不在这里——换图不改各段视频本身，缓存是插件侧证据，删它
+        只会逼重跑剥帧；见两函数 ``cache_directory=None`` 口径）；② 强制重打
+        导演包（删旧 zip 再走 ``_execute_pack``，绕开「zip 已在不重建」的续跑
+        纪律——与改词强制重打同一条例外）；③ 只重写废段简报（``force_segments``，
+        词换了必须换新简报）。
 
         段行状态推回 pending 与滤待办在收尾（``_finish_image_swap``），与替换收尾
         同一形态——这里只删词，不动行。次序为什么是「删词→打包」而不是镜像
         ``_execute_asset_replace`` 的「补写→打包」：换图删掉的是帧词，段运动词要吃
-        新帧词当起点（步进机在帧批后才补写）；在执行体里先补写等于拿未批的新帧词
-        写段词、把双批门绕过去。旧段词是按旧图写的、留着会进包，所以执行体必须先
-        删、打包前段词以「缺席」示人——打包器对缺词硬失败（``_read_segment_prompts``
-        点名段号），这一步因此必然红、旧包不会被新图冒充。缺段词由收尾起段 job 后
-        步进机按盘逐段重产补齐，重打在帧词全批后由正常推进触发（见收尾 docstring）。
+        新帧词当起点（步进机在帧批后才补写；i2v 阶段 2 前置批同口）；在执行体里
+        先补写等于拿未批的新帧词写段词、把（双）批门绕过去。旧段词是按旧图写的、
+        留着会进包，所以执行体必须先删、打包前段词以「缺席」示人——打包器对
+        缺词硬失败（``_read_segment_prompts`` 点名段号），这一步因此必然红、旧包
+        不会被新图冒充。缺段词由收尾起段 job 后步进机按盘逐段重产补齐，重打在
+        帧词全批后由正常推进触发（见收尾 docstring）。
 
         打包点名失败只记 ``pack_error`` 不抛：删词已成事实、收尾还要挂新鲜审批
         卡并推废段回 pending——在这一步抛错会把收尾整段短路，会话停在「词删了、
         段行还 passed」的中间态，比缺词失败本身更难恢复。
+
+        模式分流只认 ``plan.mode`` 一份（fl2v 走 ``fl2v_image_swap_rerun``、
+        i2v 走 ``i2v_image_swap_rerun``），不认 ``slot`` 字符串——同一模式下
+        五档共用一条执行线，槽位字符串只进文案与账行理由；按槽位分叉就是把
+        「同一纪律」写成五份副本（本仓「同一语义只许一处口径」）。
         """
         from ..director import cascade as _cascade
         from ..director.pack import zip_path_for
@@ -8129,10 +8358,17 @@ class JobRunner:
         segment_types = {
             int(seg.index): str(seg.type) for seg in plan.segments}
         # ① 删词：先校验后删、最后写作废行——校验跑完之前一个文件都不删。
-        result_cascade = _cascade.fl2v_image_swap_rerun(
-            directory, segments=affected, segment_types=segment_types,
-            mode=str(plan.mode), cache_directory=None,
-            reason=f"换图（槽位 {slot}，段 {number}）：帧槽半径作废（#431）")
+        # 半径纯函数按 plan.mode 分流（fl2v 三档／i2v 两档同口），不按 slot 分叉。
+        if str(plan.mode) == "i2v":
+            result_cascade = _cascade.i2v_image_swap_rerun(
+                directory, segments=affected, segment_types=segment_types,
+                mode=str(plan.mode), cache_directory=None,
+                reason=f"换图（槽位 {slot}，段 {number}）：帧槽半径作废（#429）")
+        else:
+            result_cascade = _cascade.fl2v_image_swap_rerun(
+                directory, segments=affected, segment_types=segment_types,
+                mode=str(plan.mode), cache_directory=None,
+                reason=f"换图（槽位 {slot}，段 {number}）：帧槽半径作废（#431）")
         if cancel_event.is_set():
             raise JobCancelled(ASSET_REPLACE_NODE)
         # ② 强制重打：删旧 zip 后走打包执行体。打包会因缺段词点名失败——那是
@@ -9401,7 +9637,7 @@ class JobRunner:
     def _finish_image_swap(
         self, session_id: str, job_id: str, result: dict[str, Any],
     ) -> JobSummary | None:
-        """换图成功收尾（#431）：废段回 ``pending``、滤掉波及待办、挂新鲜审批卡、起段 job。
+        """换图成功收尾（#431 fl2v／#429 i2v）：废段回 ``pending``、滤掉波及待办、挂新鲜审批卡、起段 job。
 
         与素材替换收尾（``_finish_asset_replace``）同一形态，只是半径换成帧槽
         作废集而非引用集：废段行推回 ``pending`` 并清视频与语义提示，波及段的
@@ -9413,6 +9649,9 @@ class JobRunner:
         话，步进机认「词缺→生产→词在→已批（旧批）」会跳过重审直接补写段词，
         等于新图对应的新词未经批准就放行。挂上 pending 后最近裁定就是它本身
         （未批），步进机停在生产→审批→等图→补写→尾帧审批链上逐段走。
+        i2v 两档的槽位图已在受理锁内落盘并记进 sidecar，新卡挂出后批准门
+        supersede 旧批、步进机认「词缺→重产→审批」——图存在性事实与全过程
+        同在，不重挂段图待办（新图已在盘上，段图卡只会再问一次）。
 
         打包在执行体里因缺段词点名失败是预期中间态（旧包已删、新词待重产）：
         帧词全批后由正常推进触发重打，不在这里冒充「已强制重打」。出站文案如实
@@ -9439,6 +9678,7 @@ class JobRunner:
         slot_label = {
             "opening": "开场图",
             "segment_tail": f"第 {number} 段尾帧图",
+            "segment_first": f"第 {number} 段首帧图",
             "film_end": "全片终帧图",
         }.get(slot, f"第 {number} 段帧图")
         pack_line = (
@@ -9504,7 +9744,7 @@ class JobRunner:
     def _fresh_frame_review_items(
         self, session_id: str, plan: Any, affected: set[int],
     ) -> list[ActionItemOut]:
-        """换图收尾要挂的新鲜 pending 审批卡（#431：supersede 旧批的唯一落点）。
+        """换图收尾要挂的新鲜 pending 审批卡（#431 fl2v／#429 i2v：supersede 旧批的唯一落点）。
 
         只对两类槽挂：有首帧槽且段号 >1 的段挂 ``director_firstframe_review``、有
         尾帧槽且非 ``skip_ending``（ending 且全片终帧在盘）的段挂
@@ -9514,6 +9754,11 @@ class JobRunner:
         首帧词压根不在段循环里产生、永远不会有一张卡等着批）。
         reason 点名「换图后重审」：与首产审批文案分列，用户能分清「第一次审」与
         「换图后重审」——混成同一句，排障时分不出这是新词走到了哪一步。
+
+        i2v 两档（#429）同一新鲜卡口：段 2..N 换图后挂首帧审 pending，旧批
+        supersede；第 1 段豁免不变（开场帧词不在段循环产生，见上）。i2v 无
+        尾帧槽，``needs_tailframe`` 对硬切段恒假，尾帧审自然不挂——不在这里
+        按模式分叉，判据问给图契约一处。
         """
         from ..director.frames import needs_first_frame_image
         from ..director.pack import film_end_still
@@ -9669,7 +9914,7 @@ class JobRunner:
         self, session_id: str, job_id: str,
         cancel_event: threading.Event, number: int,
     ) -> dict[str, Any]:
-        """主流 fl2v 批准后补写缺席的段运动词（#430 段步进兜底）。
+        """批准后补写缺席的段运动词（#430 fl2v 步进兜底／#429 i2v 换图兜底）。
 
         只在步进机判「本段运动词不在盘上」时被调（见 ``_director_segment_step``
         的 DIRECTOR_STEP_SEGMENT_WRITE 兜底）——它不是新写段器，复用阶段 2 的
@@ -9679,8 +9924,15 @@ class JobRunner:
         这里不重复设门；取不到文本就抛错收尾——缺了起点事实的补写会静默把
         handoff 块写丢，抛错停步比半成品进包好（与 ``_director_start_image``
         的「起点画面不见了」同纪律）。
+
+        起点文本的取源按段型分流（同一份「补写吃批准后帧词文本」事实）：fl2v
+        切镜段取本段首帧词、引导段取上一段已批尾帧词；i2v 硬切段取本段首帧词
+        （#429 兜底同一取源）。判定只问段型在模式下的首帧槽（给图契约现推），
+        不在此抄 ``camera_cut``／``hard_cut`` 字面量——补写支增一个新模式时
+        取源自动跟上，不漏改一处。
         """
         from dataclasses import replace as _dc_replace
+        from ..director.frames import needs_first_frame_image as _needs_first_write
 
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
@@ -9697,7 +9949,7 @@ class JobRunner:
 
         text_path = (
             _ff_path(directory, number)
-            if _segment.type == "camera_cut"
+            if _needs_first_write(_segment.type, str(plan.mode))
             else _tf_path(directory, number - 1))
         start_text = (
             text_path.read_text(encoding="utf-8").strip()
