@@ -632,6 +632,37 @@ describe('buildProgress：导演台路线', () => {
     expect(byKey.start_frame).toBe('current')
   })
 
+  it('r2v 列素材格且整档件数同 ref 口径（#432）', () => {
+    const assetItems = actions('asset_image').map((item, index) => ({
+      ...item,
+      asset_index: index + 1,
+      item_id: `item-asset-${index + 1}`,
+    }))
+    const view = buildProgress(
+      input({
+        route: 'director',
+        directorMode: 'r2v',
+        actionItems: [...actions('stage1_review', 'resolved'), ...assetItems],
+        refs: [
+          { kind: 'picture', status: 'passed' },
+          { kind: 'picture', status: 'pending' },
+        ] as never[],
+        artifacts: [artifact('script', 'script.md')],
+      }),
+    )
+
+    expect(view.steps.map((step) => step.key)).toContain('asset_loop')
+    expect(view.steps.map((step) => step.label)).not.toContain('开场帧')
+    const assetStep = view.steps.find((step) => step.key === 'asset_loop')
+    expect(assetStep?.state).toBe('current')
+    expect(assetStep?.detail).toBe('0/2') // pending 那件未交：已过件数是它前面的件数，与 ref 章同口径
+    // t2v/i2v 步骤带不长素材格（只渲染本模式的格，前端不自建节点表）。
+    const t2vView = buildProgress(
+      input({ route: 'director', directorMode: 't2v', actionItems: actions('stage1_review') }),
+    )
+    expect(t2vView.steps.map((step) => step.key)).not.toContain('asset_loop')
+  })
+
   it('t2v 不列开场帧（只列本路线实际步骤）', () => {
     const view = buildProgress(
       input({ route: 'director', directorMode: 't2v', actionItems: actions('stage1_review') }),

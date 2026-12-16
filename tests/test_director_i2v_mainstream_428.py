@@ -214,10 +214,10 @@ def _brief(director_mode: str, *, pipeline_value: str = "mainstream") -> Brief:
     ("i2v", True),
     ("t2v", True),
     ("fl2v", False),
-    ("r2v", False),
+    ("r2v", True),  # #432 放行最后一格后翻面：r2v 带开关走新主干
 ])
 def test_mainstream_brief_releases_director_i2v_only(director_mode, expected):
-    """唯一判据放行面（#428）：导演台只放 t2v/i2v 两格；fl2v/r2v 带开关仍 False。"""
+    """唯一判据放行面（#428/#432）：导演台放 t2v/i2v/r2v 三格；fl2v 带开关仍 False。"""
     assert is_mainstream_brief(_brief(director_mode)) is expected
 
 
@@ -237,8 +237,9 @@ def test_stage1_chain_for_director_i2v_mainstream_keeps_frame_node_off_graph_ste
     assert "fl2va_frame_prompts" in chain
     assert DIRECTOR_PLAN_NODE not in chain
     assert DIRECTOR_WRITE_NODE not in chain
-    # fl2v/r2v 带开关一律回退旧链（创建口已 422 拒掉，这里兜住旧会话文件）。
-    for mode in ("fl2v", "r2v"):
+    # r2v 自 #432 起同走新链；fl2v 带开关一律回退旧链（创建口已 422 拒掉，这里兜住旧会话文件）。
+    assert pipeline._stage1_chain_for(_brief("r2v")) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    for mode in ("fl2v",):
         assert pipeline._stage1_chain_for(_brief(mode)) == \
             list(pipeline._STAGE1_CHAIN), mode
 

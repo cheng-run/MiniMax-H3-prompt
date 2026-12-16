@@ -174,11 +174,16 @@ const REF_STEPS: StepDefinition[] = [
   { key: 'complete', label: '完成' },
 ]
 
-// 导演台：审查后可能先收开场首帧，阶段 2 之后是打包，段循环走完停在交付闸门。
+// 导演台里走素材台账、要逐件定稿的模式（r2v）：素材格与 ref 章同一格定义
+// （#432，复用 #423 整档件数口径），只在该模式下出现，不另立第二份格。
+const DIRECTOR_ASSET_MODES: ReadonlySet<string> = new Set(['r2v'])
+
+// 导演台：审查后可能先收开场首帧（r2v 先走素材循环），阶段 2 之后是打包，段循环走完停在交付闸门。
 const DIRECTOR_STEPS: StepDefinition[] = [
   { key: 'stage1', label: '阶段 1' },
   { key: 'review', label: '审查' },
   { key: 'start_frame', label: '开场帧' },
+  { key: 'asset_loop', label: '素材循环' },
   { key: 'stage2', label: '阶段 2' },
   { key: 'pack', label: '打包' },
   { key: 'segment_loop', label: '段循环' },
@@ -404,7 +409,11 @@ function refCurrentKey(input: ProgressInput, facts: RouteFacts): string | null {
 }
 
 /** 导演台的当前步骤：阶段 1 → 审查 → 开场帧 → 阶段 2 → 打包 → 段循环 → 交付 → 完成。 */
-function directorCurrentKey(facts: RouteFacts, hasStartFrame: boolean): string | null {
+function directorCurrentKey(
+  facts: RouteFacts,
+  hasStartFrame: boolean,
+  hasAssetLoop = false,
+): string | null {
   if (facts.completed) {
     return null
   }
@@ -412,6 +421,10 @@ function directorCurrentKey(facts: RouteFacts, hasStartFrame: boolean): string |
   if (progressActive) {
     if (stage === 'stage1') {
       return 'stage1'
+    }
+    // 素材循环图外步的阶段标签（#432）：与 ref 章同一标签，当前步落到素材格而不是阶段 1。
+    if (hasAssetLoop && stage === 'asset_loop') {
+      return 'asset_loop'
     }
     if (stage === 'stage2') {
       return 'stage2'
@@ -430,6 +443,11 @@ function directorCurrentKey(facts: RouteFacts, hasStartFrame: boolean): string |
   if (hasStartFrame && facts.pendingStart) {
     return 'start_frame'
   }
+  // 素材待办在等交图时当前步就是素材格（#432）：与 ref 章 asset_image 待办同口径，
+  // 放在段图/交付待办之前，免得素材还没走完就跳到段循环格。
+  if (hasAssetLoop && facts.pendingAsset) {
+    return 'asset_loop'
+  }
   if (facts.pendingSegmentImage || facts.pendingSegmentVideo) {
     return 'segment_loop'
   }
@@ -447,6 +465,10 @@ function directorCurrentKey(facts: RouteFacts, hasStartFrame: boolean): string |
   const stage1Done = stageRank >= 1 || facts.hasStage1Review || facts.scriptArtifact
   if (!stage1Done) {
     return 'stage1'
+  }
+  // 审查已过、阶段 2 未开始：r2v 落在素材格（审查决议在素材循环之前，#432）。
+  if (hasAssetLoop && facts.hasResolvedReview && stageRank < 2) {
+    return 'asset_loop'
   }
   if (!facts.hasResolvedReview) {
     return 'review'
@@ -618,9 +640,25 @@ export function buildProgress(input: ProgressInput): ProgressView {
     const hasStartFrame =
       DIRECTOR_START_FRAME_MODES.has(input.directorMode.toLowerCase()) ||
       hasItem(input.actionItems, 'director_start_image')
-    const definitions = DIRECTOR_STEPS.filter((step) => step.key !== 'start_frame' || hasStartFrame)
-    const currentKey = directorCurrentKey(facts, hasStartFrame)
-    const detailOf = (key: string): string => (key === 'segment_loop' ? segmentDetail(facts) : '')
+    // 素材格只在 r2v 出现（与 ref 章同一格定义，#432）：按契约模式面过滤，
+    // 前端只渲染不自建节点表；t2v/i2v/fl2v 的步骤带不长这一格。
+    const hasAssetLoop =
+      DIRECTOR_ASSET_MODES.has(input.directorMode.toLowerCase()) ||
+      hasItem(input.actionItems, 'asset_image')
+    const definitions = DIRECTOR_STEPS.filter(
+      (step) =>
+        (step.key !== 'start_frame' || hasStartFrame) &&
+        (step.key !== 'asset_loop' || hasAssetLoop),
+    )
+    const currentKey = directorCurrentKey(facts, hasStartFrame, hasAssetLoop)
+    // 素材格整档件数与 ref 章同口径（台账现算，不进节点计数分母，#423/#432）。
+    const asset = hasAssetLoop ? refAssetProgress(input, facts) : null
+    const detailOf = (key: string): string => {
+      if (key === 'asset_loop' && asset) {
+        return asset.total > 0 ? `${asset.passed}/${asset.total}` : ''
+      }
+      return key === 'segment_loop' ? segmentDetail(facts) : ''
+    }
     return finishView(input, applyStates(definitions, currentKey, detailOf))
   }
 

@@ -4019,12 +4019,36 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 放行集塌回只剩 t2v（把 i2v 一格摘掉）：i2v 带开关在创建口得 422 而不是
         # 201、链现推回退旧链——「i2v 一格入链」这条守卫必须咬住（#428）。
         "src/minimax_h3_prompt/brief_parser.py",
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v")',
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v",)  # 变异：放行集塌回仅 t2v（#428 点名）',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "r2v")',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v",)  # 变异：放行集塌回仅 t2v（#428 点名，#432 锚随扩格更新）',
         ("tests/test_director_i2v_mainstream_428.py"
          "::test_mainstream_brief_releases_director_i2v_only",),
         "放行集塌回仅 t2v＝i2v 带开关静默走旧链——"
         "「i2v 一格入新主干」这条守卫必须咬住（#428）",
+    ),
+    Mutation(
+        "director_r2v_mainstream_shrinks_without_r2v",
+        # 放行集摘掉 r2v 最后一格：r2v 带开关在创建口得 422 而不是 201、选链回退旧链——
+        # 「r2v 一格入链」这条守卫必须咬住（#432）。
+        "src/minimax_h3_prompt/brief_parser.py",
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "r2v")',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v")  # 变异：放行集摘掉 r2v 最后一格（#432 点名）',
+        ("tests/test_director_r2v_mainstream_432.py"
+         "::test_mainstream_brief_releases_r2v_last_cell_only",),
+        "放行集摘掉 r2v＝r2v 带开关静默走旧链或被创建口误拒——"
+        "「r2v 一格入新主干」这条守卫必须咬住（#432）",
+    ),
+    Mutation(
+        "director_r2v_asset_cells_drop_director_mode",
+        # 素材格 modes 摘掉 director：r2v 会话看不到素材格、步骤带回退阶段名——
+        # 「素材格与 ref 同格定义」这条守卫必须咬住（#432，复用 #423 格条目）。
+        "src/minimax_h3_prompt/node_manifest.py",
+        'MODES_ASSET = ("ref", "director")',
+        'MODES_ASSET = ("ref",)  # 变异：素材格摘掉 director（#432 点名）',
+        ("tests/test_director_r2v_mainstream_432.py"
+         "::test_asset_progress_cells_same_definition_for_ref_and_director_r2v",),
+        "素材格摘掉 director＝r2v 进度条藏掉素材格——"
+        "「与 ref 同一格定义」这条守卫必须咬住（#432）",
     ),
     Mutation(
         "director_i2v_firstframe_approval_gate_bypassed",

@@ -124,13 +124,14 @@ class DirectorContinuityInvalid(ProblemError):
 
 
 class PipelineInvalid(ProblemError):
-    """管线开关不在声明表里，或带在不支持的路线/变体上（#406 / #426 放行一格、#428 扩 i2v 格）。
+    """管线开关不在声明表里，或带在不存在组合上（#406 / #426 放行一格、#428 扩 i2v 格、#432 扩 r2v 最后一格）。
 
     单独一码而不是折进 ``director_mode_invalid``：它选的是链不是模式，前端的出路
     是「去掉开关走旧链」，与「选错生成方式」不是同一件事。放行面有 base 三档
-    变体（``MAINSTREAM_VARIANTS``）与导演台 t2v/i2v 两类（``is_mainstream_brief`` 唯一
-    判据）；带在集外变体/ref/导演台其它模式上同样落这一码——静默回落旧链等于拿
-    用户没选过的管线出词。
+    变体（``MAINSTREAM_VARIANTS``）与导演台 t2v/i2v/r2v 三类（``is_mainstream_brief`` 唯一
+    判据）；带在集外变体/ref/导演台未入链模式上同样落这一码——静默回落旧链等于拿
+    用户没选过的管线出词。拦截文案里的放行清单从同一份集派生，不另写第二份名单，
+    免得扩一格只改一处、文案与判据分家（#432）。
     """
 
     status_code = 422
@@ -209,10 +210,10 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
         # 通用 422——前端要能靠 code 把「选错路线」与「剧情为空」分开。
         raise DirectorModeInvalid(str(exc)) from exc
 
-    # 管线开关（#406 / #419 / #426 / #428）：坏值与「带在不支持的组合上」同码拒绝——开关
-    # 只对 base 三档变体（``MAINSTREAM_VARIANTS`` 一处集，#419）与导演台 t2v/i2v 两格
-    # （``DIRECTOR_MAINSTREAM_MODES`` 一处集，#426/#428）有意义，带到集外/ref/导演台
-    # 其它模式上去跑等于用户选了新链、系统悄悄跑旧链。放行面只认 ``is_mainstream_brief``
+    # 管线开关（#406 / #419 / #426 / #428 / #432）：坏值与「带在不存在组合上」同码拒绝——开关
+    # 只对 base 三档变体（``MAINSTREAM_VARIANTS`` 一处集，#419）与导演台 t2v/i2v/r2v 三格
+    # （``DIRECTOR_MAINSTREAM_MODES`` 一处集，#426/#428/#432）有意义，带到集外/ref/导演台
+    # 未入链模式上去跑等于用户选了新链、系统悄悄跑旧链。放行面只认 ``is_mainstream_brief``
     # 一份，不在这里另写组合判断：
     # 两处各写一份时加一档总漏一处（首帧章实测：只改 select 不改校验＝前端放行）。
     # 放在路线合法性之后、导演台分支之前：三条路线都要过这一道，不漏 director。
@@ -233,7 +234,7 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
             pipeline=pipeline_value)):
         raise PipelineInvalid(
             f"新主干开关只对 base 三档变体（{'/'.join(MAINSTREAM_VARIANTS)}）与"
-            f"导演台 {'/'.join(DIRECTOR_MAINSTREAM_MODES)} 生效（#406 / #419 / #426 / #428 / ADR 0045）："
+            f"导演台 {'/'.join(DIRECTOR_MAINSTREAM_MODES)} 生效（#406 / #419 / #426 / #428 / #432 / ADR 0045）："
             f"当前是 {mode} 路线、变体 {payload.variant!r}"
             f"、导演台模式 {payload.director_mode!r}。"
             f"去掉开关走旧链，或改成上述放行组合。")
@@ -304,8 +305,8 @@ class SessionCreate(BaseModel):
 
     mode: str = "base"
     variant: str = "T2VA"
-    # 管线开关（#406 / #419 / #426）：留空＝旧链，``"mainstream"``＝新主干（仅
-    # base 三档与导演台 t2v，判据住 ``is_mainstream_brief`` 一份）。
+    # 管线开关（#406 / #419 / #426 / #428 / #432）：留空＝旧链，``"mainstream"``＝新主干（仅
+    # base 三档与导演台 t2v/i2v/r2v，判据住 ``is_mainstream_brief`` 一份）。
     # 用 ``None`` 表示「没给」、空串与省略同义（落旧链），与 ``director_mode`` 的
     # 「没给」口径同形——前端不选就是不选，不许默认翻链。
     pipeline: str | None = None

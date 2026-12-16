@@ -219,6 +219,9 @@ FAST_TESTS=(
   # 导演台图生双门与读图两关（#428）：选链放行 i2v 一格、帧词批准门/先图后词闸
   # 分列点名、硬切起点以首帧词文本为准——都是秒级纯函数与假管线守卫。
   tests/test_director_i2v_mainstream_428.py
+  # 导演台多参入链最后一格与素材格同格（#432）：选链放行 r2v、拦截只拒不存在
+  # 组合且文案从放行集派生、素材格与 ref 同一格定义——秒级判据守卫（#370 同族）。
+  tests/test_director_r2v_mainstream_432.py
   # FL2VA 双帧收敛（#421 / spec #414 base 首尾帧章）：双帧齐备一处显式查（构造/
   # 建包/结果层三面）、末段尾帧读图关闭与落点承诺、降级矩阵纯函数逐格——都是
   # 秒级守卫且配三条专属变异（dual_frame_*/final_segment_*/downgrade_matrix_*），
