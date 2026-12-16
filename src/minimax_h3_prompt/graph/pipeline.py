@@ -500,19 +500,6 @@ def _stage1_frame_qa_loop(state: dict, brief: Brief, agents, model, config: Conf
     return state
 
 
-def run_stage2(state: dict, brief: Brief, config: Config, **kwargs) -> tuple[dict, str]:
-    """整片组装阶段 2 的墓碑（#410）：先写再拆的出口已删，调用即是接线错误。
-
-    为什么保留这个名字而不是直接删符号：三个调用方（工作台 ``jobs``、向导、
-    本模块的 ``_execute_pipeline``）在同一删除面里收口前，留一个**显式失败**的
-    存根比让 import 在别处以 ``ImportError`` 炸出更早——报错文本直接点名本票与
-    替代路径（逐镜产物即最终产物；旧链模式步在阶段 1 内落盘）。收口完成后本
-    存根应随调用方一起消失（工作台收尾统一在 #412）。
-    """
-    raise RuntimeError(
-        "run_stage2 已删除（#410）：整片先写再拆出口不存在——新主干走逐镜文件"
-        "交付，旧链模式步（资产图／关键帧／段写词）在各自路径内产词，不再经整片组装")
-
 def _execute_pipeline(brief: Brief, config: Config, *, frame_descriptions: list[dict] | None = None) -> tuple[dict, Brief]:
     """执行完整管线：只剩阶段 1（#410 删整片阶段 2 后无第二段可拼）。"""
     state, model, _agents = run_stage1(brief, config)

@@ -127,8 +127,8 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         per_segment: false,
       },
       {
-        code: 'storyboard',
-        label: '分镜',
+        code: 'mainstream_shots',
+        label: '镜头表定版',
         modes: ['base', 'ref', 'director'],
         chain: 'stage1_mainstream',
         children: [],

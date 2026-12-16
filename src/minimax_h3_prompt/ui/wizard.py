@@ -1,10 +1,10 @@
-"""两阶段生产流向导。
+"""统一链终端向导（一册会话贯通全程，#414 / ADR 0045）。
 
-阶段 1：主题/时长/风格 → 管线跑到声音设计 → 首尾帧生图提示词落进会话目录 → 人工确认/意见循环。
-阶段 2：提交真实帧图片（缺帧自动降级 I2VA/L2VA/T2VA）→ 暂存进会话 frames/ → qwen3.7-plus 读图
-→ 模式步交付（首尾帧走分段陪跑、ref 走素材循环后逐段交付）。整片组装＋QA 精修环于 #410 删除。
-
-两阶段之间可关终端：阶段 1 的 state 经 session_store 落盘，重启后自动发现待续接会话。
+主干：主题/时长/风格 → 统一链 ``_MAIN_STREAM_STAGE1_CHAIN`` 跑完剧本、设计与生图提示词
+→ 人工确认/意见循环 → 提交真实帧图片（缺帧自动降级 I2VA/L2VA/T2VA）→ 暂存进会话 frames/
+→ qwen3.7-plus 读图 → 模式步交付（首尾帧走分段陪跑、ref 走素材循环后逐段交付）。
+整片先写再拆的组装出口于 #410 删除、墓碑于 #436 删净，逐镜/逐段文件即最终产物。
+全程可关终端：管线 state 经 session_store 落盘，重启后自动发现待续接会话。
 """
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ from ..graph.pipeline import (
     run_stage1,
     stage1_rerun_plan,
 )
-# 整片阶段 2（``run_stage2``）已于 #410 删除：两条终端收尾在入参落盘后直接进各自的
-# 模式步交付，不再经整片组装＋QA 精修环（向导阶段 2 的组装是最贵一步，删除即省时）。
+# 整片先写再拆的组装出口已于 #410 删除、存根于 #436 删净：终端收尾在入参落盘后
+# 直接进各自的模式步交付，不再经整片组装＋QA 精修环（组装曾是最贵一步，删除即省时）。
 from ..observability import COST_TABLE_KEY, flow_scope as _flow, interactions, token_meter
 from ..resume_point import forget as forget_answer
 from ..resume_point import recall as recall_answer
@@ -272,7 +272,7 @@ def _confirm(text: str, default: bool = True) -> bool:
 
 
 def _choose_generation_mode() -> str:
-    """阶段 1 视频生成方式五选一：首帧(I2VA)/尾帧(L2VA)/首尾帧(FL2VA，默认)/多参(REF2VA)/导演台(DIRECTOR)。
+    """统一链视频生成方式五选一：首帧(I2VA)/尾帧(L2VA)/首尾帧(FL2VA，默认)/多参(REF2VA)/导演台(DIRECTOR)。
 
     多参（issue #41）：与首尾帧**并存**的另一条路线，参考素材＋文本驱动、无桥接帧。
     返回 "REF2VA" 不是帧变体——由 ``_phase1_new`` 转成 ``Brief(mode="ref")``，
@@ -452,9 +452,9 @@ def _ask_custom_canvas(label: str) -> tuple[int, int]:
 
 
 def _progress_saver(generation_dir: Path, brief: Brief) -> Callable[[str, dict], None]:
-    """阶段 1 的增量落盘回调：每完成一个节点就把进度写进会话（崩溃可续接）。
+    """统一链增量落盘回调：每完成一个节点就把进度写进会话（崩溃可续接）。
 
-    抽出来是因为它有三个主人——新跑（``_phase1_new``）、阶段 1 断点续接（``_resume_stage1``）
+    抽出来是因为它有三个主人——新跑（``_phase1_new``）、统一链断点续接（``_resume_stage1``）
     与设定级截断重跑（``_rerun_setting_layer``）。三处各写一份正是本仓反复出现的形态：
     某一处的断点标记改了名，另外两处不报错，只是那条路径上的续接从此读不到断点。
     """
@@ -487,7 +487,7 @@ def _progress_scope(title: str):
 
 
 def run_wizard(config: Config) -> int:
-    """无参数主入口：两阶段向导。返回进程退出码。"""
+    """无参数主入口：统一链向导。返回进程退出码。"""
     if not sys.stdin.isatty():
         raise SystemExit("向导需要交互终端运行；脚本场景请用 --brief 快路径。")
 
@@ -599,7 +599,7 @@ def _ask_optional_director_still(label: str, consequence: str) -> str:
 def _collect_director_opening_still(session: SessionState, config: Config) -> bool | None:
     """i2v/fl2v 的开场首帧：审查提示词 → 收图片路径 → 落到导演包落点。
 
-    参考首尾帧链的阶段 1 收尾与阶段 2 收帧（``_user_revision_loop`` +
+    参考首尾帧链的统一链收尾与收帧（``_user_revision_loop`` +
     ``_collect_frame_paths``），但按导演台适配了三处：
 
     1. **落点**不同：导演包只认 ``director/assets/NN/start|end``，由程序复制过去；
@@ -607,7 +607,7 @@ def _collect_director_opening_still(session: SessionState, config: Config) -> bo
     3. **只有画面级修改**：设定级重跑那条链还没有导演台口径（见 ``_user_revision_loop``）。
 
     返回 ``True`` 图已就位；``False`` 用户中途放弃（调用方停下并保持可续接）；
-    ``None`` 用户选了「整个流程重来」（调用方回阶段 1）。
+    ``None`` 用户选了「整个流程重来」（调用方回统一链前半程）。
     """
     from ..brief_parser import director_frame_variant
 
@@ -678,7 +678,7 @@ def _run_director_flow(session: SessionState) -> int:
     if not shot_table.strip():
         # 没有分镜表就没有可规划的叙事单元：宁可停在这里，也不拿空表让模型自由发挥。
         # 先判这一条再问打包参数：跑不下去的会话不该先让用户答三道题。
-        print("[错误] 导演台路线：会话里没有分镜表（阶段 1 产物缺失），无法做段规划。")
+        print("[错误] 导演台路线：会话里没有分镜表（统一链产物缺失），无法做段规划。")
         return 1
     # #385 AC2：一镜到底/单次连续镜头超过 15 秒的剧本在 i2v 里做不出来（每段 4–15
     # 秒、只能在切点拆）。告警必须排在**付费的段规划之前**——等到 parse 再拒，用户
@@ -717,11 +717,11 @@ def _run_director_flow(session: SessionState) -> int:
 
         ready = _collect_director_opening_still(session, app_config)
         if ready is None:
-            # 用户选了「整个流程重来」：修订清单已清空，回阶段 1 重新生成。
+            # 用户选了「整个流程重来」：修订清单已清空，回统一链前半程重新生成。
             return 0 if _phase1_new(app_config) is not None else 1
         if not ready:
             print("停在打包之前：图没有就位，或全片尾帧读图失败。"
-                  "重跑向导会回到这一步（不会重做阶段 1）。")
+                  "重跑向导会回到这一步（不会重做统一链前半程）。")
             return 0
         _drain_stdin()
     _ask_director_pack_settings(session)
@@ -909,7 +909,7 @@ def _resume_director_handoff(config: Config, session: SessionState, *,
     except (OSError, ValueError) as exc:
         print(f"[错误] 导演台段表读不回来：{exc}")
         print(f"  出路：把 {plan_path(directory)} 从备份恢复后重跑；"
-              "或删掉会话文件另开一次生成（阶段 1/2 会重做）。")
+              "或删掉会话文件另开一次生成（统一链会重做）。")
         return 1
     try:
         passed = ledger.read_director_progress(
@@ -1492,7 +1492,7 @@ def _finish_director_delivery(plan, session: SessionState) -> int:
 
 def _offer_resume(config: Config) -> SessionState | None:
     sessions = find_awaiting_sessions(config.sessions_root)
-    if not sessions or not _confirm(f"发现 {len(sessions)} 个未完成的两阶段任务，是否继续其中一个？", default=True):
+    if not sessions or not _confirm(f"发现 {len(sessions)} 个未完成的统一链任务，是否继续其中一个？", default=True):
         return None
     for index, item in enumerate(sessions, 1):
         print(f"  {index}. [{item.brief.plot[:40]}] 时长 {item.brief.duration:.0f}s（{item.directory}）")
@@ -1509,7 +1509,7 @@ def _offer_resume(config: Config) -> SessionState | None:
 
 
 def _resume_stage1(config: Config, session: SessionState) -> SessionState | None:
-    """阶段 1 中断续跑：从上次最后一个完成节点的下一阶段继续。"""
+    """统一链中断续跑：从上次最后一个完成节点的下一节点继续。"""
     from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
     from ..step_machine import (
         RESUME_EXHAUSTED,
@@ -1526,7 +1526,7 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
     # 静默从头重跑整条链——已完成节点被重付而没人报错。
     resume = stage1_resume(tuple(_MAIN_STREAM_STAGE1_CHAIN), last_node)
     if resume.reason == RESUME_NO_CHECKPOINT:
-        print("[提示] 会话没有记录阶段 1 断点位置，从头开始跑。")
+        print("[提示] 会话没有记录统一链断点位置，从头开始跑。")
         # 直接走阶段 1 全新跑法
         return _phase1_new(config)
     if resume.reason == RESUME_UNKNOWN_NODE:
@@ -1534,7 +1534,7 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
         # 节点的 LLM 调用整链重付、且只留一句轻描淡写的提示——与执行面同一口径：
         # 抛错点名，调用方（向导主循环）据此停住，不替用户把一册脏会话跑成新会话。
         raise ValueError(
-            f"阶段 1 断点节点 {last_node!r} 不在所选链上"
+            f"统一链断点节点 {last_node!r} 不在所选链上"
             f"（所选链：{' → '.join(_MAIN_STREAM_STAGE1_CHAIN)}）："
             "拒绝从头重付整条链——会话文件与所选链对不上，请先核对会话状态。")
     brief = session.brief
@@ -1547,12 +1547,12 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
         # 此前这里直接 return：提示词不展示、意见提不了（连 2026-09-24 补的展示都没有），
         # 状态还一直挂在 stage1_running 这个「可续接」态上。收尾与下面那条路径共用。
         state = dict(session.stage_state)
-        print("[续接] 阶段 1 的节点已全部完成（只差收尾没落盘），直接进入生图提示词确认。")
+        print("[续接] 统一链节点已全部完成（只差收尾没落盘），直接进入生图提示词确认。")
     else:
         resume_node = resume.node
-        print(f"[续接] 上次跑到「{last_node}」，从「{resume_node}」继续阶段 1……")
+        print(f"[续接] 上次跑到「{last_node}」，从「{resume_node}」继续统一链……")
         initial_state = dict(session.stage_state)
-        with _progress_scope(f"[阶段 1·续接] 从「{resume_node}」继续……"):
+        with _progress_scope(f"[统一链续接] 从「{resume_node}」继续……"):
             state, model, agents = run_stage1(
                 brief, config,
                 on_node=_report_node,
@@ -1566,7 +1566,7 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
     if "_progress" in state:
         state.pop("_progress")
     save_session(generation_dir, brief, state, status=STATUS_AWAITING_FRAMES)
-    print("\n阶段 1 已恢复完成。")
+    print("\n统一链已恢复完成。")
     if _skips_base_frame_loop(brief):
         # 多参（issue #41）与导演台（issue #101）都没有 base 修改循环的锚（首尾帧提示词）：
         # 多参下一步走素材循环，导演台的后续步骤在后续票据。两条共用同一判据，
@@ -1583,10 +1583,10 @@ def _resume_stage1(config: Config, session: SessionState) -> SessionState | None
 
 
 def _resume_awaiting_frames(config: Config, session: SessionState) -> SessionState | None:
-    """续接到「阶段 1 已完成、等帧图」的会话：补上同一个修改循环（issue #27）。
+    """续接到「统一链前半程已完成、等帧图」的会话：补上同一个修改循环（issue #27）。
 
     这条路径原本不展示清单也进不了循环——用户提过意见、还没提交帧图就退出，重跑向导后
-    直接掉进阶段 2 的收图提问。补上循环后「累积修订还在、还能接着提」。
+    直接掉进收帧提问。补上循环后「累积修订还在、还能接着提」。
 
     model/agents 留给循环**按需就地构建**：这条路径手上没有 ``run_stage1`` 的返回值，
     而它原本是零 LLM 成本的一步，不该为「看一眼提示词」先建一个客户端。
@@ -1709,11 +1709,11 @@ def _phase1_new(config: Config) -> SessionState | None:
     # 导演台（issue #101）在按模式分派（#103）接线前，阶段 1 产出与 base 同形；标题只
     # 说「剧本与设计」，既不说首尾帧也不说资产图——两边都不是它这一提的产物。
     if brief.is_ref:
-        stage1_title = "[阶段 1] 正在生成剧本、设计与资产图生图提示词……（预计几分钟，期间无需输入）"
+        stage1_title = "[统一链] 正在生成剧本、设计与资产图生图提示词……（预计几分钟，期间无需输入）"
     elif brief.is_director:
-        stage1_title = "[阶段 1] 正在生成剧本与设计产物……（导演台专属出词随后续步骤接线，期间无需输入）"
+        stage1_title = "[统一链] 正在生成剧本与设计产物……（导演台专属出词随后续步骤接线，期间无需输入）"
     else:
-        stage1_title = "[阶段 1] 正在生成剧本、设计与首尾帧生图提示词……（预计几分钟，期间无需输入）"
+        stage1_title = "[统一链] 正在生成剧本、设计与首尾帧生图提示词……（预计几分钟，期间无需输入）"
     with _progress_scope(stage1_title):
         state, model, agents = run_stage1(
             brief, config, on_node=_report_node,
@@ -1730,7 +1730,7 @@ def _phase1_new(config: Config) -> SessionState | None:
         # 资产图提示词由**素材循环逐张出站**（issue #50 AC1，一次只出一张、画布同源 AC5），
         # 这里不再一次性全量给出——「8 条一口气全出、全生完才发现问题」正是要杀的节奏。
         if brief.is_ref:
-            print("\n阶段 1 完成。下一步进入素材循环：逐张出词→生成→审查→交回→校对→裁决。")
+            print("\n统一链前半程完成。下一步进入素材循环：逐张出词→生成→审查→交回→校对→裁决。")
         # 导演台的帧提示词不在这里出站：`_run_director_flow` 的收集步骤会打（审查循环
         # 每轮都打一次），同一份词连打两遍只是刷屏。
         # 导演台路线（issue #101）：阶段 1 产物已落会话，**不**进 base 的人机修改循环。
@@ -1743,7 +1743,7 @@ def _phase1_new(config: Config) -> SessionState | None:
     if _user_revision_loop(state, generation_dir, brief, config,
                             model=model, agents=agents) == RESTART_FLOW:
         return _phase1_new(config)
-    print("\n阶段 1 完成。请复制上面的生图提示词到 ComfyUI 对应生图节点生成图片。")
+    print("\n统一链前半程完成。请复制上面的生图提示词到 ComfyUI 对应生图节点生成图片。")
     return load_session(generation_dir)
 
 
@@ -1765,7 +1765,7 @@ def _session_dir(config: Config, topic: str) -> Path:
 
     **向导只续接向导自己的会话**（#215 追加裁定）：API 建的 workbench 会话与向导同用
     这套目录布局；按「不是 completed 就复用」判，``created`` 会话会被 ``_phase1_new``
-    重新跑阶段 1 再整份 save——静默数据覆盖，比崩溃更坏。所以非向导状态一律另开新 GEN。
+    重新跑统一链前半程再整份 save——静默数据覆盖，比崩溃更坏。所以非向导状态一律另开新 GEN。
 
     可续接清单只有 ``RESUMABLE_STATUSES`` 一份，别在这里再抄字面量：``segmented_running``
     曾长期只存在于 docstring 里，于是运行时不存在该态、``progress.json`` 永远读不到
@@ -1824,9 +1824,9 @@ def _show_frame_prompts(state: dict, generation_dir: Path) -> None:
 def _show_director_frame_prompts(state: dict, brief: Brief, generation_dir: Path) -> None:
     """导演台出站：本模式要的关键帧生图提示词（i2v/fl2v 才有）+ 交图方式。
 
-    为什么必须出站（2026-10-30 真实跑现场）：导演台不进 base 的人机修改循环，阶段 1
+    为什么必须出站（2026-10-30 真实跑现场）：导演台不进 base 的人机修改循环，统一链前半程
     收尾直接 return——修之前 i2v 的 bundle 里**明明有首帧词**，用户却一张都没看到，
-    于是生不了图；没图，打包就报「第 1 段缺开场首帧」，整条 i2v 断在阶段 1 与打包之间。
+    于是生不了图；没图，打包就报「第 1 段缺开场首帧」，整条 i2v 断在统一链前半程与打包之间。
 
     图片由用户**粘贴路径**交回（``_collect_director_opening_still`` 复制到包落点），
     这里不让他去翻 ``output/sessions/...`` 这种内部目录。
@@ -2092,9 +2092,9 @@ def _user_revision_loop(state: dict, generation_dir: Path, brief: Brief, config:
                         *, model=None, agents=None,
                         allow_setting_layers: bool = True,
                         printer=None) -> str | None:
-    """阶段 1 首帧生图提示词的**人机修改循环**——三条入口共用这一份（issue #27）。
+    """首帧生图提示词**人机修改循环**（统一链前半程）——三条入口共用这一份（issue #27）。
 
-    入口：新跑（``_phase1_new``）、阶段 1 断点续接（``_resume_stage1``）、续接到等帧图的
+    入口：新跑（``_phase1_new``）、统一链断点续接（``_resume_stage1``）、续接到等帧图的
     会话（``_resume_awaiting_frames``）。抽成共享单元的理由是本仓反复出现的形态：同一件事
     的几处接线各写一份，改一处漏一处，最后表现成某条路径上「意见说了没人听」。
 
@@ -2108,12 +2108,12 @@ def _user_revision_loop(state: dict, generation_dir: Path, brief: Brief, config:
     与它长得像的**自动常识质检循环**（``pipeline._stage1_frame_qa_loop``）语义不同、不可
     合并：那是对当前产物重算的**替换**语义，本循环是**人说的话按轮累积**（ADR 0005）。
 
-    ``model`` / ``agents`` 由调用方给得出来就传（新跑与阶段 1 续接路径手上已有
+    ``model`` / ``agents`` 由调用方给得出来就传（新跑与统一链续接路径手上已有
     ``run_stage1`` 的返回值），给不出来就留空，真要重出时才就地构建。
 
     ``allow_setting_layers=False``（2026-10-30，导演台路线）只保留**画面级**修改：
     设定级重跑会回灌层产物并从该层起点截断重跑（``_rerun_setting_layer``），那条链
-    是按首尾帧链的阶段 1 排的，导演台还没有对应的重跑口径——给它一个问得出口、
+    是按首尾帧链排的，导演台还没有对应的重跑口径——给它一个问得出口、
     跑不通的选项，比不问更糟。
 
     ``printer``（2026-10-30，导演台路线）替换首行出站：导演台要在**同一处**多讲一句
@@ -2464,7 +2464,7 @@ def _change_asset_model_round(state: dict, brief: Brief, generation_dir: Path,
     ——静默换词等于让人在不知情下用上一条没验证过的词（同 AI 改词的口径）。
 
     为什么是「重出」而不是「改写」：换模型的全部意义是换**纪律块**（中文短句／英文长文／
-    英文＋负面）——照旧词改一遍只会把旧档的写法带进新档。重出走的是与阶段 1 同一个
+    英文＋负面）——照旧词改一遍只会把旧档的写法带进新档。重出走的是与统一链前半程同一个
     出词函数（``nodes.regenerate_asset_prompt``），纪律块由 agent 的 system prompt 决定。
 
     选完记成 ``source=manual``：自动路由（关键词命中）从此不再动这一张——用户故事 8 的
@@ -3180,7 +3180,7 @@ def _asset_loop(state: dict, brief: Brief, generation_dir: Path) -> bool:
 
     队列顺序＝纯 ``<Picture N>`` 升序（issue #66 起；＝剧本出场序＝接线序），支持
     跳号/指定下一个出谁（AC4）；每张要么裁决落账、要么显式放弃才轮到下一张（AC1）。
-    返回 True ＝ 队列清空，继续注入卡与阶段 2；
+    返回 True ＝ 队列清空，继续注入卡与收尾交付；
     False ＝ 用户「先到这里」，会话保持可续接（进度已逐张落盘）。调用方必须原样停下：
     重跑向导会回到同一张待办，不重付已出过的词。
     """
@@ -3371,7 +3371,7 @@ def _deliver_ref_segments(state: dict, brief: Brief, prompt: str,
     except SegmentAssetOverflowError as exc:
         print(f"\n[错误] 本片无法按段交付：{exc}")
         print("  提示词与素材台账都已就绪，问题只在「某一段要喂的图太多」——"
-              "改剧本的镜头划分或精简素材后重跑阶段 2 即可。")
+              "改剧本的镜头划分或精简素材后重跑收尾交付即可。")
         return None
     print(report)
     # 交付也是长阻塞：清掉生成期间误敲的键，别让第一个问答吞掉它们。
@@ -3384,11 +3384,11 @@ def _deliver_ref_single_segment(state: dict, brief: Brief, prompt: str,
     """≤15 秒（issue #57 AC5）：整片六段式即本片**唯一执行段**——不拆段，收尾与 >15s 同一套。
 
     直出路线**不重写、不套分段注记**（见 ``ref_segments.single_segment_result``）：整片
-    六段式是阶段 2 组装出来的产物，本身就是能直接喂给 H3 的一段（H3 单次 4–15 秒，≤15 秒
+    六段式是收尾拼装出来的产物，本身就是能直接喂给 H3 的一段（H3 单次 4–15 秒，≤15 秒
     刚好一段）。段文件/plan.json/顺序卡照落盘，于是回传 → 两道闸 → 段产出账 → 成片这条
     收尾与 >15s 完全同路（spec #54「收尾不分叉」）。
 
-    校验问题**当面打**（同 ``format_ref_segment_report`` 的纪律）：直出文本在阶段 2 的
+    校验问题**当面打**（同 ``format_ref_segment_report`` 的纪律）：直出文本在收尾交付的
     质检循环里已经用同一个校验器核过一遍，但交付这一刻的结论照样不许静默。
 
     返回 None ＝ 超出官方容量上限（issue #86 AC4）：直出把整片一次喂进去，不受「每段
@@ -3408,7 +3408,7 @@ def _deliver_ref_single_segment(state: dict, brief: Brief, prompt: str,
     except ReferenceCapacityError as exc:
         print(f"\n[错误] 本片无法直出：{exc}")
         print("  提示词与素材台账都已就绪，问题只在「一次喂进去的素材太多」——"
-              "精简素材或把时长压到更少的参考后重跑阶段 2 即可。")
+              "精简素材或把时长压到更少的参考后重跑收尾交付即可。")
         return None
     errors = [issue for issue in result.issues[0]
               if getattr(issue, "severity", "") == "error"]
@@ -3460,7 +3460,7 @@ def _finish_ref_handoff(result, generation_dir: Path, brief: Brief,
         save_session(generation_dir, brief, state, status=STATUS_COMPLETED)
         return
     print(f"[续接] 本次没有跑完全部段，会话保持「多参分段进行中」：下次重跑向导会落回 "
-          f"{generation_dir.name}，从已通过的那一段之后继续（阶段 1/2 不重跑）。")
+          f"{generation_dir.name}，从已通过的那一段之后继续（统一链不重跑）。")
 
 
 def _write_ref_segment_now(source, position: int, total: int) -> tuple[str, list]:
@@ -3782,7 +3782,7 @@ def _deliver_injection_card(generation_dir: Path, brief: Brief) -> bool:
 
     返回 False ＝ 超出官方容量上限（issue #86），调用方**停止本片**：这是设计边界，
     不是崩溃——片子还没开始生成，此刻改素材/拆段最便宜。台账与素材都还在盘上，
-    改完重跑阶段 2 即可（与 ``_deliver_ref_segments`` 的超限同一套收口语）。
+    改完重跑收尾交付即可（与 ``_deliver_ref_segments`` 的超限同一套收口语）。
 
     容量判据按**路线**挑（``check_film_capacity``）：整片卡在 >15 秒路线上是库存清单，
     图数留给每段判；只有 ≤15 秒（整片即一次请求）才按整片判图数。
@@ -3812,7 +3812,7 @@ def _deliver_injection_card(generation_dir: Path, brief: Brief) -> bool:
     except ReferenceCapacityError as exc:
         # 报错原文已点名超出的素材（第几张/哪几个文件），再补一句「接下来做什么」
         print(f"\n[错误] 本次多参请求超出官方容量上限，已停止（未写注入卡）：\n{exc}")
-        print("  素材与台账都已落盘，改完素材或把镜头拆短后重跑阶段 2 即可。")
+        print("  素材与台账都已落盘，改完素材或把镜头拆短后重跑收尾交付即可。")
         return False
     result = write_injection_card(generation_dir, params, notes=notes)
     print(result.text)
@@ -3840,9 +3840,9 @@ def _base_material_text_for(state: dict, brief: Brief) -> str:
 
 
 def _phase2_ref_finish(config: Config, session: SessionState) -> int:
-    """多参路线阶段 2（issue #41/#43/#45/#46/#50）：素材循环 → 视频音频挂账 → 注入卡 → 直出官方 ref 六段式。
+    """多参路线收尾交付（issue #41/#43/#45/#46/#50）：素材循环 → 视频音频挂账 → 注入卡 → 直出官方 ref 六段式。
 
-    与首尾帧的阶段 2 是两件事：多参没有桥接帧／首尾帧可交，画面参考是**素材图**
+    与首尾帧收尾是两件事：多参没有桥接帧／首尾帧可交，画面参考是**素材图**
     （画面描述以生图提示词为描述主体，素材画面事实规则）。总时长 **≤15 秒直出一份**
     （59- 工作流时长节点 max=15）；>15 秒按镜头边界拆成 4–15s 整数执行段，逐段出自
     包含六段式＋段清单/拼接顺序卡（issue #46；整片六段式仍落盘存档，拆段从它取材）。
@@ -3915,7 +3915,7 @@ def _phase2_ref_finish(config: Config, session: SessionState) -> int:
         result = _deliver_ref_segments(state, brief, whole_prompt, generation_dir)
         if result is None:
             # 单段素材超限（issue #75）：错误已当面打全，片子还没开始生成——
-            # 不再往下陪跑（没有段可写），会话保持可续接，改完剧本重跑阶段 2 即可。
+            # 不再往下陪跑（没有段可写），会话保持可续接，改完剧本重跑收尾交付即可。
             return 1
         print("\n[分段交付] 段词将按段逐次写出（交付物是逐段交回的那几段视频）。")
     finished = _run_ref_segment_handoff(result, generation_dir)
@@ -4049,7 +4049,7 @@ def _phase2_collect_and_finish(
         # 资产图提示词不随关键帧提示词出站（#40 回滚，同 `_user_revision_loop` 的理由）：
         # 本函数只服务首尾帧链；多参的素材循环走 `_phase2_ref_finish`。上一版在这里
         # 无条件多打一遍三份资产提示词并落盘，首帧用户会以为自己进了多参流程。
-    print("\n[阶段 2] 请提交生成好的关键帧图片（回车=跳过该项）。")
+    print("\n[收帧] 请提交生成好的关键帧图片（回车=跳过该项）。")
     remembered_frames = _remembered_frame_paths(state, brief.variant)
     while True:
         try:
@@ -4138,7 +4138,7 @@ def _phase2_collect_and_finish(
     prompt = _base_material_text_for(state, brief)
     _drain_stdin()
     # 长视频接下来要进分段陪跑：此刻**不能**标 completed，否则陪跑中断后重跑向导会
-    # 另开新 GEN、阶段 2 重做（issue #17）。标成 segmented_running，跑完才转 completed。
+    # 另开新 GEN、收尾交付重做（issue #17）。标成 segmented_running，跑完才转 completed。
     long_form = brief.duration > 10
     save_session(generation_dir, brief, final_state,
                  status=STATUS_SEGMENTED_RUNNING if long_form else STATUS_COMPLETED)
@@ -4570,8 +4570,8 @@ def _acquire_bridge_frame(state: dict, position: int, generation_dir: Path, *,
     而「行在＝这段过了」必须写在**两道闸都放行之后**的同一个点位上。
 
     出路做在会话内（改交一段正确的视频即可重剥），不是"从头重跑"：这条出路过去其实
-    不成立——阶段 2 结束就把会话标成 ``completed``，向导重跑会**另开一个新 GEN**、
-    阶段 2 整条重做，``segments/progress.json`` 的续接在向导路径上不可达（已核实，见
+    不成立——收尾交付结束就把会话标成 ``completed``，向导重跑会**另开一个新 GEN**、
+    收尾交付整条重做，``segments/progress.json`` 的续接在向导路径上不可达（已核实，见
     #17）。#17 落地后会话在陪跑期间是 ``segmented_running``，重跑向导会落回同一 GEN
     并从已完成段之后续接，这里返回 False 的代价才是「停在这一段」而不是「整条重来」。
     """
@@ -4923,10 +4923,10 @@ def _run_long_form(brief: Brief, session: SessionState, prompt: str, summary, st
 
     这两次状态写入就是 #17 的全部要点。标成未完成，中断（闸门硬阻断 / Ctrl-C / 重启）
     之后重跑向导会落回**同一个 GEN**，并由段产出账从第 N+1 段续接；半途而废**不得**
-    被标成完成——那会让下次重跑另开新 GEN、阶段 2 重做（实测可超 10 分钟）＋ 已完成
+    被标成完成——那会让下次重跑另开新 GEN、收尾交付重做（实测可超 10 分钟）＋ 已完成
     的所有段重来，账永远读不到。
 
-    ``state`` 必须是**阶段 2 之后的**那份：它带着 ``fl2va_frame_descriptions``（帧图
+    ``state`` 必须是**收尾交付之后**的那份：它带着 ``fl2va_frame_descriptions``（帧图
     读图结果），拿旧 session 对象落盘会把它丢掉，分段提示词就退回照分镜表写
     （2026-09-22 首帧不锚定缺陷）。
 
@@ -4982,7 +4982,7 @@ def _run_long_form(brief: Brief, session: SessionState, prompt: str, summary, st
     finished = _run_segmented_flow(brief, session, prompt, summary=summary, state=state)
     if not finished:
         print(f"\n[续接] 本次没有跑完全部段，会话保持「分段进行中」：下次重跑向导会落回 "
-              f"{directory.name}，从已完成的那一段之后继续（阶段 1/2 不重跑）。")
+              f"{directory.name}，从已完成的那一段之后继续（统一链不重跑）。")
         return {}
     return _assemble_film_and_complete(directory, brief, state, prompt=prompt)
 
@@ -5093,9 +5093,9 @@ def _assemble_film_and_complete(directory: Path, brief: Brief,
 
 
 def _resume_segmented(session: SessionState) -> int:
-    """分段陪跑续接：不碰阶段 1/2，用已落盘的整条提示词与帧锚直接回到陪跑。
+    """分段陪跑续接：不碰统一链前半程，用已落盘的整条提示词与帧锚直接回到陪跑。
 
-    阶段 2 的产物（``video-prompt.md``、``summary-zh.json``、带帧图读图结果的
+    收尾交付的产物（``video-prompt.md``、``summary-zh.json``、带帧图读图结果的
     ``stage_state``）都在会话目录里，所以这里零 LLM 调用就能续接。
 
     「零 LLM」不是本函数保证的，而是 ``_run_long_form`` 的续拼短路保证的（issue #97）：
@@ -5114,7 +5114,7 @@ def _resume_segmented(session: SessionState) -> int:
         # 这里从 state 现拼同一份取材文本补上——shot_table 也缺时明确报错停住，
         # 不静默降级（见 ``base_material_text``）。
         prompt = _base_material_text_for(session.stage_state, session.brief)
-    print(f"\n[续接] 上一次分段陪跑没有跑完，回到 {directory.name} 继续（阶段 1/2 不重跑）。")
+    print(f"\n[续接] 上一次分段陪跑没有跑完，回到 {directory.name} 继续（统一链不重跑）。")
     _run_long_form(session.brief, session, prompt, _read_cached_summary(directory),
                    session.stage_state, directory)
     return 0
@@ -5143,7 +5143,7 @@ def _resume_ref_handoff(session: SessionState) -> int:
     ``_run_long_form`` 走多参会话，等于拿另一条路线的步骤去续它。
 
     零重复付费：段表从盘上读回、已落盘的段词直接复用（``load_ref_segments_for_resume``，
-    按需写段下**还没轮到的段本来就没写过**，由陪跑轮到它时写一次），阶段 1/2 一步不动。
+    按需写段下**还没轮到的段本来就没写过**，由陪跑轮到它时写一次），统一链一步不动。
     读不回来就**响错停住**（AC3 裁定）：段表缺失/读不出、已通过段的段文件缺失、账行错形、
     账与段表对不上——这些形态下「从零开始」等于把已通过的段当没做过。
     """
@@ -5188,11 +5188,11 @@ def _resume_ref_handoff(session: SessionState) -> int:
             # 实测指出的（issue #58）：状态写在交付之前，而交付要跑 LLM，几分钟的窗口。
             print("  这一段**还没开始做**：段表、段文件、段产出账三样都还没有，"
                   "所以没有任何进度会丢。")
-            print("  出路：删掉本会话文件（session-state.json）后重跑——阶段 1/2 会重做；"
+            print("  出路：删掉本会话文件（session-state.json）后重跑——统一链会重做；"
                   "或把上一次交付的 segments/ 恢复回来再续。")
         return 1
     print(f"\n[续接] 上一次多参逐段陪跑没有跑完，回到 {directory.name} 继续"
-          f"（阶段 1/2 不重跑）：已通过 {len(passed)}/{len(job.plans)} 段。")
+          f"（统一链不重跑）：已通过 {len(passed)}/{len(job.plans)} 段。")
     finished = _run_ref_segment_handoff(job, directory, passed=passed)
     # 收尾（拼接 → 账本路径 → 转 completed）与首跑**同一份**：见 ``_finish_ref_handoff``。
     _finish_ref_handoff(job, directory, brief, session.stage_state, finished)
@@ -5396,7 +5396,7 @@ def _run_segmented_flow(brief: Brief, session: SessionState, prompt: str, summar
                         state: dict | None = None) -> bool:
     """把整条提示词按 [Shot N] 拆成单镜头提示词，逐段陪跑。返回**是否跑完全部段**。
 
-    state：阶段 2 之后的最终 state（含 ``fl2va_frame_descriptions`` 帧图读图结果）；
+    state：收尾交付之后的最终 state（含 ``fl2va_frame_descriptions`` 帧图读图结果）；
     省略时退回 ``session.stage_state``（续跑/测试兼容）。
 
     循环规则：先尽量用 LLM 把本段 soundscape/music 按时间窗重写成独立提示词（

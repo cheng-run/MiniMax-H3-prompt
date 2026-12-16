@@ -130,7 +130,7 @@ def _new_run_tail(duration: str) -> list[str]:
 
 def _confirm_declining_resume(text: str, default: bool = True) -> bool:
     """确认桩：**拒绝**续接（答否），其余按 ``_confirm_continue_only`` 的老规矩。"""
-    if "两阶段任务" in text:
+    if "统一链任务" in text:
         return False
     return _confirm_continue_only(text, default)
 
@@ -141,7 +141,7 @@ def _run(tmp_path, monkeypatch, handbacks: list[str],
     """首跑全程：阶段 1 → 素材循环 → 阶段 2 → 逐段陪跑（真调用链，只打桩 LLM 与输入）。
 
     ``duration``：20 ＝ >15s 拆两段；12 ＝ ≤15s 直出单段（走同一套收尾，issue #57 AC5）。
-    ``decline_resume``：对「发现 N 个未完成的两阶段任务，是否继续」答**否**——用户放着
+    ``decline_resume``：对「发现 N 个未完成的统一链任务，是否继续」答**否**——用户放着
     续接不用、重走一遍流程的那条路（``_session_dir`` 会复用同一个 GEN）。
     """
     _silence(monkeypatch)

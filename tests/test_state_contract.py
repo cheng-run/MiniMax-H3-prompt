@@ -184,7 +184,7 @@ def test_persistence_reason_pointers_resolve():
 def test_pointer_resolver_catches_a_missing_symbol_and_ignores_prose():
     """守卫自身会响：真模块 + 不存在的符号要被抓到，类型属性写法不许误伤。"""
     reasons = {
-        "ok": "见 graph.pipeline.run_stage2",
+        "ok": "见 graph.pipeline.run_stage1",
         "missing": "见 graph.pipeline.__no_such_symbol__",
         "half": "见 wizard._progress_saver（漏了 ui.）",
         "prose": "单独序列化为 SessionState.brief（同上）",

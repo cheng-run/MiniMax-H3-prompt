@@ -225,22 +225,18 @@ def test_vision_reading_is_counted_in_the_account(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 阶段 2 断点也要带着成本表（issue #52 AC1 的最贵那一块）
+# 阶段 2 断点已删（#436）：成本表随会话活账走，不再跟断点文件走
 # ---------------------------------------------------------------------------
 
-def test_stage2_checkpoint_carries_the_cost_account(tmp_path):
-    """组装完成时落的断点里带着那一刻的成本表。
+def test_stage2_checkpoint_module_is_gone_since_436(tmp_path):
+    """整片组装断点模块 stage2_checkpoint 已删净（#436）——import 即缺席。
 
-    组装是最贵的一步（十几分钟一次调用），而它跑完只落 ``stage2-checkpoint.json``、
-    不落会话；成本表不跟着断点走，续跑（断点会跳过组装）之后这笔钱就再也补不回来
-    ——正是「跑完的成本蒸发」里最大的一块。
+    原断言（#52 AC1）钉组装断点带着成本表；整片出口随 #410 删除、断点模块
+    零产线调用方，于 #436 删净。成本表口径现在只住会话活账（见文件头）。
     """
-    from minimax_h3_prompt.stage2_checkpoint import load_checkpoint, save_checkpoint
+    import importlib
 
-    token_meter.add("role_prompt_engineer", 3000, 700)
-    save_checkpoint(tmp_path, prompt_draft="初稿", cost_table=token_meter.snapshot())
+    import pytest as _pytest
 
-    data = load_checkpoint(tmp_path)
-    assert data is not None
-    assert data["cost_table"]["role_prompt_engineer"] == {
-        "calls": 1, "input": 3000, "output": 700}
+    with _pytest.raises(ImportError, match="stage2_checkpoint"):
+        importlib.import_module("minimax_h3_prompt.stage2_checkpoint")

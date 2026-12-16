@@ -204,6 +204,9 @@ FAST_TESTS=(
   tests/test_roundtable_retired_435.py
   # 旧链整链/开关/状态镜像键/旧角色配置/前端旧链面退役守卫（#435）：与圆桌退役守卫同批挂快档。
   tests/test_legacy_chain_retired_435.py
+  # 阶段二墓碑删净与向导文案退役守卫（#436）：run_stage2/stage2_checkpoint 缺席、
+  # 向导 STRING 面零禁字、NODE_LABELS 零死标签——漏挂只在全量才炸（#370 同族）。
+  tests/test_tombstone_retired_436.py
   # 节点清单契约（#415 / spec #414 共享章）：链常量→清单覆盖、jobs 发出节点反查、
   # 前端不许手抄标签表三面——都是读源码/端点的秒级守卫，前端手抄表复活这里当场红。
   tests/test_node_manifest.py

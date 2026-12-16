@@ -142,16 +142,11 @@ def test_stage1_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
 
 
 def test_stage2_qa_loop_hands_upstream_products_to_the_judge(monkeypatch):
-    """阶段 2 QA 环已随 #410 删除——原接线断言翻转为墓碑（见文件头 #410 说明）。
-
-    原断言钉的是 run_stage2 精修环里常识判官看到上游登记产物；整片环删除后
-    该路径不存在，继续断言它等于钉一个已删行为。合法来源口径本身由
-    ``test_stage2_repair_loop_carries_upstream_sources_and_new_rule`` 仍在钉。
-    """
-    import pytest
-
-    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
-        pipeline.run_stage2({"script": "s"}, _brief(), SimpleNamespace(), model=object())
+    """阶段 2 QA 环随 #410 删除、#436 存根一并删净——整片出口缺席即墓碑（见文件头
+    #410 说明；合法来源口径本身由
+    ``test_stage2_repair_loop_carries_upstream_sources_and_new_rule`` 仍在钉）。"""
+    assert not hasattr(pipeline, "run_stage2"), \
+        "run_stage2 存根复活（#436 已删净）——整片先写再拆出口不许回来"
 
 
 def test_stage1_frame_qa_loop_regenerates(monkeypatch):
@@ -224,11 +219,8 @@ def test_stage1_qa_loop_never_uses_a_revision_baseline(monkeypatch):
 
 
 def test_stage2_qa_includes_common_sense(monkeypatch):
-    """同上条翻转：阶段 2 常识 QA 环随整片环于 #410 删除，调用即墓碑抛错。"""
-    import pytest
-
-    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
-        pipeline.run_stage2({"script": "s"}, _brief(), SimpleNamespace(), model=object())
+    """同上条翻转：阶段 2 常识 QA 环随整片环删除，整片出口缺席（#436）。"""
+    assert not hasattr(pipeline, "run_stage2"), "run_stage2 存根复活（#436 已删净）"
 
 
 def test_stage2_repair_loop_carries_upstream_sources_and_new_rule():
@@ -316,10 +308,7 @@ def test_stage1_qa_loop_prints_a_step_banner_each_round(monkeypatch, capsys):
 
 
 def test_stage2_refine_loop_and_assembly_print_step_banners(monkeypatch, capsys):
-    """同上条翻转：组装／精修横幅随整片环于 #410 删除，调用即墓碑抛错。"""
-    import pytest
-
-    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
-        pipeline.run_stage2({"script": "s"}, _brief(), SimpleNamespace(), model=object())
+    """同上条翻转：组装／精修横幅随整片环删除，整片出口缺席（#436）。"""
+    assert not hasattr(pipeline, "run_stage2"), "run_stage2 存根复活（#436 已删净）"
 
 

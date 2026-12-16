@@ -317,19 +317,20 @@ def test_user_registry_is_not_rewritten_by_occurrence_order(tmp_path, monkeypatc
 
 
 def test_stage2_checkpoint_surface_is_gone_since_410():
-    """阶段 2 断点续跑面已随整片出口删除：原缺口 8 用例整条退役为墓碑。
+    """阶段 2 断点续跑面已随整片出口删除（#410）、存根与断点模块于 #436 删净。
 
-    原断言「删掉 merged["ref_meta"] 那一行本条必须红」守的是已删的整片断点
-    分支——``run_stage2`` 只剩墓碑存根（调用即 RuntimeError 点名 #410），
-    ``stage2_checkpoint`` 无产线调用方。墓碑断言的意义：将来若有人把整片
-    续跑接回来，这条会先红，逼着先改 ADR 再动本条，而不是悄悄多回一条
+    断点模块 ``stage2_checkpoint`` 已无任何活消费者（产线零调用、删除前仅
+    两份自证用例在引用它），整片出口 ``run_stage2`` 亦已删净。将来若有人把
+    整片续跑接回来，这条会先红，逼着先改 ADR 再动本条，而不是悄悄多回一条
     影子管线。
     """
+    import importlib
+
     import pytest as _pytest
 
-    cfg = SimpleNamespace(common_sense_qa=False, max_qa_iterations=0)
-    with _pytest.raises(RuntimeError, match="run_stage2 已删除"):
-        pipeline.run_stage2({}, _brief(), cfg)
+    assert not hasattr(pipeline, "run_stage2"), "run_stage2 存根复活（#436 已删净）"
+    with _pytest.raises(ImportError, match="stage2_checkpoint"):
+        importlib.import_module("minimax_h3_prompt.stage2_checkpoint")
 
 
 def _main_module():

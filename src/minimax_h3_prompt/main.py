@@ -3,7 +3,7 @@
 ``main()`` 保留为内部可测试函数，不作为独立命令注册。
 
 资产库（Assets 主题 / 项目文档 / Workflow Profile / 分段执行闭环）已整体移除，
-本 CLI 只保留面向用户的两阶段向导与 brief 快路径，以及 generate-prompts 入口。
+本 CLI 只保留面向用户的统一链向导与 brief 快路径，以及 generate-prompts 入口。
 """
 from __future__ import annotations
 
@@ -642,7 +642,7 @@ def _run_cli(args: argparse.Namespace) -> int:
         if brief.mode == "ref" and any(r.path for r in brief.refs):
             print("[提示] --brief 快路径不建素材台账与注入卡（无生成目录）；需要台账"
                   "（语义名/编号/路径/SHA256）或注入卡请用 generate-prompts --brief"
-                  " 或两阶段向导交回入库。")
+                  " 或统一链向导交回入库。")
     if brief.draft:
         print(f"草稿: {brief.draft[:80]}{'…' if len(brief.draft) > 80 else ''}")
 
@@ -676,14 +676,14 @@ def _run_cli(args: argparse.Namespace) -> int:
             return 1
         print(f"\n已完成。整片 ref 六段式已写入: {config.output_path}（仅存档预览）")
         print("交付物是上面逐段落盘的段提示词文件；逐段陪跑（交回视频＋可证层验收＋"
-              "段产出账）请用两阶段向导。")
+              "段产出账）请用统一链向导。")
     else:
         print(f"\n已完成，最终提示词已写入: {config.output_path}")
         if brief.mode == "ref":
             # ≤15 秒的收尾（交回本段视频 → 两道闸 → 成片，issue #57）与 >15s 同理要交互
             # 终端，快路径走不了：向导里整片六段式就是那唯一一段的提示词，段文件/plan.json/
             # 顺序卡与成片都由它产出。不静默装作这条路也能出成片。
-            print("（≤15 秒多参的逐段陪跑与成片请用两阶段向导：本快路径非交互，交不回视频。）")
+            print("（≤15 秒多参的逐段陪跑与成片请用统一链向导：本快路径非交互，交不回视频。）")
     print("=" * 60)
     print(final_prompt)
     return 0

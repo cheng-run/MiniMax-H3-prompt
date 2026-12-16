@@ -157,15 +157,10 @@ def test_old_session_files_with_removed_keys_still_resume(tmp_path):
 
 
 def test_stage2_refine_loop_is_gone_since_410():
-    """阶段 2 精修环已随 #410 删除——原行为断言翻转为墓碑（见文件头说明）。
+    """阶段 2 精修环已随 #410 删除、存根于 #436 删净——整片出口缺席即墓碑。
 
-    原用例断言精修循环对同一对校验器各调一次并驱动重写；环删除后
-    ``run_stage2`` 只剩墓碑存根，任何接线再调它当场大声失败。校验职责
-    由 QC 三门与落盘前确定性校验承接（pipeline.py 文件头口径）。
+    存根删除后任何接线再调 ``run_stage2`` 都会在 import/属性面当场炸出；
+    校验职责由 QC 三门与落盘前确定性校验承接（pipeline.py 文件头口径）。
     """
-    import pytest
-    from types import SimpleNamespace
-
-    brief = Brief(mode="base", duration=5.0, plot="庭院里的橘猫")
-    with pytest.raises(RuntimeError, match="run_stage2 已删除（#410）"):
-        pipeline.run_stage2({"script": "s"}, brief, SimpleNamespace(), model=object())
+    assert not hasattr(pipeline, "run_stage2"), \
+        "run_stage2 存根复活（#436 已删净）——整片先写再拆出口不许回来"

@@ -4337,21 +4337,9 @@ MUTATIONS: tuple[Mutation, ...] = (
         "图外步混入主链图＝进度分母与阶段 1 截断语义一起错位——"
         "「图外步不进主链图」这条守卫必须咬住（#426）",
     ),
-    Mutation(
-        "stage2_tombstone_revived",
-        # 整片墓碑复活：run_stage2 不再大声失败、悄悄返回成功三元组时，
-        # 墓碑断言（状态字段文件头点名的翻转用例）当场红——「调了即接线错误」
-        # 这条守卫必须咬住。锚在 raise 行。
-        "src/minimax_h3_prompt/graph/pipeline.py",
-        '    raise RuntimeError(\n        "run_stage2 已删除（#410）',
-        '    return (state, "")  # 变异：墓碑复活（复审补）\n    raise RuntimeError(\n        "run_stage2 已删除（#410）',
-        ("tests/test_state_single_sided_fields.py"
-         "::test_stage2_refine_loop_is_gone_since_410",
-         "tests/test_frame_sanity.py"
-         "::test_stage2_qa_loop_hands_upstream_products_to_the_judge"),
-        "墓碑复活＝整片精修环能被静默接回——"
-        "「调已删出口即响」这条守卫必须咬住（#410/#405 复审补）",
-    ),
+    # stage2_tombstone_revived 已退役（#436）：run_stage2 存根随墓碑删净一并
+    # 删除，锚点（raise 行）已不存在；复活面改由 #436 段的
+    # stage2_tombstone_stub_regrows 钉住（种定义即红）。
     Mutation(
         "finalize_factory_revived",
         # finalize 工厂复活：_make_finalize_node 重新可调时墓碑断言当场红。
@@ -4387,13 +4375,13 @@ MUTATIONS: tuple[Mutation, ...] = (
         "roundtable_body_regrows",
         # 复活本体工厂名：退役符号扫描（retired_symbol_guard）必须红——
         # build_roundtable 已进 RETIRED_SYMBOLS（#435），在 src 种一个 NAME
-        # 引用即「残接线」。锚选退役守卫文件自身的符号表行（变异系统只改
-        # 声明面，扫描面随即把本行当残引用报出）。目标取本体退役守卫的
-        # 符号面用例：它扫 src 全部 NAME，不依赖本行改动，故红点在
+        # 引用即「残接线」。锚自 #436 起改挂 _execute_pipeline 定义行
+        #（原锚 run_stage2 存根定义行随墓碑删净消失，#436）。目标取本体
+        # 退役守卫的符号面用例：它扫 src 全部 NAME，不依赖本行改动，故红点在
         # retired_symbol_guard 主用例上（同文件扫描）。
         "src/minimax_h3_prompt/graph/pipeline.py",
-        "def run_stage2(state: dict, brief: Brief, config: Config, **kwargs) -> tuple[dict, str]:",
-        "def run_stage2(state: dict, brief: Brief, config: Config, **kwargs) -> tuple[dict, str]:\n    _revived = build_roundtable  # 变异：圆桌本体复活（#435）",
+        "def _execute_pipeline(brief: Brief, config: Config, *, frame_descriptions: list[dict] | None = None) -> tuple[dict, Brief]:",
+        "def _revived_roundtable_body():  # 变异：圆桌本体复活（#435）\n    return build_roundtable\n\n\ndef _execute_pipeline(brief: Brief, config: Config, *, frame_descriptions: list[dict] | None = None) -> tuple[dict, Brief]:",
         ("tests/test_retired_symbol_guard.py"
          "::test_no_retired_symbol_outside_tombstone_files",),
         "build_roundtable 在 src 复活仍绿＝退役扫描摆设——圆桌本体删了又长回来"
@@ -4529,10 +4517,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 链外断点与空断点同路，已完成节点被悄悄重付。
         "src/minimax_h3_prompt/ui/wizard.py",
         "        raise ValueError(\n"
-        '            f"阶段 1 断点节点 {last_node!r} 不在所选链上"\n',
+        '            f"统一链断点节点 {last_node!r} 不在所选链上"\n',
         "        return _phase1_new(config)  # 变异：链外断点降级从头跑（#418）\n"
         "        raise ValueError(\n"
-        '            f"阶段 1 断点节点 {last_node!r} 不在所选链上"\n',
+        '            f"统一链断点节点 {last_node!r} 不在所选链上"\n',
         ("tests/test_chain_cut_rerun_418.py"
          "::test_wizard_resume_refuses_a_checkpoint_outside_the_selected_chain",),
         "向导链外断点被降级成从头跑＝整链重付且只留一句提示——"
@@ -4698,6 +4686,42 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_frontend_production_has_no_legacy_chain_surface",),
         "前端重新认 stage1_legacy＝旧链专属步骤带/标签面回流——"
         "「前端零旧链展示面」守卫必须咬住（#435）",
+    ),
+    # ------------------------------------------------------------------
+    # #436 收口 B：阶段二墓碑删净与向导文案退役守卫的专属变异——每条只打
+    # test_tombstone_retired_436.py 对应的一条断言，复活形态必须当场红。
+    # ------------------------------------------------------------------
+    Mutation(
+        "stage2_tombstone_stub_regrows",
+        # 整片出口存根复活：在 unified 链工厂前种一个同名存根定义——
+        # 「run_stage2 缺席」属性断言 + NAME 面扫描当场红。
+        "src/minimax_h3_prompt/graph/pipeline.py",
+        "def _execute_pipeline(brief: Brief, config: Config, *, frame_descriptions: list[dict] | None = None) -> tuple[dict, Brief]:",
+        "def run_stage2(state: dict, brief: Brief, config: Config, **kwargs):  # 变异：存根复活（#436）\n    return state, ''\n\n\ndef _execute_pipeline(brief: Brief, config: Config, *, frame_descriptions: list[dict] | None = None) -> tuple[dict, Brief]:",
+        ("tests/test_tombstone_retired_436.py"
+         "::test_stage2_tombstone_symbols_stay_deleted",),
+        "run_stage2 存根复活仍绿＝#436 墓碑删净面没被钉住，影子管线可悄悄接回（#436）",
+    ),
+    Mutation(
+        "wizard_banned_stage_word_regrows",
+        # 向导可见面回流阶段笼统字样：把收帧横幅改回 [阶段 2]——
+        # STRING 面扫描当场红。
+        "src/minimax_h3_prompt/ui/wizard.py",
+        'print("\\n[收帧] 请提交生成好的关键帧图片（回车=跳过该项）。")',
+        'print("\\n[阶段 2] 请提交生成好的关键帧图片（回车=跳过该项）。")  # 变异：阶段字样回流（#436）',
+        ("tests/test_tombstone_retired_436.py"
+         "::test_wizard_visible_strings_have_no_banned_words",),
+        "向导字符串面回流「阶段 2」仍绿＝#436 文案同步面没被钉住，统一链口径可悄悄退回旧两阶段叙事（#436）",
+    ),
+    Mutation(
+        "finalize_label_regrows",
+        # 已删 finalize 节点标签回流展示表：NODE_LABELS 断言当场红。
+        "src/minimax_h3_prompt/ui/wizard_display.py",
+        '    "qc_sequence": "QC 序列检",\n',
+        '    "qc_sequence": "QC 序列检",\n    "finalize": "终检收尾",  # 变异：已删标签回流（#436）\n',
+        ("tests/test_tombstone_retired_436.py"
+         "::test_node_labels_have_no_retired_entries",),
+        "finalize 标签回流仍绿＝#436 死标签摘除面没被钉住，已删环节重新长出可达显示口（#436）",
     ),
 )
 

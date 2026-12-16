@@ -363,7 +363,7 @@ def announce_frame_canvas_hints(
     预检、回贴核对同一份读法），不在向导里另算一份。
 
     逐帧算与降级都收在 ``segment_validation.frame_canvas_hints_for`` 一处（#363 复审
-    A3）：提示是附言，配置读坏（``ConfigError``）也只该一声不响，不该把阶段 2 带停。
+    A3）：提示是附言，配置读坏（``ConfigError``）也只该一声不响，不该把收尾交付带停。
     """
     from ..director.aspect_flow import frame_canvas
     from ..segment_validation import frame_canvas_hints_for
@@ -410,9 +410,8 @@ NODE_LABELS = {
     "qc_pre": "QC 前检",
     "qc_post": "QC 词检",
     "qc_sequence": "QC 序列检",
-    # prompt_engineer/finalize 两节点随 #410 整片出口全删：标签残留等于给
-    # 已删环节留一个可达的显示口（NODE_LABELS 有读者才有意义，见 report_node）。
-    "finalize": "终检收尾",
+    # finalize 节点随 #410 整片出口全删（#436 摘标签）：标签残留等于给已删环节留
+    # 一个可达的显示口（NODE_LABELS 有读者才有意义，见 report_node）。
 }
 
 
@@ -425,23 +424,23 @@ def report_node(node_name: str) -> None:
 def ref_material_text(state: dict, brief: Brief) -> str:
     """ref 段规划取材文本：从 state 既有产物确定性拼装（#410）。
 
-    为什么拼装而不是起整片 LLM：整片组装已于 #410 删除——``prepare_ref_segmentation``
+    为什么拼装而不是起整片 LLM：整片先写再拆出口已于 #410 删除——``prepare_ref_segmentation``
     与 ``single_segment_result`` 只需要 ``whole_prompt`` 做三件事：用 summary 定任务
     类型、用 detailed_description 抽镜头切点、用 subject_definitions 算段内素材子集。
-    这三份事实阶段 1 已产出并登记在 state（``shot_table``／``subject_defs``／
-    ``film_lock``），确定性拼装就够，不必再付一次整片组装的钱。
+    这三份事实统一链前半程已产出并登记在 state（``shot_table``／``subject_defs``／
+    ``film_lock``），确定性拼装就够，不必再付一次整片先写再拆的钱。
 
     段头从 ``REF_SECTIONS`` 常量派生（不抄字面量）：校验器的段序判据与本拼装同源，
     改常量时两处一起动，不会静默漂移（本仓「同一契约两处口径」教训）。
 
-    镜头行取 ``shot_table`` 原文：阶段 1 的分镜表本来就是 [Shot N] At 时间戳 形态
+    镜头行取 ``shot_table`` 原文：统一链前半程的分镜表本来就是 [Shot N] At 时间戳 形态
     （``_shot_blocks`` 的解析对象），逐行搬运即保切点；shot_table 为空则抛错——
     明确报错不静默降级成无切点规划（情况同已有 ``shot_table`` 为空的硬停在这里）。
     """
     shot_table = str(state.get("shot_table") or "").strip()
     if not shot_table:
         raise RuntimeError(
-            "阶段 1 的分镜表为空，无法做 ref 分段规划（state 无 shot_table）"
+            "统一链前半程的分镜表为空，无法做 ref 分段规划（state 无 shot_table）"
         )
     from ..film_lock import FilmLockCard, render_card_text
     from ..tools.h3_validator import REF_SECTIONS
@@ -475,8 +474,8 @@ def base_material_text(state: dict, brief: Brief) -> str:
     """base 段陪跑取材文本：从 state 既有产物确定性拼装（#410，长／短片共用一处）。
 
     为什么拼装而不是起整片 LLM：段规划（``plan_segments``）只消费 ``shot_table``，
-    回退机械拆分只消费 [Shot N] 时间戳块——两者都是阶段 1 已产出的事实，确定性
-    拼装即够。整片组装删除后不再有第二份「整片视频提示词」当段规划的输入。
+    回退机械拆分只消费 [Shot N] 时间戳块——两者都是统一链前半程已产出的事实，确定性
+    拼装即够。整片先写再拆出口删除后不再有第二份「整片视频提示词」当段规划的输入。
 
     段头从 ``BASE_SECTIONS`` 常量派生（同 ``ref_material_text`` 的理由：与校验器
     同源，不抄字面量）。shot_table 为空抛错——明确报错，不静默降级成无切点规划。
@@ -484,7 +483,7 @@ def base_material_text(state: dict, brief: Brief) -> str:
     shot_table = str(state.get("shot_table") or "").strip()
     if not shot_table:
         raise RuntimeError(
-            "阶段 1 的分镜表为空，无法做 base 段规划（state 无 shot_table）"
+            "统一链前半程的分镜表为空，无法做 base 段规划（state 无 shot_table）"
         )
     from ..tools.h3_validator import BASE_SECTIONS
 

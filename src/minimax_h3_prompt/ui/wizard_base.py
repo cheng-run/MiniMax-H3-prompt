@@ -63,7 +63,7 @@ def facts_from_session(session: Any, *, frames_shown: bool) -> step_machine.Fact
     """从会话对象抽**事实**：步骤机只吃这些，不碰会话文件也不认识落盘格式。
 
     ``frames_shown`` 沿用向导既有的语义：本进程里人工闸门是否已经问过。它就是
-    「闸门已 resolve、下一步该进阶段 2」那条判据，不再另造一个标志。
+    「闸门已 resolve、下一步该进收帧收尾」那条判据，不再另造一个标志。
     """
     from ..graph.pipeline import _MAIN_STREAM_STAGE1_CHAIN
 
@@ -82,7 +82,7 @@ def finish_non_base(wizard: Any, config: Any, session: Any, *, frames_shown: boo
     """原分派尾部（导演台 → 多参 → base）：路线在「整个重来」里变了时也回到这里。
 
     顺序不可换：导演台**必须早于** base 的收尾，否则第三条路线会被静默塞进首尾帧链
-    的阶段 2（收帧图、写 fl2va 正文），比直接报错更难发现（issue #101 的现场）。
+    的收尾交付（收帧图、写 fl2va 正文），比直接报错更难发现（issue #101 的现场）。
     """
     if session.brief.is_director:
         return wizard._run_director_flow(session)
@@ -95,7 +95,7 @@ def finish_non_base(wizard: Any, config: Any, session: Any, *, frames_shown: boo
 def drive(wizard: Any, config: Any, session: Any, *, frames_shown: bool) -> int:
     """让步骤机领着走，直到终态、或路线不再是 base 短视频。
 
-    每一步都是「问一次、做一步」：闸门由步骤机指出、起点由步骤机算、阶段 2 由步骤机
+    每一步都是「问一次、做一步」：闸门由步骤机指出、起点由步骤机算、收尾交付由步骤机
     放行。执行器返回 ``None`` 表示用户中途放弃（向导原语义），直接以退出码 1 收场。
     """
     while True:

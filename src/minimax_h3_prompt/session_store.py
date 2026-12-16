@@ -183,7 +183,7 @@ PERSISTENCE_EXCLUSIONS: dict[str, str] = {
     "mode": "由 brief 承载（同上）",
     "variant": "由 brief 承载（同上）",
     "duration": "由 brief 承载（同上）",
-    "ref_meta": "阶段 2 由 brief.refs / ref_asset_registry 现算（graph.pipeline.run_stage2）",
+    "ref_meta": "由 brief.refs 现算（graph.pipeline.run_stage1 装配）",
     "director_mode": (
         "由 brief 承载；落一份进 stage_state 就是同一契约两处口径（issue #101）"),
     "setting_revision": (
