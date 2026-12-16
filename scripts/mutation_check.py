@@ -4178,7 +4178,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "director_t2v_mainstream_released_to_other_modes",
         # 选链判据放行面被扩到导演台全部四模式（把生成模式判据摘掉）：fl2v/r2v
         # 带开关在创建口得 201 而不是 422、链走新主干而不是旧链——「只放行
-        # t2v/i2v 两格」这条守卫必须咬住（#426；#428 扩 i2v 一格后锚随判据迁移）。
+        # t2v/i2v/fl2v 三格」这条守卫必须咬住（#426；#428/#430 扩面后锚随判据迁移）。
         "src/minimax_h3_prompt/brief_parser.py",
         '    return is_director_mode(brief.mode) and brief.director_mode in DIRECTOR_MAINSTREAM_MODES',
         '    return is_director_mode(brief.mode)  # 变异：导演台整条路线全放行（复审点名）',
@@ -4187,27 +4187,30 @@ MUTATIONS: tuple[Mutation, ...] = (
          "tests/test_director_t2v_mainstream_426.py"
          "::test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps",),
         "导演台判据摘掉生成模式＝四格全放行——"
-        "「只放行 t2v/i2v 两格」这条守卫必须咬住（#426，#428 扩面）",
+        "「只放行 t2v/i2v/fl2v 三格」这条守卫必须咬住（#426，#428/#430 扩面）",
     ),
     Mutation(
         "director_i2v_mainstream_shrinks_to_t2v_only",
-        # 放行集塌回只剩 t2v（把 i2v 一格摘掉）：i2v 带开关在创建口得 422 而不是
-        # 201、链现推回退旧链——「i2v 一格入链」这条守卫必须咬住（#428）。
+        # 放行集摘掉 fl2v 一格（四格汇合后的声明面）：fl2v 带开关在创建口得 422
+        # 而不是 201、选链回退旧链——「fl2v 一格入链」这条守卫必须咬住（#430，
+        # 原 #428 的 i2v 锚随集面同批迁移，第二次测试节点仍钉 i2v 放行）。
         "src/minimax_h3_prompt/brief_parser.py",
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "r2v")',
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v",)  # 变异：放行集塌回仅 t2v（#428 点名，#432 锚随扩格更新）',
-        ("tests/test_director_i2v_mainstream_428.py"
-         "::test_mainstream_brief_releases_director_i2v_only",),
-        "放行集塌回仅 t2v＝i2v 带开关静默走旧链——"
-        "「i2v 一格入新主干」这条守卫必须咬住（#428）",
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v", "r2v")',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "r2v")  # 变异：放行集摘掉 fl2v 一格（#430 点名）',
+        ("tests/test_director_fl2v_mainstream_430.py"
+         "::test_mainstream_brief_releases_director_fl2v",
+         "tests/test_director_i2v_mainstream_428.py"
+         "::test_mainstream_brief_releases_director_i2v_only"),
+        "放行集摘掉 fl2v＝fl2v 带开关静默走旧链——"
+        "「fl2v 一格入新主干」这条守卫必须咬住（#430，#428 锚随集面迁移）",
     ),
     Mutation(
         "director_r2v_mainstream_shrinks_without_r2v",
         # 放行集摘掉 r2v 最后一格：r2v 带开关在创建口得 422 而不是 201、选链回退旧链——
         # 「r2v 一格入链」这条守卫必须咬住（#432）。
         "src/minimax_h3_prompt/brief_parser.py",
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "r2v")',
-        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v")  # 变异：放行集摘掉 r2v 最后一格（#432 点名）',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v", "r2v")',
+        'DIRECTOR_MAINSTREAM_MODES = ("t2v", "i2v", "fl2v")  # 变异：放行集摘掉 r2v 一格（#432 点名，四格汇合后锚）',
         ("tests/test_director_r2v_mainstream_432.py"
          "::test_mainstream_brief_releases_r2v_last_cell_only",),
         "放行集摘掉 r2v＝r2v 带开关静默走旧链或被创建口误拒——"
@@ -4261,6 +4264,30 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_fake_director_i2v_mainstream_both_gates_and_firstframe_text_start",),
         "起点改回读图描述＝主流链读图复活——"
         "「以首帧词文本为准」这条口径必须咬住（#428）",
+    ),
+    Mutation(
+        "director_fl2v_frame_approvals_bypassed",
+        # fl2v 双批准门步进拦截摘掉（恒批准）：未批先写运动词/先挂视频待办——
+        # 「帧词经人批准才允许写」这条硬门必须咬住（#430）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "    def _director_frame_prompt_approved(",
+        "    def _director_frame_prompt_approved_disabled(",
+        ("tests/test_director_fl2v_mainstream_430.py"
+         "::test_fake_director_fl2v_mainstream_both_frame_approvals_gate",),
+        "批准门旁路＝未批先写运动词/先交视频——"
+        "「帧词经人批准才允许写」这条硬门必须咬住（#430）",
+    ),
+    Mutation(
+        "director_fl2v_tailframe_reads_still_again",
+        # 尾帧词生产改回直调读图（prepared 描述被读图结果覆盖）：写尾帧请求带回
+        # 桩读图描述、不带已批首帧词文本——「读图三关」必须咬住（#430）。
+        "src/minimax_h3_prompt/director/tailframe.py",
+        "            descriptions[(image, static)] = str(prepared)",
+        "            descriptions[(image, static)] = describe_image(image, instruction=_reading_instruction(static))  # 变异：读图复活（#430 点名）",
+        ("tests/test_director_fl2v_mainstream_430.py"
+         "::test_mainstream_tailframe_start_uses_frame_prompt_text",),
+        "起点改回读图描述＝主流链读图复活——"
+        "「以帧词文本为准」这条口径必须咬住（#430）",
     ),
     Mutation(
         "director_out_steps_smuggled_into_main_chain",

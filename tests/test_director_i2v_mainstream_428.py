@@ -213,11 +213,11 @@ def _brief(director_mode: str, *, pipeline_value: str = "mainstream") -> Brief:
 @pytest.mark.parametrize("director_mode,expected", [
     ("i2v", True),
     ("t2v", True),
-    ("fl2v", False),
+    ("fl2v", True),  # #430 放行 fl2v 一格：本 parametrize 钉的是判据现推面，预期随票翻面
     ("r2v", True),  # #432 放行最后一格后翻面：r2v 带开关走新主干
 ])
 def test_mainstream_brief_releases_director_i2v_only(director_mode, expected):
-    """唯一判据放行面（#428/#432）：导演台放 t2v/i2v/r2v 三格；fl2v 带开关仍 False。"""
+    """唯一判据放行面（#428/#430/#432）：导演台四格（t2v/i2v/fl2v/r2v）全 True。"""
     assert is_mainstream_brief(_brief(director_mode)) is expected
 
 
@@ -237,9 +237,13 @@ def test_stage1_chain_for_director_i2v_mainstream_keeps_frame_node_off_graph_ste
     assert "fl2va_frame_prompts" in chain
     assert DIRECTOR_PLAN_NODE not in chain
     assert DIRECTOR_WRITE_NODE not in chain
-    # r2v 自 #432 起同走新链；fl2v 带开关一律回退旧链（创建口已 422 拒掉，这里兜住旧会话文件）。
-    assert pipeline._stage1_chain_for(_brief("r2v")) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
-    for mode in ("fl2v",):
+    # fl2v 自 #430、r2v 自 #432 起同走新链（选链判据同一份；创建口已放行，这里
+    # 钉现推面不回退旧链）。
+    assert pipeline._stage1_chain_for(_brief("fl2v")) == \
+        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    assert pipeline._stage1_chain_for(_brief("r2v")) == \
+        list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+    for mode in ():
         assert pipeline._stage1_chain_for(_brief(mode)) == \
             list(pipeline._STAGE1_CHAIN), mode
 

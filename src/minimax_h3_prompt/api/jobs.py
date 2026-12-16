@@ -171,6 +171,21 @@ DIRECTOR_STEP_FIRSTFRAME = "director_firstframe"
 DIRECTOR_FIRSTFRAME_BATCH_NODE = "director_firstframe_batch"
 DIRECTOR_STEP_SEGMENT_IMAGE = "director_segment_image"
 DIRECTOR_STEP_TAILFRAME = "director_tailframe"
+# fl2v 双批准门的两个停点步（#430）：帧词在盘上但没经人批准时，步进机停在这里
+# 只挂审批待办，不写该段运动词。命名沿 ``director_<slot>`` 的步进命名法：
+# 一个管段首帧词（``director_firstframe_review`` 步）、一个管段尾帧词
+# （``director_tailframe_review`` 步），与既有 ``director_firstframe`` /
+# ``director_tailframe``（写词步）分开，避免「写词步」与「等批准」混成一件事。
+DIRECTOR_STEP_FIRSTFRAME_REVIEW = "director_firstframe_review"
+DIRECTOR_STEP_TAILFRAME_REVIEW = "director_tailframe_review"
+# 主流 fl2v 批准后补写缺席运动词的执行步（#430）：与写词步（``director_firstframe`` /
+# ``director_tailframe``）同区并列——步进机停在这里只跑一次补写，不挂帧词那两种
+# 审批卡。执行体直接复用阶段 2 的 ``_write_director_project``（只含第 number 段的
+# 缺段清单），不在段循环里另写一套写段器；收尾不直接挂 ``segment_video``——
+# 尾帧词生产与尾帧词批准都在段循环里排在交视频之前，直接挂视频会把尾帧链
+# 整条跳过去（#430 实测：seg2 运动词在盘、尾帧词却一份不产），收尾改为起下一
+# 段作业续算，由步进机盘面重判尾帧链。
+DIRECTOR_STEP_SEGMENT_WRITE = "director_segment_write"
 DIRECTOR_STEP_WAIT_VIDEO = "director_wait_video"
 DIRECTOR_STEP_FINALIZE = "director_finalize"
 DIRECTOR_STEP_DONE = "director_done"
@@ -349,6 +364,12 @@ _BRANCH_DIRECTOR_SEGMENT_IMAGE = step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
 # ``step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW``。
 _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW = (
     step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
+# 第六个半之续（#430）：fl2v 段尾帧词审批。approve 是闸门（不起任务、步进机续挂
+# ``segment_video``）；revise 只记「重出未落地」裁定、步进机会再挂一张审批卡，
+# 不接重出作业（重出走既有批处理/CLI，票面未扩）。与首帧词审批同形分家，
+# 理由见 ``step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW``。
+_BRANCH_DIRECTOR_TAILFRAME_REVIEW = (
+    step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW)
 # 第七个去向（D8 §12 / #266）：交付归档。它有自己的同步校验（包段数/成片宽高），
 # 过了才起 job；与其他交图分支不同，这一支的 job kind 是 ``delivery``。
 _BRANCH_DIRECTOR_DELIVERY = step_machine.ACTION_DIRECTOR_DELIVERY
@@ -1959,6 +1980,7 @@ class JobRunner:
             # 为 None，会话停在 awaiting_human。#386 的审批只有 approve 是闸门；revise
             # 要调一次模型重出词，仍走后台作业。
             firstframe_review = (branch == _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW)
+            tailframe_review = (branch == _BRANCH_DIRECTOR_TAILFRAME_REVIEW)
             firstframe_redo = (firstframe_review
                                and decision == step_machine.DECISION_REVISE)
             # 审批通过挂的是**该段**的段图待办：事件在 mutate 之前就要构造，段号只能
@@ -1966,10 +1988,10 @@ class JobRunner:
             review_segment = (
                 await asyncio.to_thread(
                     self._action_item_segment_index, session_id, item_id)
-                if firstframe_review else None)
+                if (firstframe_review or tailframe_review) else None)
             gate_branch = (
                 branch in (_BRANCH_FRAME_GATE, _BRANCH_DIRECTOR_START_GATE)
-                or (firstframe_review
+                or ((firstframe_review or tailframe_review)
                     and decision == step_machine.DECISION_APPROVE))
             # 放弃一件（#282）与交图走同一个分支，但**下一步**不同：交图要跑校对，
             # 放弃之后要接下一件、或者直接进阶段 2。两处都在这里先按磁盘快照预判，
@@ -2506,6 +2528,52 @@ class JobRunner:
                         holder["reason"] = ""
                     recorded_decision = (
                         step_machine.DECISION_SUBMIT_SEGMENT_IMAGE)
+                elif target.kind == step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW:
+                    # fl2v 段尾帧词审批（#430）：与段首帧词审批同形——approve 是
+                    # 闸门（步进机续挂 ``segment_video``，不在这里挂）；revise 只记
+                    # 裁定，步进机看「最近一次是 revise」会再挂一张审批卡并写明
+                    # 「重出没有完成」（与收尾门 ``_director_firstframe_gate`` 的
+                    # revise 再挂口同形）。本票不接尾帧词重出作业。
+                    number = target.segment_index
+                    if number is None:
+                        raise FrameInvalid(
+                            "这条 director_tailframe_review 待办缺段号，无法核对。")
+                    if decision == step_machine.DECISION_APPROVE:
+                        if revisions:
+                            raise FrameInvalid(
+                                "尾帧词通过不接受 revisions：要改请选 revise。")
+                        if frames is not None or video_asset_id is not None:
+                            raise FrameInvalid(
+                                "尾帧词审批不接受 frames/video_asset_id。")
+                        if (asset_id is not None or start_asset_id is not None
+                                or end_asset_id is not None):
+                            raise FrameInvalid(
+                                "尾帧词审批不交图：approve 之后步进机会挂出本段视频待办。")
+                        # 挂 ``segment_video`` 与段尾帧词写完收尾（旧链）同一形态：
+                        # 批准门已过、只差成片事实——reason 点名段尾帧词批准门已过、
+                        # 等成片，免得用户在卡上读到「未通过」字样误以为还没批。
+                        new_item = ActionItemOut(
+                            item_id=created_item_id,
+                            kind=step_machine.ACTION_SEGMENT_VIDEO,
+                            status="pending", created_at=now,
+                            segment_index=int(number),
+                            reason="段尾帧词已批准：交回本段成片后才算过。")
+                        recorded_decision = step_machine.DECISION_APPROVE
+                    elif decision == step_machine.DECISION_REVISE:
+                        if not revisions:
+                            raise FrameInvalid("尾帧词修订至少要给一条意见。")
+                        if frames is not None or video_asset_id is not None:
+                            raise FrameInvalid(
+                                "尾帧词修订不接受 frames/video_asset_id。")
+                        if (asset_id is not None or start_asset_id is not None
+                                or end_asset_id is not None):
+                            raise FrameInvalid(
+                                "尾帧词修订不接受图片素材：先把词改对，再生成图。")
+                        holder["number"] = int(number)
+                        recorded_decision = step_machine.DECISION_REVISE
+                    else:
+                        raise FrameInvalid(
+                            "director_tailframe_review 待办需要 decision=approve 或 revise。")
                 elif target.kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
                     # i2v 多段的段首帧词审批（#386）。approve＝词通过，挂该段的
                     # ``director_segment_image``（不调模型）；revise＝把本段意见记进
@@ -2857,16 +2925,26 @@ class JobRunner:
                     "job.started", {"kind": job.kind}, job_id=job.job_id))
             if gate_branch:
                 # 新待办的 kind 必须与实际创建的那条一致：三道闸门各挂不同的卡，
-                # 事件里写错 kind 会让重放把一条段图待办补成开场首帧。
+                # 事件里写错 kind 会让重放把一条段图待办补成开场首帧。主流 fl2v
+                # 批尾帧词（#430）挂的是 ``segment_video``（不是段图）——事件按
+                # ``_decide`` 里实际挂的 ``new_item.kind`` 取，不在这里猜。
+                # ``holder`` 在锁内 ``_decide`` 时被写：事件构造点在 ``mutate`` 之前
+                # 拿不到锁内挂的卡——尾帧批挂 segment_video 的 kind 只能在这里按
+                # 分支判据取（与 ``_decide`` 的尾帧批臂同一条线）；新卡字段全在
+                # ``_decide`` 的投影里落盘，事件只是给重放一张 kind 名片，段号
+                # 一并预演在 ``review_segment``（见下）。
                 created_kind = (
                     step_machine.ACTION_FRAME_SUBMISSION
                     if branch == _BRANCH_FRAME_GATE
+                    else step_machine.ACTION_SEGMENT_VIDEO
+                    if tailframe_review
                     else step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
                     if firstframe_review
                     else step_machine.ACTION_DIRECTOR_START_IMAGE)
                 created_payload: dict[str, Any] = {
                     "item_id": created_item_id, "kind": created_kind}
-                if firstframe_review and review_segment is not None:
+                if ((firstframe_review or tailframe_review)
+                        and review_segment is not None):
                     # 重放要靠段号把卡片放回第 N 段；缺了它，快照落后时那条段图
                     # 待办会变成「当前轮到的段」，用户可能把图交给错的段。
                     created_payload["segment_index"] = int(review_segment)
@@ -2965,6 +3043,8 @@ class JobRunner:
             return _BRANCH_DIRECTOR_SEGMENT_IMAGE
         if kind == step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW:
             return _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW
+        if kind == step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW:
+            return _BRANCH_DIRECTOR_TAILFRAME_REVIEW
         if kind == step_machine.ACTION_DIRECTOR_DELIVERY:
             return _BRANCH_DIRECTOR_DELIVERY
         if kind == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW:
@@ -3429,6 +3509,10 @@ class JobRunner:
                     result = await asyncio.to_thread(
                         self._execute_director_tailframe,
                         session_id, job_id, cancel_event, number)
+                elif kind == DIRECTOR_STEP_SEGMENT_WRITE:
+                    result = await asyncio.to_thread(
+                        self._execute_director_segment_write,
+                        session_id, job_id, cancel_event, number)
                 elif kind == DIRECTOR_STEP_FINALIZE:
                     result = await asyncio.to_thread(
                         self._execute_director_finalize,
@@ -3438,7 +3522,9 @@ class JobRunner:
                         self._execute_director_delivery,
                         session_id, job_id, cancel_event)
                 elif kind in (DIRECTOR_STEP_SEGMENT_IMAGE,
-                              DIRECTOR_STEP_WAIT_VIDEO):
+                              DIRECTOR_STEP_WAIT_VIDEO,
+                              DIRECTOR_STEP_FIRSTFRAME_REVIEW,
+                              DIRECTOR_STEP_TAILFRAME_REVIEW):
                     result = {"number": number, "todo_kind": kind}
                 else:
                     result = None
@@ -3496,6 +3582,10 @@ class JobRunner:
                     next_job = await asyncio.to_thread(
                         self._finish_director_tailframe,
                         session_id, job_id, result)
+                elif kind == DIRECTOR_STEP_SEGMENT_WRITE:
+                    next_job = await asyncio.to_thread(
+                        self._finish_director_segment_write,
+                        session_id, job_id, result)
                 elif kind == DIRECTOR_STEP_FINALIZE:
                     next_job = await asyncio.to_thread(
                         self._finish_director_finalize,
@@ -3505,7 +3595,9 @@ class JobRunner:
                         self._finish_director_delivery,
                         session_id, job_id, result)
                 elif kind in (DIRECTOR_STEP_SEGMENT_IMAGE,
-                              DIRECTOR_STEP_WAIT_VIDEO):
+                              DIRECTOR_STEP_WAIT_VIDEO,
+                              DIRECTOR_STEP_FIRSTFRAME_REVIEW,
+                              DIRECTOR_STEP_TAILFRAME_REVIEW):
                     next_job = await asyncio.to_thread(
                         self._finish_director_todo,
                         session_id, job_id, result)
@@ -3559,8 +3651,13 @@ class JobRunner:
         # 才算阶段 1 已完成，与 ``_decide`` 的 QC 复核同一条线，不另抄一份
         # 「已决议」口径。只对主流 i2v 开（t2v 单段在 #426 的收尾路径上不
         # 依赖此判据，扩到 t2v 会动既有落点）；旧链与 t2v 该支恒假、行为不变。
+        # 主流 fl2v（#430）走下面独立判据支：不能简单扩 ``is_mainstream_brief``
+        # ——t2v 单段会吃到另一条完成口径（#426 两卡已决议后它按旧口径仍属
+        # 阶段 1、等收尾推进到打包；扩支曾实测 #426 幂等续跑断在打包配置面）。
+        _ms_fl2v = (is_mainstream_brief(session.brief)
+                    and str(session.brief.director_mode or "") == "fl2v")
         if (is_mainstream_brief(session.brief)
-                and str(session.brief.director_mode or "") == "i2v"):
+                and str(session.brief.director_mode or "") == "i2v") or _ms_fl2v:
             _ms_kinds = (step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
                          step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW)
             _ms_pending = any(
@@ -3601,6 +3698,22 @@ class JobRunner:
             # 之后进入段循环（#264）——判据全在磁盘（段表 + 每段段词 + zip），
             # 重启后照样知道「该打包还是该跑段」。
             if session.brief.is_director:
+                # 主流 fl2v（#430）：段词分两批写的过渡期**不**由「段词齐否」
+                # 判步——该判据只服务「阶段 2 写齐→打包」的旧形。缺运动词
+                # 期间会话停在帧词审批（收尾闸 ``_director_firstframe_gate``
+                # 已挂卡），步进机是续算的唯一入口：无条件走段循环，步进机
+                # 按盘逐段续算（产词/审批/等图/补写/等视频各就其位）。旧版把
+                # 这条支写成「任一审批 pending 才放行」，段图交回后审批卡已
+                # 决议、仍缺该段运动词——判据落空回阶段 2 重跑出口，又被收尾
+                # 闸（已批）放行接打包，最后步进机拿第 1 段 pending 当当前段
+                # 挂起视频待办（#430 全链探针实测：交图后起 pack 并挂
+                # segment_video(1)，seg2 永远轮不到）。判据只看主流 fl2v
+                # 这一份；四格汇合后 ``is_mainstream_brief`` 含 r2v，但门只对
+                # fl2v 开（补写/跳过集与闸三处同一条件，不各写一份）。
+                if (str(session.brief.director_mode or "") == "fl2v"
+                        and is_mainstream_brief(session.brief)
+                        and not self._director_segments_ready(directory)):
+                    return step_machine.STEP_SEGMENTING
                 if not self._director_segments_ready(directory):
                     return step_machine.STEP_STAGE2
                 from ..director.pack import zip_path_for
@@ -4576,6 +4689,14 @@ class JobRunner:
                 # 的产物，重写会用「现在的台账」覆盖「当初定案的那份」。
                 write_asset_budget(directory, context.budget)
         hard_cuts = self._director_hard_cut_segments(plan)
+        # 主流 fl2v 首帧词批量产出（#430）：硬切段集只认 i2v（ADR 0043），fl2v
+        # 的有槽段是段循环逐段的连续段——但收尾闸要在阶段二出口就挂出首帧词
+        # 审批卡（不接打包），卡挂出来之前词必须在盘上，否则用户点批准时决议
+        # 面会以「词文件不见了」422（#386 同口径：卡必须指向真文件）。这里只
+        # 补产缺着的词、不挂卡（挂卡仍由收尾闸一处判），与 i2v 批次同一形态。
+        if (mode == "fl2v" and is_mainstream_brief(session.brief)):
+            self._write_director_firstframe_batch(
+                session_id, job_id, cancel_event, session, plan, directory)
         descriptions: dict[int, str] | None = None
         if hard_cuts:
             # 先图后词的顺序是契约（ADR 0043）：段 2..N 的**首帧词**先批量产出、挂
@@ -4592,13 +4713,45 @@ class JobRunner:
                 self._director_segment_start_descriptions(
                     session_id, plan, directory, brief=session.brief)
                 if firstframe_approved else None)
+        # fl2v 双批准门在阶段 2 出口的落点（#430）：有首帧槽或尾帧槽的段型，其运动词
+        # 要等该段帧词经人批准。主流 fl2v 首轮只写无槽段（开场之外的 ``continue`` 等）；
+        # 有槽段的运动词由段循环在批准后逐段补写（``_director_segment_step`` 的审批步
+        # 只挡在「该段还没写运动词」时——已批准且已写过的段不重挡）。旧链 fl2v 一字不变。
+        fl2v_unapproved: set[int] = set()
+        if mode == "fl2v" and is_mainstream_brief(session.brief):
+            from ..director.frames import needs_first_frame_image as _needs_first
+            # 跳过集改判据为**槽位感知**（#430 复审修订）：原「有任一槽且双批才写」
+            # 实测死循环——第 1 段有首帧槽却根本没有 frame 审批要过（开场批
+            # 已在开场图交图闸之后）、ending/camera_same 无首帧槽也拿不到首帧
+            # 审批，于是恒被跳过、段词永缺、续跑判回阶段 2 无限起包。阶段 2 的
+            # 出口真正要挡的只有一段运动词的**起点**：它吃本段首帧词文本（#428
+            # 同口径），所以只有「有首帧槽且该槽未批」的段在阶段 2 跳过；尾帧
+            # 槽的批准发生在段循环里（尾帧词产于段循环、且其生产要吃段运动词
+            # 事实，现在就要求双批＝永远等不到尾帧词），挡在尾帧词与成片之间，
+            # 不进阶段 2 的出口判据。双批合起来仍覆盖票面两句：帧词批准才写
+            # 该段运动词（首帧批挡运动词）、尾帧批才把本段成片交出去。
+            # 第 1 段豁免与收尾闸同款（#430）：opening 在 fl2v 同样有首帧槽，
+            # 但它的首帧词压根不在段循环里产生（开场画的事实在交开场图时已收），
+            # 也就永远不会有一张 ``director_firstframe_review`` 等着批——把它
+            # 塞进跳过集＝第 1 段运动词永缺、续跑判回阶段 2（本票实测：段 1
+            # 词文件缺席、续段判据又不达标）。判据与闸函数的 ``index == 1``
+            # 豁免同一条线，不各写一份。
+            fl2v_unapproved = {
+                segment.index for segment in plan.segments
+                if segment.index > 1
+                and _needs_first(segment.type, mode)
+                and not self._director_frame_prompt_approved(
+                    session, segment.index,
+                    step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
+            }
         written = self._write_director_project(
             session_id, job_id, cancel_event, session, state, mode,
             directory, plan, context,
             # 描述齐了才允许写硬切段词；还没齐就只写第 1 段，等用户在各自图交回后
             # 由下一次阶段 2 job 续写（N=1 时 hard_cuts 为空，走原路径）。
             opening_only=bool(hard_cuts) and descriptions is None,
-            segment_start_descriptions=descriptions)
+            segment_start_descriptions=descriptions,
+            skip_segments=fl2v_unapproved)
         for item in written:
             self.store.register_artifact(
                 session_id, director_segment_prompt_name(item.index), job_id=job_id)
@@ -4849,6 +5002,7 @@ class JobRunner:
         context: _DirectorWriteContext | None, *,
         opening_only: bool = False,
         segment_start_descriptions: dict[int, str] | None = None,
+        skip_segments: set[int] | None = None,
     ) -> list[Any]:
         """写缺的段词（已在盘上的一段都不碰）并交回本轮写出的清单。
 
@@ -4859,15 +5013,20 @@ class JobRunner:
         还没交，硬切段词缺「本段起点画面」事实，写不了也不该写。这里只写第 1 段；
         用户在各自图交回、读完图后，下一次阶段 2 再把缺的硬切段一次补齐。
 
+        ``skip_segments`` 是 fl2v 双批准门在阶段 2 出口的落点（#430）：段号在此集合里
+        的段本轮不写运动词（帧词还没经人批准），等段循环批准后逐段补写。
+
         ``segment_start_descriptions`` 是硬切段的逐段起点文本（#382/#428）：只在
         图与词都齐了之后由调用方传进来；缺项时组装口不出块（#428 删缺描述抛错），
         这里不兜底猜、不回退开场描述。
         """
         from ..director.prompts import segment_path, write_director_segments
 
+        skip = skip_segments or set()
         missing = [
             segment for segment in plan.segments
-            if (not opening_only or segment.index == 1)
+            if segment.index not in skip
+            and (not opening_only or segment.index == 1)
             and not segment_path(directory, segment.index).is_file()
         ]
         if not missing:
@@ -5005,7 +5164,21 @@ class JobRunner:
 
         segments = self._director_hard_cut_segments(plan)
         if not segments:
-            return []
+            # 主流 fl2v（#430）：硬切段集恒空（ADR 0043 只认 i2v），但阶段二
+            # 出口要给有首帧槽的段先把词产齐（收尾闸要挂审批卡，卡须指向真
+            # 文件，见 ``_execute_director_stage2`` 的 fl2v 补产支）。段集按
+            # 给图契约现推（段 2..N 有首帧槽），不在这里抄段类型字面量。
+            if (str(plan.mode) == "fl2v"
+                    and is_mainstream_brief(session.brief)):
+                from ..director.frames import needs_first_frame_image
+
+                segments = [
+                    segment for segment in plan.segments
+                    if segment.index > 1
+                    and needs_first_frame_image(segment.type, plan.mode)
+                ]
+            if not segments:
+                return []
         node = DIRECTOR_FIRSTFRAME_BATCH_NODE
         self._emit_progress(
             session_id, job_id, node, "started",
@@ -5049,6 +5222,27 @@ class JobRunner:
             session_id, job_id, node, "done",
             stage=step_machine.STEP_STAGE2)
         return written
+
+    @staticmethod
+    def _director_frame_prompt_approved(
+        session: Any, number: int, kind: str,
+    ) -> bool:
+        """某段某档帧词是否经人批准（#430）：只认快照里该 kind 最近一次裁定。
+
+        与 ``_director_firstframe_approved`` 同一种文字裁定事实：没有记录、仍
+        pending、或最近一次是 revise（重出未落地）都算未批。不新造审批状态——
+        批准事实住在待办快照里，步进机每次现判，崩溃重启后同一份事实仍在。
+        """
+        latest: dict[str, Any] | None = None
+        for item in session.action_items:
+            if str(item.get("kind") or "") != kind:
+                continue
+            if int(item.get("segment_index") or 0) == number:
+                latest = dict(item)
+        if latest is None or str(latest.get("status")) == "pending" \
+                or str(latest.get("decision")) != step_machine.DECISION_APPROVE:
+            return False
+        return True
 
     def _director_firstframe_approved(
         self, session_id: str, plan: Any, directory: Path,
@@ -5100,6 +5294,10 @@ class JobRunner:
 
         segments = self._director_hard_cut_segments(plan)
         if not segments:
+            # 主流 fl2v 的接打包前闸在 ``_director_firstframe_gate`` 里统一判
+            # （#430）：那里返回非 None 时收尾已挂卡停机，本函数只被硬切段非空
+            # 的 i2v 走到、或闸放行后的续算——fl2v 在这里直接返回 None 是对的
+            # （起点文本映射对 fl2v 无事可做，不在这里再判一遍批准）。
             return None
         mainstream_i2v = brief is not None and is_mainstream_brief(brief)
         descriptions: dict[int, str] = {}
@@ -6262,6 +6460,7 @@ class JobRunner:
         from ..director.pack import film_end_still
         from ..director.planning import plan_path, read_plan_json
         from ..director.firstframe import FIRST_FRAME_IMAGE_FIELD, firstframe_path
+        from ..director.prompts import segment_path
         from ..director.tailframe import needs_tailframe, tailframe_path
 
         directory = self.store.session_directory(session_id)
@@ -6308,6 +6507,22 @@ class JobRunner:
             (item for item in plan.segments if item.index == number), None)
         if segment is None:
             raise RuntimeError(f"导演台段表里找不到第 {number} 段")
+        # 主流 fl2v 运动词缺席兜底（#430）：阶段 2 出口跳过集（槽位感知、只挡
+        # 有首帧槽未批段）挡下的段，首帧批下来之后运动词仍要有人写。步进机在
+        # 判任何审批步之前先认「本段运动词在不在盘上」——在，落回下面的审批
+        # 判定；不在，停在补写运动词的执行步（``DIRECTOR_STEP_SEGMENT_WRITE``，
+        # 执行体与阶段 2 写段同源、只写缺的那一段）。否则批下来的段会卡在
+        # 「等段图」而没有段词可对，跟判回阶段 2 死循环是同一个坑的另一面。
+        if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)):
+            _ff_ready = (
+                needs_first_frame_image(segment.type, plan.mode)
+                and firstframe_path(directory, number).is_file())
+            if (_ff_ready
+                    and self._director_frame_prompt_approved(
+                        session, number,
+                        step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)
+                    and not segment_path(directory, number).is_file()):
+                return (DIRECTOR_STEP_SEGMENT_WRITE, number)
         # 切镜段：首帧词自动产出；产完后等用户把用它生成的图挂回来。开场段的首帧
         # 已经在阶段 2 前的 director_start_image 收过，不再重复产词（CLI 同一判据）。
         if (segment.type != FIRST_SEGMENT_TYPE
@@ -6315,6 +6530,15 @@ class JobRunner:
             prompt = firstframe_path(directory, number)
             if not prompt.is_file():
                 return (DIRECTOR_STEP_FIRSTFRAME, number)
+            # fl2v 双批准门·段首帧词（#430）：词在盘上但未经人批准时停在审批步，
+            # 不挂段图待办、不写该段运动词。判据只问主流 fl2v 一份（生成模式），
+            # 旧链 fl2v 与 i2v 的步进一字不变；i2v 的批准事实由阶段 2 收尾门管，
+            # 这里不重复判（``plan.mode == "fl2v"`` ＋主流才拦）。
+            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)
+                    and not self._director_frame_prompt_approved(
+                        session, number,
+                        step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)):
+                return (DIRECTOR_STEP_FIRSTFRAME_REVIEW, number)
             meta = frame_meta.read_frame_meta(prompt) or {}
             image = str(meta.get(FIRST_FRAME_IMAGE_FIELD) or "")
             if not image or not Path(image).is_file():
@@ -6326,6 +6550,17 @@ class JobRunner:
                            and film_end_still(directory) is not None)
             if not skip_ending and not tailframe_path(directory, number).is_file():
                 return (DIRECTOR_STEP_TAILFRAME, number)
+            # fl2v 双批准门·段尾帧词（#430）：词在盘上但未批时停在尾帧词审批步，
+            # 不挂 ``segment_video``——尾帧词经人批准才允许交该段成片。
+            # ``ending`` 已给全片尾帧时 ``skip_ending`` 为真、尾帧词根本不产，
+            # 这里不拦（作者终点优先，与写词步同一跳过判据）。
+            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)
+                    and not skip_ending
+                    and tailframe_path(directory, number).is_file()
+                    and not self._director_frame_prompt_approved(
+                        session, number,
+                        step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW)):
+                return (DIRECTOR_STEP_TAILFRAME_REVIEW, number)
         return (DIRECTOR_STEP_WAIT_VIDEO, number)
 
     @staticmethod
@@ -7747,20 +7982,20 @@ class JobRunner:
                            job_id=job_id)])
             return None
         if result.get("director"):
-            # 新主干 i2v 开场首帧闸（#428）：终审转图外阶段 2 的线程体只做规划
-            # 与写第 1 段词，不经 ``director_start_image`` 交图卡；开场图缺失
-            # 时打包器会当场点名失败、落 failed 死端。判定复用同一份
-            # ``opening_start_still_missing``（与起跑闸、打包器同源），缺图时
-            # 先挂开场交图卡停 awaiting_human——交图决议走既有
-            # ``_BRANCH_DIRECTOR_START_IMAGE`` 通用分派续跑阶段 2，不新开卡。
-            # t2v 无开场首帧槽（``PRECHECK_MODES`` 不含），该支恒假、行为不变。
+            # 新主干导演台开场首帧闸（#428 i2v、#430 fl2v）：终审转图外阶段 2
+            # 的线程体只做规划与写第 1 段词，不经 ``director_start_image`` 交图卡；
+            # 开场图缺失时打包器会当场点名失败、落 failed 死端。判定复用同一份
+            # ``opening_start_still_missing``（传会话模式本身，它内部问给图契约，
+            # 不在这里抄模式字面量），缺图时先挂开场交图卡停 awaiting_human——
+            # 交图决议走既有 ``_BRANCH_DIRECTOR_START_IMAGE`` 通用分派续跑阶段 2，
+            # 不新开卡。t2v 无开场首帧槽，该函数恒返回 None、该支恒假行为不变。
             _start_missing = None
-            if (is_mainstream_brief(session.brief)
-                    and str(session.brief.director_mode or "") == "i2v"):
+            if is_mainstream_brief(session.brief):
                 from ..director.pack import opening_start_still_missing
 
                 _start_missing = opening_start_still_missing(
-                    self.store.session_directory(session_id), "i2v")
+                    self.store.session_directory(session_id),
+                    str(session.brief.director_mode or ""))
             if _start_missing is not None:
                 start_item = ActionItemOut(
                     item_id=uuid.uuid4().hex,
@@ -7793,11 +8028,11 @@ class JobRunner:
                                job_id=job_id),
                 ])
                 return None
-            # 新主干 i2v（#428）：接打包前先过双门收尾闸（与 ``_finish_stage2``
-            # 同一入口 ``_director_firstframe_gate``）：任一硬切段未批或无图时
-            # 先挂审批/交图卡停 awaiting_human，不接打包——直连打包会让缺少段
-            # 词与段图的盘面在打包器当场失败、落 failed 死端。t2v 单段无硬切段，
-            # 该闸恒返回 None、行为与 #426 逐字相同。
+            # 新主干导演台（#428/#430）：接打包前先过双门收尾闸（与
+            # ``_finish_stage2`` 同一入口 ``_director_firstframe_gate``）：任一
+            # 硬切段未批或无图时先挂审批/交图卡停 awaiting_human，不接打包——
+            # 直连打包会让缺少段词与段图的盘面在打包器当场失败、落 failed 死端。
+            # t2v 单段无硬切段，该闸恒返回 None、行为与 #426 逐字相同。
             gate_items = self._director_firstframe_gate(session_id)
             if gate_items is not None:
                 self._finish_director_stage2_gate(
@@ -8545,7 +8780,15 @@ class JobRunner:
         path = tailframe_path(directory, number)
         if path.is_file():
             return {"number": number, "skipped": True}
-        start_image = self._director_start_image(directory, plan, segment)
+        # 主流 fl2v（#430）：尾帧词生产走已批帧词文本口，不拿段首帧图——段图
+        # 还没交时 ``_director_start_image`` 会抛「段首帧图不见了」收尾，合法
+        # 停点被误报成技术故障（实测：交图后本步必炸）。取图只在旧链与真读图
+        # 路径（下方非主流支）需要；主流支直接进文本映射组装。
+        _mainstream_fl2v = (
+            plan.mode == "fl2v" and is_mainstream_brief(session.brief))
+        start_image = (
+            None if _mainstream_fl2v
+            else self._director_start_image(directory, plan, segment))
         node = f"{DIRECTOR_STEP_TAILFRAME}-{number:02d}"
         self._emit_progress(
             session_id, job_id, node, "started",
@@ -8558,10 +8801,26 @@ class JobRunner:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(path, text.rstrip() + "\n")
         else:
+            # #430 读图第三关：主流 fl2v 的尾帧词生产不再直调读图——起点画面
+            # 以已批帧词文本为准（切镜段取本段首帧词正文，引导段起点即上一段
+            # 终点、取上一段已批尾帧词正文）。旧链照旧走读图口。
+            start_descriptions: dict[int, str] = {}
+            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)):
+                from ..director.firstframe import firstframe_path as _ff_path
+                from ..director.tailframe import tailframe_path as _tf_path
+
+                text_path = (
+                    _ff_path(directory, number)
+                    if segment.type == "camera_cut"
+                    else _tf_path(directory, number - 1))
+                if text_path.is_file():
+                    start_descriptions[number] = text_path.read_text(
+                        encoding="utf-8").strip()
             written = write_tailframe_prompts(
                 replace(plan, segments=(segment,)), llm=build_chat_model(),
                 session_dir=directory, start_image=start_image,
-                identity_baseline=session.stage_state.get("character_design"))
+                identity_baseline=session.stage_state.get("character_design"),
+                start_descriptions=start_descriptions or None)
             if not written:
                 raise RuntimeError(f"第 {number} 段尾帧词没有产出")
         if cancel_event.is_set():
@@ -8572,6 +8831,98 @@ class JobRunner:
             session_id, job_id, node, "done",
             stage=step_machine.STEP_SEGMENTING)
         return {"number": number, "skipped": False}
+
+    def _execute_director_segment_write(
+        self, session_id: str, job_id: str,
+        cancel_event: threading.Event, number: int,
+    ) -> dict[str, Any]:
+        """主流 fl2v 批准后补写缺席的段运动词（#430 段步进兜底）。
+
+        只在步进机判「本段运动词不在盘上」时被调（见 ``_director_segment_step``
+        的 DIRECTOR_STEP_SEGMENT_WRITE 兜底）——它不是新写段器，复用阶段 2 的
+        ``_write_director_project``（``only_missing`` 语义保证它只碰缺的段、已
+        在盘上的段词不重写），缺段清单只含第 ``number`` 段。起点文本取本段已批
+        首帧词正文（主流读图关闭口同源，#428）：批准事实由收尾闸先行判定过，
+        这里不重复设门；取不到文本就抛错收尾——缺了起点事实的补写会静默把
+        handoff 块写丢，抛错停步比半成品进包好（与 ``_director_start_image``
+        的「起点画面不见了」同纪律）。
+        """
+        from dataclasses import replace as _dc_replace
+
+        directory = self.store.session_directory(session_id)
+        session = load_session(directory)
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        plan, _segment = self._director_plan_segment(directory, number)
+        node = f"{DIRECTOR_STEP_SEGMENT_WRITE}-{number:02d}"
+        self._emit_progress(
+            session_id, job_id, node, "started",
+            stage=step_machine.STEP_SEGMENTING)
+        self._write_active_job(session_id, job_id, node)
+        from ..director.firstframe import firstframe_path as _ff_path
+        from ..director.tailframe import tailframe_path as _tf_path
+
+        text_path = (
+            _ff_path(directory, number)
+            if _segment.type == "camera_cut"
+            else _tf_path(directory, number - 1))
+        start_text = (
+            text_path.read_text(encoding="utf-8").strip()
+            if text_path.is_file() else "")
+        if not start_text:
+            raise RuntimeError(
+                f"第 {number} 段补写运动词缺起点帧词文本：{text_path}"
+                " 不在盘上，补写中止（帧词批准通过后才该走到这一步）")
+        state = dict(session.stage_state)
+        sub_plan = _dc_replace(plan, segments=(_segment,))
+        written = self._write_director_project(
+            session_id, job_id, cancel_event, session, state, str(plan.mode),
+            directory, sub_plan, None,
+            segment_start_descriptions={number: start_text})
+        if cancel_event.is_set():
+            raise JobCancelled(node)
+        from ..director.prompts import segment_path as _seg_path
+
+        if not _seg_path(directory, number).is_file():
+            raise RuntimeError(
+                f"第 {number} 段运动词补写没有落盘（写段器返回 {len(written)} 段）")
+        self._emit_progress(
+            session_id, job_id, node, "done",
+            stage=step_machine.STEP_SEGMENTING)
+        return {"number": number}
+
+    def _finish_director_segment_write(
+        self, session_id: str, job_id: str, result: dict[str, Any],
+    ) -> JobSummary | None:
+        """补写运动词落盘后：起下一个 segment job 让步进机续算（#430）。
+
+        补写只补齐「运动词」这一件事实——同段若还有尾帧词步（camera_cut /
+        camera_same / ending 的有槽段），步进机下一判还要先走尾帧词产出与
+        段尾帧词批准门（``_director_segment_step`` 尾帧支），最后才到等视频。
+        直接在这里挂 ``segment_video`` 会跳过那一整条尾帧链（实测：补写后
+        直接挂视频待办、尾帧词文件缺席、段尾帧词审批门永远轮不到）。起 job
+        的形态与 ``_finish_director_finalize`` 同形——收尾只把 job 放出去，
+        下一步由步进机按盘判，不在这里重写一套子步骤判据。
+        """
+        next_job = JobSummary(
+            job_id=uuid.uuid4().hex, kind=JOB_KIND_SEGMENT,
+            status="running", started_at=_now())
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            jobs = self._succeed_job(detail, job_id)
+            jobs = _upsert_job(jobs, _job_dict(next_job))
+            return {
+                "status": step_machine.STATUS_RUNNING,
+                "jobs": jobs,
+            }
+
+        self.store.mutate(session_id, _apply, events=[
+            EventDraft("job.succeeded",
+                       {"next": step_machine.STATUS_RUNNING}, job_id=job_id),
+            EventDraft("job.started", {"kind": next_job.kind},
+                       job_id=next_job.job_id),
+        ])
+        return next_job
 
     def _director_cache_file(self, session: Any, number: int) -> Path | None:
         """缓存段文件**只作定位**（#112 起不是证据）：找得到就记路径，找不到传 None。"""
@@ -8808,29 +9159,116 @@ class JobRunner:
     def _finish_director_firstframe(
         self, session_id: str, job_id: str, result: dict[str, Any],
     ) -> JobSummary | None:
-        """段首帧词写完：挂出本段的 ``director_segment_image`` 待办（#264）。"""
+        """段首帧词写完：挂出本段的 ``director_segment_image`` 待办（#264）。
+
+        主流 fl2v（#430）例外：词写完先挂同形审批待办（``director_firstframe_review``，
+        reason 点名「段首帧词批准门」），步进机等批准后才走到段图步——批准门在
+        写词与挂图之间，不在收尾之后。
+        """
+        number = int(result["number"])
+        session = load_session(self.store.session_directory(session_id))
+        if (session is not None and is_mainstream_brief(session.brief)
+                and str(session.brief.director_mode) == "fl2v"):
+            return self._hang_director_frame_review(
+                session_id, job_id, number,
+                step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+                "段首帧词批准门未通过：本段首帧词未经人批准（文字裁定事实），"
+                "批准后才允许交该段首帧图并写该段运动词。")
         return self._hang_director_todo(
-            session_id, job_id, int(result["number"]),
+            session_id, job_id, number,
             step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE)
 
     def _finish_director_tailframe(
         self, session_id: str, job_id: str, result: dict[str, Any],
     ) -> JobSummary | None:
-        """尾帧词写完（或全片尾帧已给、跳过）：挂出本段 ``segment_video`` 待办。"""
+        """尾帧词写完（或全片尾帧已给、跳过）：挂出本段 ``segment_video`` 待办。
+
+        主流 fl2v（#430）：刚写出的尾帧词先过段尾帧词批准门（同形待办、
+        reason 点名「段尾帧词批准门」），批准后才挂 ``segment_video``；
+        ``ending`` 已给全片尾帧、跳过写词时无词可批，直接挂视频待办（#149 优先）。
+        """
+        number = int(result["number"])
+        if result.get("skipped"):
+            return self._hang_director_todo(
+                session_id, job_id, number, step_machine.ACTION_SEGMENT_VIDEO)
+        session = load_session(self.store.session_directory(session_id))
+        if (session is not None and is_mainstream_brief(session.brief)
+                and str(session.brief.director_mode) == "fl2v"):
+            return self._hang_director_frame_review(
+                session_id, job_id, number,
+                step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW,
+                "段尾帧词批准门未通过：本段尾帧词未经人批准（文字裁定事实），"
+                "批准后才允许交该段成片。")
         return self._hang_director_todo(
-            session_id, job_id, int(result["number"]),
-            step_machine.ACTION_SEGMENT_VIDEO)
+            session_id, job_id, number, step_machine.ACTION_SEGMENT_VIDEO)
+
+    def _hang_director_frame_review(
+        self, session_id: str, job_id: str, number: int,
+        review_kind: str, reason: str,
+    ) -> JobSummary | None:
+        """挂帧词审批待办（#430）：与 ``_hang_director_todo`` 同一收尾形态。
+
+        每段每种帧词至多一张 pending 审批（同类旧项先滤后挂）——重出词后再挂
+        不会叠卡。``reason`` 点名是哪一条门，与阶段 2 收尾门的文案分列口径同源。
+        """
+        item = ActionItemOut(
+            item_id=uuid.uuid4().hex, kind=review_kind, status="pending",
+            created_at=_now(), segment_index=number, reason=reason)
+
+        def _apply(detail: Any) -> dict[str, Any]:
+            items = [
+                existing.model_dump(mode="json")
+                for existing in detail.action_items
+                if not (existing.kind == review_kind
+                        and existing.status == "pending"
+                        and existing.segment_index == number)]
+            items.append(item.model_dump(mode="json"))
+            return {
+                "status": step_machine.STATUS_AWAITING_HUMAN,
+                "jobs": self._succeed_job(detail, job_id),
+                "action_items": items,
+            }
+
+        self.store.mutate(session_id, _apply, events=[
+            EventDraft("job.succeeded",
+                       {"next": step_machine.STATUS_AWAITING_HUMAN},
+                       job_id=job_id),
+            EventDraft("action_item.created",
+                       {"item_id": item.item_id, "kind": item.kind,
+                        "segment_index": number, "reason": item.reason},
+                       job_id=job_id),
+        ])
+        return None
 
     def _finish_director_todo(
         self, session_id: str, job_id: str, result: dict[str, Any],
     ) -> JobSummary | None:
-        """「只剩挂待办」的步骤（无慢调用）：按 todo 类型落到同一处挂法。"""
+        """「只剩挂待办」的步骤（无慢调用）：按 todo 类型落到同一处挂法。
+
+        #430 的两个审批步走同一挂法：步进机停在审批步时这里只把审批卡挂出来
+        （``_hang_director_frame_review``），文案点名是哪一条门——步进机只判
+        「到哪一步」，文案口径住收尾处一处。
+        """
+        step_kind = str(result.get("todo_kind") or "")
+        number = int(result["number"])
+        if step_kind == DIRECTOR_STEP_FIRSTFRAME_REVIEW:
+            return self._hang_director_frame_review(
+                session_id, job_id, number,
+                step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+                "段首帧词批准门未通过：本段首帧词未经人批准（文字裁定事实），"
+                "批准后才允许交该段首帧图并写该段运动词。")
+        if step_kind == DIRECTOR_STEP_TAILFRAME_REVIEW:
+            return self._hang_director_frame_review(
+                session_id, job_id, number,
+                step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW,
+                "段尾帧词批准门未通过：本段尾帧词未经人批准（文字裁定事实），"
+                "批准后才允许交该段成片。")
         todo_kind = (
             step_machine.ACTION_SEGMENT_VIDEO
-            if result.get("todo_kind") == DIRECTOR_STEP_WAIT_VIDEO
+            if step_kind == DIRECTOR_STEP_WAIT_VIDEO
             else step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE)
         return self._hang_director_todo(
-            session_id, job_id, int(result["number"]), todo_kind)
+            session_id, job_id, number, todo_kind)
 
     def _finish_director_finalize(
         self, session_id: str, job_id: str, result: dict[str, Any],
@@ -9063,6 +9501,37 @@ class JobRunner:
             raise RuntimeError(f"导演台段表读不回来，无法推进先图后词：{exc}") from exc
         segments = self._director_hard_cut_segments(plan)
         if not segments:
+            # 主流 fl2v（#430）：硬切段集只认 i2v，但接打包前还有本段首帧词
+            # 批准门要过——跳过集（阶段 2 出口）只挡首批运动词，批准事实由同
+            # 一个快照裁定面在**这里**判一次：有首帧槽的段未批（文字裁定事实）
+            # 时挂段首帧词审批卡停机、不接打包；已批则打包（段循环内逐段写运动
+            # 词与段尾帧词批准由步进机管，与 i2v 的先图后词分工是同一条线）。
+            # 放在 ``_director_segment_start_descriptions`` 里不行：那函数只在硬
+            # 切段非空时被问、且返回值语义是起点文本映射，挂卡语义塞不进去——
+            # 调用方问它时 plan 是 i2v 形态，fl2v 到这里恒放行、死循环起包（#430
+            # 实测：19 连击 pack succeeded、无待办、状态恒 running）。挪到这里
+            # 与 ``_finish_stage2``/主流续段收尾两处调用点同形，不各判一份。
+            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)):
+                from ..director.frames import needs_first_frame_image
+
+                fl2v_items: list[ActionItemOut] = []
+                for segment in plan.segments:
+                    if segment.index == 1:
+                        continue
+                    if not needs_first_frame_image(segment.type, plan.mode):
+                        continue
+                    if not self._director_frame_prompt_approved(
+                            session, segment.index,
+                            step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW):
+                        fl2v_items.append(ActionItemOut(
+                            item_id=uuid.uuid4().hex,
+                            kind=step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
+                            status="pending", created_at=_now(),
+                            segment_index=segment.index,
+                            reason="段首帧词批准门未通过：本段首帧词未经人批准"
+                                   "（文字裁定事实），批准后才允许交该段首帧图"
+                                   "并写该段运动词。"))
+                return fl2v_items or None
             return None
         latest_review: dict[int, dict[str, Any]] = {}
         pending_images: set[int] = set()
@@ -9468,6 +9937,12 @@ class JobRunner:
             waits_video = True
         elif kind == DIRECTOR_STEP_SEGMENT_IMAGE:
             todo_kind = step_machine.ACTION_DIRECTOR_SEGMENT_IMAGE
+            waits_video = False
+        elif kind == DIRECTOR_STEP_FIRSTFRAME_REVIEW:
+            todo_kind = step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW
+            waits_video = False
+        elif kind == DIRECTOR_STEP_TAILFRAME_REVIEW:
+            todo_kind = step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW
             waits_video = False
         else:
             return

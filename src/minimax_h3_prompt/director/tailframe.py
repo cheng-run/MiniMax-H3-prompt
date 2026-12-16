@@ -20,7 +20,9 @@
 
 **纪律只在警告级**：裁定见 ADR 0018——把生图纪律做成 error 闸门会被合法写法误伤。
 结构性缺陷（缺段、清单转述正文）才是 error，它触发**有界重写**（同段提示词），
-重写预算用尽仍**照常落盘**并带着问题清单交回——票面 AC3「违规有告警，不阻断产出」。
+重写预算用尽在**生产面停步报错、不交回原文**（#430：尾帧词不合格停在尾帧词步，
+不再照常交回）——纪律级只有告警那条通道仍不阻断（``validate_tailframe_prompt``
+ 的 warning 定级不变）。
 """
 from __future__ import annotations
 
@@ -224,7 +226,7 @@ def _segment_kind_line(segment: DirectorSegment) -> str:
 
 
 def build_tailframe_request(segment: DirectorSegment, *, mode: str,
-                            start_image: str | Path,
+                            start_image: str | Path | None,
                             start_frame_description: str,
                             segment_prompt: str | None = None,
                             identity_baseline: str | None = None,
@@ -297,7 +299,8 @@ def build_tailframe_request(segment: DirectorSegment, *, mode: str,
         f"{_segment_kind_line(segment)}\n"
         f"本段剧情概述（中文，仅供你理解剧情，不得写进提示词）：{segment.summary}\n"
         f"本段落定的画面（终点画面必须落到这个状态）：{segment.end_hook}\n"
-        f"起点画面（参考图，本段起点；终点画面由它变换而来）：{start_image}\n"
+        f"起点画面（参考图，本段起点；终点画面由它变换而来）："
+        f"{start_image if start_image else '已批帧词文本'}（#430 主流口：以帧词文本为准，不读图）\n"
         f"\n{_START_READING_HEAD}\n{str(start_frame_description).strip()}\n"
         f"{identity_block}"
         f"{video_block}"
@@ -628,16 +631,17 @@ class WrittenTailframe:
 
 
 def write_tailframe_prompt(segment: DirectorSegment, *, mode: str, llm,
-                           start_image: str | Path,
+                           start_image: str | Path | None,
                            start_frame_description: str,
                            segment_prompt: str | None = None,
                            identity_baseline: str | None = None,
                            model: str | None = None) -> str | None:
     """写一段尾帧文档（直调看门狗 + 有界重写）。调用失败返回 ``None``（调用方据此大声报错）。
 
-    契约与 ``write_director_segment`` 同形：内容不合格带着问题清单重写到
-    ``MAX_SEGMENT_ATTEMPTS`` 次，仍不合格**交回原文**——告警不拦产出，但问题必须当着
-    用户的面摆出来，不返回 ``None`` 装死（那会把「模型写歪了」与「网关卡住了」混成一件）。
+    内容不合格带着问题清单重写到 ``MAX_SEGMENT_ATTEMPTS`` 次，仍不合格**抛错停步**
+    （#430）：不再交回原文照常落盘——坏尾帧词进了包等于终点画面拿错词生成，
+    静默放行只会让下一段引导锚错图。抛错类型与文案点名段号和问题码，与
+    「调用失败返回 None」分开（那是网关的事，这条是模型写歪了、要用户重推）。
     """
     base_request = build_tailframe_request(
         segment, mode=mode, start_image=start_image,
@@ -660,13 +664,19 @@ def write_tailframe_prompt(segment: DirectorSegment, *, mode: str, llm,
         if not errors:
             return text
         if attempt + 1 == MAX_SEGMENT_ATTEMPTS:
-            break  # 重试预算用尽：交回原文，由出站把问题当面打给用户
+            # 重试预算用尽（#430）：停步报错，不交回原文——问题码点名到段号，
+            # 调用方（``write_tailframe_prompts`` / 工作台尾帧步）原样透出，
+            # 会话停在尾帧词步等用户重推，而不是拿坏词继续往下走。
+            raise RuntimeError(
+                f"第 {segment.index} 段尾帧词不合格（有界重写 {MAX_SEGMENT_ATTEMPTS} 次"
+                f"仍未通过结构校验）："
+                + "；".join(f"{issue.code}: {issue.message}" for issue in errors))
         request = (
             f"{base_request}\n\n"
             "【上一次产出被校验器判为不合格，请按下列问题修正后重写】\n"
             + "\n".join(f"- {issue.code}: {issue.message}" for issue in errors)
         )
-    return text
+    return text  # pragma: no cover - 循环内每轮必返或抛（到达这里＝预算耗尽已抛）
 
 
 def _read_segment_prompt(session_dir: str | Path,
@@ -703,36 +713,64 @@ def validate_written_tailframe(text: str, segment: DirectorSegment,
 
 
 def write_tailframe_prompts(plan: DirectorPlan, *, llm, session_dir: str | Path,
-                            start_image: str | Path,
+                            start_image: str | Path | None,
                             identity_baseline: str | None = None,
-                            model: str | None = None) -> list[WrittenTailframe]:
+                            model: str | None = None,
+                            start_descriptions: dict[int, str] | None = None) -> list[WrittenTailframe]:
     """逐段产出 ``GENxxx/director/tailframe-NN.md``（只给触发的段写）。
 
     ``start_image`` 是**一张**起点画面（本票口径：演示用固定帧图，不接 #105 的缓存读取口）。
     同一张图只读一次——读图是真实计费调用，逐段重读同一张图只是在烧配额；生产里每段
+    #430 主流 fl2v 例外：调用方不传图（``None``）而是把已批帧词文本放进
+    ``start_descriptions``，批量口对这些段跳过读图直用文本——不许拿空串冒充图
+    路径被误读，故给了描述的段在取图前先查映射（见循环内 prepared 支）。
     起点画面不同，缓存自然各读一次。缓存键带**静态分支**（#150）：同一张图若先给运镜段
     读、再给静态段读，两次要问的东西不同（位移锚点 vs 姿态/状态），不能复用。
+
+    ``start_descriptions`` 是「已备起点描述」的显式映射（#430 读图第三关）：给到的段
+    不再直调读图，起点画面以映射里的帧词文本为准（调用方负责保证文本来自已批帧词）；
+    没给到的段照旧读图（旧链口径不变）。映射为空集＝逐段全部读图，与改前同形。
 
     出错就**停下并点名段号**：读图失败、调用失败都不写半份文档（半份尾帧比没有更糟——
     用户会拿它去生成终点画面）。
     """
     model = _resolve_model(model)
-    image = Path(start_image)
-    if not image.is_file():
+    image = Path(start_image) if start_image else None
+    if image is None and not any(
+            str((start_descriptions or {}).get(segment.index) or "").strip()
+            for segment in plan.segments if needs_tailframe(segment.type, plan.mode)):
+        raise ValueError(
+            "起点画面不存在：未给起点图也没有已备帧词描述——尾帧变换要以该段第一帧"
+            "为参考图（或它的已批帧词文本），没有它写出来的就是文生图提示词")
+    if image is not None and not image.is_file():
         raise ValueError(
             f"起点画面不存在：{image}——尾帧变换要以该段第一帧为参考图，"
             "没有它写出来的就是文生图提示词")
 
-    descriptions: dict[tuple[Path, bool], str] = {}
+    descriptions: dict[tuple[Path | None, bool], str] = {}
     written: list[WrittenTailframe] = []
     for segment in plan.segments:
         if not needs_tailframe(segment.type, plan.mode):
             continue
+        if image is None and not str(
+                (start_descriptions or {}).get(segment.index) or "").strip():
+            raise RuntimeError(
+                f"第 {segment.index} 段尾帧词缺起点画面也没有已备帧词描述"
+                "（#430 主流口缺已批帧词文件）——停在尾帧词步，不拿空路径读图")
         segment_prompt = _read_segment_prompt(session_dir, segment)
         static = is_static_segment(
             segment_prompt=segment_prompt, end_hook=segment.end_hook)
+        # #430 读图第三关：调用方给了本段已备描述就不再读图（起点以帧词文本为准）；
+        # 没给映射的段照旧直调读图——只关主流，旧链一字不变。
+        prepared = (start_descriptions or {}).get(segment.index)
+        if prepared is not None and str(prepared).strip():
+            descriptions[(image, static)] = str(prepared)
         key = (image, static)
         if key not in descriptions:
+            if image is None:  # 已备描述缺席时的兜底：点名段号，不拿空路径读图
+                raise RuntimeError(
+                    f"第 {segment.index} 段尾帧词缺起点画面也没有已备帧词描述"
+                    "（#430 主流口缺已批帧词文件）——停在尾帧词步，不拿空路径读图")
             try:
                 descriptions[key] = describe_image(
                     image, instruction=_reading_instruction(static))
@@ -744,7 +782,7 @@ def write_tailframe_prompts(plan: DirectorPlan, *, llm, session_dir: str | Path,
             start_frame_description=descriptions[key],
             segment_prompt=segment_prompt,
             identity_baseline=identity_baseline, model=model)
-        if text is None:
+        if text is None:  # 不合格已在 ``write_tailframe_prompt`` 内抛错停步（#430）
             raise RuntimeError(
                 f"第 {segment.index} 段尾帧变换提示词调用失败（已落盘 {len(written)} 段）："
                 "失败原因见上一行警告；已落盘的段可续跑复用")
@@ -760,7 +798,11 @@ def write_tailframe_prompts(plan: DirectorPlan, *, llm, session_dir: str | Path,
             "segment": segment.index,
             "model": model,
             "segment_prompt_sha256": sha256_text(segment_prompt),
-            "start_image_sha256": sha256_file(image),
+            # 起点指纹（#430）：有图取文件指纹（原口径）；走已备帧词文本时取
+            # 描述文本指纹——sidecar 要能证明词按哪份起点写的，空图时不许跳字段。
+            "start_image_sha256": (
+                sha256_file(image) if image is not None
+                else sha256_text(descriptions[key])),
         })
 
         sections = split_tailframe_sections(text)

@@ -74,7 +74,8 @@ def test_mainstream_brief_admits_base_three_variants(variant):
         (_brief("L2VA"), "尾帧路线已决定去除，不进新主干"),
         (_brief("T2VA", pipeline_value=""), "没带开关走旧链"),
         (_brief("T2VA", mode="ref"), "ref 不走新主干"),
-        (_brief("T2VA", mode="director", director_mode="fl2v"), "导演台非 t2v 格不进新主干（#426 只放 t2v）"),
+        # 导演台四格（t2v/i2v/fl2v/r2v）已全入新主干（#426/#428/#430/#432），
+        # 本票拒绝面只剩坏值与非 director 组合——参数收敛为空（与 #426 同口径）。
     ],
 )
 def test_mainstream_brief_rejects_non_base_variants(brief, why):

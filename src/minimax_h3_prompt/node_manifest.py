@@ -105,7 +105,7 @@ _LABELS: dict[str, str] = {
     # 导演台阶段 2 与段循环、交付
     "director_opening_frame": "开场帧",
     "director_plan": "段规划",
-    "director_segment_write": "段写词",
+    "director_segment_write": "第 {n} 段运动词",
     "director_firstframe_batch": "批量段首帧词",
     "director_firstframe": "第 {n} 段首帧词",
     "director_tailframe": "第 {n} 段尾帧词",
@@ -244,7 +244,10 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     # 导演台阶段 2、段循环、打包与交付
     add(_spec(jobs.DIRECTOR_OPENING_NODE, MODES_DIRECTOR, "director"))
     add(_spec(jobs.DIRECTOR_PLAN_NODE, MODES_DIRECTOR, "director"))
-    add(_spec(jobs.DIRECTOR_WRITE_NODE, MODES_DIRECTOR, "director"))
+    # 写段节点同一个代码名服务两处（#430）：阶段 2 整表写（代码无段号后缀）与
+    # 段循环补写缺席运动词（代码带 NN 后缀）；清单按带段号形态标 per_segment，
+    # 前端展开模板对两种事件都成立（无后缀事件保持原名展示，不回归）。
+    add(_spec(jobs.DIRECTOR_WRITE_NODE, MODES_DIRECTOR, "director", per_segment=True))
     add(_spec(jobs.DIRECTOR_FIRSTFRAME_BATCH_NODE, MODES_DIRECTOR, "director"))
     add(_spec(jobs.DIRECTOR_STEP_FIRSTFRAME, MODES_DIRECTOR, "director", per_segment=True))
     add(_spec(jobs.DIRECTOR_STEP_TAILFRAME, MODES_DIRECTOR, "director", per_segment=True))

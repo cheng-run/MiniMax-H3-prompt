@@ -600,15 +600,18 @@ def director_firstframe_still_description(segment: Any) -> str:
         "中景，冷蓝霓虹侧逆光，写实电影感")
 
 
-def director_tailframe_prompt(segment: Any, start_image: str | Path) -> str:
+def director_tailframe_prompt(segment: Any, start_image: str | Path | None) -> str:
     """桩尾帧词（#264）：三段式外壳齐全，起点画面路径原样点出。
 
     真实路径会先用视觉模型读起点画面再写变换；桩把这一步换成固定文案，避免在 CI
-    里建模型或读图。``start_image`` 仍由执行器按真实规则选（本段首帧/上一段末帧）。
+    里建模型或读图。``start_image`` 仍由执行器按真实规则选（本段首帧/上一段末帧）；
+    主流 fl2v（#430）执行器不传图（走已批帧词文本口）时这里出文本口文案，不拿
+    ``None`` 当路径炸——桩与真实路径同形：有图点名图、没图点名已批文本。
     """
+    start_name = Path(start_image).name if start_image else "已批帧词文本"
     return "\n".join([
         f"### 变换指令（第 {segment.index} 段，桩管线）",
-        f"以起点画面 {Path(start_image).name} 为参考，把人物转为回望姿态。",
+        f"以起点画面 {start_name} 为参考，把人物转为回望姿态。",
         "",
         "### 保留项声明",
         "人物服装、道具与场景地标保持不变。",

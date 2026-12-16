@@ -81,6 +81,11 @@ ACTION_DIRECTOR_SEGMENT_IMAGE = "director_segment_image"
 # 审批。它不是交图待办——approve 只把该段推进到 ``director_segment_image``；revise
 # 带该段意见重出词。与段图分开一个 kind 才回答得了「这里有 N 段词等你审」。
 ACTION_DIRECTOR_FIRSTFRAME_REVIEW = "director_firstframe_review"
+# 第六个半之续（#430 fl2v）：有尾帧槽的段型（``camera_same``／``camera_cut``／``ending``）
+# 的尾帧词同形审批。一段一待办、载荷与首帧词审批同形（段号＋approve/revise），
+# 只认生成模式判据（主流 fl2v）才挂——它不是新审批状态机，只是同一种「文字裁定」
+# 事实的第二档；事实读法与首帧词共用 ``api.jobs._director_frame_prompt_approved``。
+ACTION_DIRECTOR_TAILFRAME_REVIEW = "director_tailframe_review"
 # 第七个人工待办（D8 §12 / #266）：全部段通过后的交付归档。它是这条路线**唯一**的
 # 交付闸门——成片与最终包都由用户在导演台导出、再作为本会话素材交回，项目不拼片。
 # 载荷带两个必填素材 id（成片 mp4 与最终包 zip），同样是 ``action_item.created``。
@@ -427,6 +432,7 @@ __all__ = [
     "ACTION_ASSET_IMAGE",
     "ACTION_DIRECTOR_DELIVERY",
     "ACTION_DIRECTOR_FIRSTFRAME_REVIEW",
+    "ACTION_DIRECTOR_TAILFRAME_REVIEW",
     "ACTION_DIRECTOR_SEGMENT_IMAGE",
     "ACTION_DIRECTOR_START_IMAGE",
     "ACTION_FRAME_SUBMISSION",

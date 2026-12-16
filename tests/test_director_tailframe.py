@@ -495,16 +495,21 @@ def test_write_uses_the_unique_direct_write_exit_with_its_own_role(monkeypatch):
 
 
 def test_write_retries_with_the_issue_list_then_gives_up_loudly(monkeypatch):
-    """结构不合格带问题清单重写一次；仍不合格交回原文（落盘），不装死。"""
+    """结构不合格带问题清单重写一次；仍不合格**停步抛错**，不再交回原文（#430 翻面）。
+
+    改前钉的是「交回原文落盘」；票面 #430 裁定尾帧词不合格停在尾帧词步报错。
+    本条同时钉重写请求带问题码（第一次不合格→重写，第二次仍不合格→抛错点名）。
+    """
     from minimax_h3_prompt.director import tailframe
 
     _stub_vision(monkeypatch)
     llm = _StubLLM(["人物转过身去。"])  # 一段都没解析出来
-    text = tailframe.write_tailframe_prompt(
-        _plan().segments[2], mode="fl2v", llm=llm, start_image="start.png",
-        start_frame_description="…")
+    with pytest.raises(RuntimeError, match="尾帧词不合格") as excinfo:
+        tailframe.write_tailframe_prompt(
+            _plan().segments[2], mode="fl2v", llm=llm, start_image="start.png",
+            start_frame_description="…")
 
-    assert text == "人物转过身去。"
+    assert "TAILFRAME_SECTION_MISSING" in str(excinfo.value)
     assert len(llm.requests) == 2, "第一次不合格要重写一次"
     assert "TAILFRAME_SECTION_MISSING" in llm.requests[1]
 
@@ -808,6 +813,12 @@ def test_static_segment_reads_the_start_image_for_pose_and_state(tmp_path, monke
     path = segment_path(session, 3)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_STATIC_VIDEO, encoding="utf-8")
+    # #430 停步翻面：批量口对整表逐段产词，段 4/5 的段词不在盘上时桩文
+    # （``_STATIC_TEXT`` 无 A→B 位移）会被按运镜段判 error 并停步——那正是
+    # 本票要的行为。本用例只量「静态段读图指令」，故给段 4/5 落盘静态段词，
+    # 让它们走静态分支的合法形态（判据本身不动）。
+    for number in (4, 5):
+        segment_path(session, number).write_text(_STATIC_VIDEO, encoding="utf-8")
     instructions: list[str] = []
 
     def fake_describe(image, instruction=None):

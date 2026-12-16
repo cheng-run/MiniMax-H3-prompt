@@ -140,10 +140,13 @@ def test_create_t2v_with_mainstream_switch_is_accepted(workbench):
     assert resp.status_code == 201, resp.text
 
 
-@pytest.mark.parametrize("director_mode", ["fl2v"])
+@pytest.mark.parametrize("director_mode", [])
 def test_create_other_director_modes_with_mainstream_switch_still_rejected(
         workbench, director_mode):
-    """只放行 t2v/i2v/r2v 三格：fl2v 带开关仍 422（#432 放行 r2v 最后一格后移出 r2v）。"""
+    """四格全入链（#430 fl2v、#432 r2v）后集外导演台模式不存在——
+    本用例参数化为空（#430/#432 汇合）：带开关的集外导演台模式已无格可拒；
+    拦截面只剩坏开关值与非导演台组合（#406/#432 各自用例钉）。留空参数化时
+    pytest 仍收集本函数存在性，不静默删用例。"""
     root, _model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
@@ -174,14 +177,18 @@ def test_stage1_chain_for_t2v_mainstream_is_new_trunk_without_director_out_steps
                 duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
     assert pipeline._stage1_chain_for(i2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
 
+    # fl2v 一格自 #430 起同走新链（选链判据同一份，图外步仍不进主链）。
+    fl2v = Brief(mode="director", variant="T2VA", director_mode="fl2v",
+                 duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
+    assert pipeline._stage1_chain_for(fl2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
+
     # r2v 一格自 #432 起同走新链（选链判据同一份，素材格仍是图外步不进主链）。
     r2v = Brief(mode="director", variant="T2VA", director_mode="r2v",
                 duration=4.0, plot="雨夜街口的追逐", pipeline="mainstream")
     assert pipeline._stage1_chain_for(r2v) == list(pipeline._MAIN_STREAM_STAGE1_CHAIN)
 
-    # 同一开关带到未入链的 fl2v 一律回退旧链（创建口已 422 拒掉，这里兜住
-    # 旧会话文件与程序内调用方——回退是读接口口径，不替入口把关）。
-    for mode in ("fl2v",):
+    # 四格全入链后同一开关带到任何导演台模式都走新链（创建口拦截面只剩坏值）。
+    for mode in ():
         other = Brief(mode="director", variant="T2VA", director_mode=mode,
                       duration=4.0, plot="雨夜街口的追逐",
                       pipeline="mainstream")
