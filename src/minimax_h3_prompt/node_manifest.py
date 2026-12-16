@@ -16,8 +16,9 @@
 - ``modes``：可能发出该节点的 ``SessionDetail.mode``（base/ref/director）——路线级的
   可见性，变体/生成模式的细分留给 ``skip_when`` 与运行期事件（#416/#417）；
 - ``chain``：该节点属于哪条链（``stage1_mainstream`` /
-  ``segment`` / ``asset`` / ``director``）——同一条路线在双链维护期会同时出现两套
-  阶段 1 节点，消费方按会话实际所走链选集合，别把两套混在一起；
+  ``segment`` / ``asset`` / ``director``）——#435 收口后阶段 1 只剩统一链
+  一条（单链 ``stage1_mainstream``，base/ref/director 共走，ref 的逐镜/QC
+  节点在节点内早退），消费方按 ``chain`` 取集合即可，不再有第二套阶段 1 节点供选；
 - ``children``：并行组合节点折叠的子节点代码（从 ``_PARALLEL_GROUPS`` 现推）；
 - ``skip_when``：条件跳过判据的人读说明（机器判据仍住 ``brief_parser`` 的路线函数）。
 """

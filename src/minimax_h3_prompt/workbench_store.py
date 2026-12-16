@@ -96,8 +96,11 @@ _LEGACY_STATUS = {
 # （「守卫形态要从常量派生」——字面重抄在改名时会静默指到旧名字）。
 # ``video-prompt.md`` 与下面两件摘要曾是阶段 2 交付三件套；整片组装出口随
 # #410 全删后**已无当前生产者**（``api.jobs._execute_stage2`` 明说三件套不再产）。
-# 常量与登记条目保留只作旧会话兼容读路径：盘面已有旧文件仍可列清单、可读正文；
-# 若在此摘登记，旧会话的最终提示词与摘要会从清单消失、content 端点回 404。
+# #436 票面字面为「旧整片登记常量删净」，与实现出入：三常量保留在册只作旧会话
+# 兼容读路径（盘面已有旧文件仍可列清单、可读正文）；若在此摘登记，旧会话的最终
+# 提示词与摘要会从清单消失、content 端点回 404。保留裁定由 #437 复审收口：
+# 补退役守卫钉「三常量无当前生产者」（``tests/test_tombstone_retired_436.py`` 的
+# ``test_retired_artifact_constants_have_no_current_producer``），复活即红。
 # 新增生产者不许复活这三个名字——新口径是逐镜文件与段文件（见上 ``per_shot_prompt``）。
 ARTIFACT_VIDEO_PROMPT = "video-prompt.md"
 # 新主干逐镜产物（#406 / ADR 0045）：每镜一份 ``shots/shot-NN.md``，kind

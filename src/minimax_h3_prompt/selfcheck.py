@@ -264,11 +264,19 @@ def run_fake_pipeline(base_url: str, token: str,
     session = _json(status, body, "读取会话")
     if session.get("status") != "completed":
         raise SelfCheckError(f"阶段 2 后状态异常：{session.get('status')!r}")
+    # 收尾产物面（#437 复审残留）：现行管线收尾不产整片（``api.jobs`` 收尾明说
+    # 三件套不再产），探针改读逐镜词面，与「无 video-prompt.md」盘面口径对齐
+    # （``tests/test_mainstream_per_shot_408.py``）——旧整片面只作兼容读留着，
+    # 不该再当作探针的成功判据。
+    names = {item.get("name") for item in session.get("artifacts") or []}
+    if not any(str(name).startswith("shots/shot-") for name in names):
+        raise SelfCheckError(
+            f"收尾产物缺逐镜词（实际 {sorted(names)}）")
     status, body = _http(
         base_url, "GET",
-        f"/api/v1/artifacts/{session_id}/video-prompt.md/content", token=token)
-    _expect(status, 200, "读取视频提示词", body)
-    steps.append("阶段 2 产物：video-prompt.md 可读")
+        f"/api/v1/artifacts/{session_id}/shots/shot-01.md/content", token=token)
+    _expect(status, 200, "读取逐镜词", body)
+    steps.append("收尾产物：shots/shot-01.md 可读")
     return steps
 
 

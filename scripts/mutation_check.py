@@ -4723,6 +4723,23 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_node_labels_have_no_retired_entries",),
         "finalize 标签回流仍绿＝#436 死标签摘除面没被钉住，已删环节重新长出可达显示口（#436）",
     ),
+    Mutation(
+        "retired_whole_film_artifact_regrows_as_producer",
+        # 退役整片产物复活为生产者：在唯一带注释的登记调用后
+        # 追加一行退役整片登记——AST 生产者扫描认调用节点当场红（#437）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        # ③ 刷新产物登记（强制重打包的包要能被列表读到，与续跑打包同一口径）。\n"
+        "        self.store.register_artifact(\n"
+        "            session_id, ARTIFACT_DIRECTOR_PACK, job_id=job_id)\n",
+        "        # ③ 刷新产物登记（强制重打包的包要能被列表读到，与续跑打包同一口径）。\n"
+        "        self.store.register_artifact(\n"
+        "            session_id, ARTIFACT_DIRECTOR_PACK, job_id=job_id)\n"
+        "        self.store.register_artifact(session_id, ARTIFACT_VIDEO_PROMPT, job_id=job_id)  # 变异：退役整片登记复活（#437）\n",
+        ("tests/test_tombstone_retired_436.py"
+         "::test_retired_artifact_constants_have_no_current_producer",),
+        "退役整片常量被重新登记仍绿＝#437「三常量无当前生产者」面没被钉住，"
+        "已删整片出口可悄悄接回生产面（#437）",
+    ),
 )
 
 

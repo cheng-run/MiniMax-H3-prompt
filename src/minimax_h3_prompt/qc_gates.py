@@ -245,8 +245,8 @@ def _segment_lock_scope(text: str, entry_shape: str) -> str:
     仍走校验器同一份 ``_find_sections``（节头认法与节序在校验器里只有一份，QC
     若另写一份行首正则就成「同一契约两处口径」——切段口径跟着校验器走，QC 只
     决定「锁定句查哪一节」，不决定「节怎么切」）。本函数是三段式查面的唯一实
-    现体，``_base_segment_lock_scope`` 与 ``_t2v_segment_lock_scope`` 都是它的
-    薄命名，不另存一份切面（#427 与 #420 同源汇合时两份平行实现的退场点）。
+    现体，``_base_segment_lock_scope`` 是它的薄命名，不另存一份切面（#437：t2v 改
+    与 base 共用同一名后原包装删除，见 ``_LOCK_SCOPE_BY_SHAPE``）。
     """
     from .tools.h3_validator import _find_sections
 
@@ -279,25 +279,17 @@ def _base_segment_lock_scope(text: str) -> str:
     ``_segment_lock_scope`` 一处，节头认法只有一份），QC 只决定「锁定句查描
     述节」这一件。查面取不到该节（条目不是三段式）时返回空串——锁定句必不
     在空面内、判为身份破裂，不回退整条（回退整条等于形状分流失效，锁句在声
-    音节里蒙混过关）。#427 汇合后本名与 ``_t2v_segment_lock_scope`` 共用体：
-    base/t2v 查面节同为画面描述节，另立第二份切面就是两份口径。
+    音节里蒙混过关）。#427 汇合后 base/t2v 共用本名（#437）：两条同走三字段外壳、
+    注入口同为画面描述节，另立第二份切面就是两份口径。
     """
     return _segment_lock_scope(text, "base_segment")
-
-
-def _t2v_segment_lock_scope(text: str) -> str:
-    """文生三段式段条目的锁定句查面正文（#427）：只取画面描述节。
-
-    与 ``_base_segment_lock_scope`` 同一体（``_segment_lock_scope``）：文生
-    条目与 base 条目同为三字段官方外壳，定义节同节，查面切节口径只有一份。
-    """
-    return _segment_lock_scope(text, "t2v_segment")
 
 
 # 形状 → 查面函数的唯一映射（#420/#427 汇合）：加一种段形状只在这里登记
 # 一行，POST 门按表取面，不就地拼第二份 if（拼在条件里会绕过变异锚——
 # #424 的解析口纪律同一条）。shot 不入表：它查整条是既有行为，入表等于给它
-# 多一份声明。base 与 t2v 共用三字段查面实现（同一外壳、同一注入口）。
+# 多一份声明。base/t2v 共用 ``_base_segment_lock_scope``（同一外壳、同一注入口，
+# #437 删除只转发一层的 t2v 包装，映射表才是唯一入口）。
 _LOCK_SCOPE_BY_SHAPE = {
     "ref_segment": _ref_segment_lock_scope,
     "base_segment": _base_segment_lock_scope,

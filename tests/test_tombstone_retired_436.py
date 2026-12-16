@@ -19,10 +19,15 @@
   是删除来历留痕，扫它只会恒红；真用户面走 STRING，照样iss命中。
 - ``NODE_LABELS`` 是展示侧节点表唯一真源（``report_node`` 读者）：标签键必须
   能在节点清单（``node_manifest``）里找到，已删 ``finalize`` 不许回流。
+- 旧整片登记常量退役守卫（#437）：``ARTIFACT_VIDEO_PROMPT`` /
+  ``ARTIFACT_SUMMARY_MARKDOWN`` / ``ARTIFACT_SUMMARY_JSON`` 三常量保留在册
+  只作旧会话兼容读（清单列得出、content 读得到），但不许再有当前生产者——
+  ``register_artifact`` / ``write_text_artifact`` 调用方命中任一即复活整片出口。
 
 """
 from __future__ import annotations
 
+import ast
 import importlib
 import io
 import re
@@ -54,6 +59,64 @@ _TOMBSTONE_TESTS: frozenset[str] = frozenset({
 })
 
 _SELF_TEST = "tests/test_tombstone_retired_436.py"
+
+# 旧整片登记三常量（#437）：保留只保旧会话清单与 content 兼容读，生产者面零命中。
+_RETIRED_ARTIFACT_CONSTANTS: tuple[str, ...] = (
+    "ARTIFACT_VIDEO_PROMPT",
+    "ARTIFACT_SUMMARY_MARKDOWN",
+    "ARTIFACT_SUMMARY_JSON",
+)
+# 登盘口只有一个生产面：store 的两个入口，写盘与登记都从这里走（#437）。
+_PRODUCER_METHODS = frozenset({"register_artifact", "write_text_artifact"})
+
+
+def _producer_hits(relative: str, text: str) -> list[str]:
+    """本文件登盘调用方命中退役产物的清单：解析 AST 调用节点，只看两个登盘口。
+
+    名字经调用实参的 NAME 面命中（常量名或其字面值）；字符串字面量里的提及与
+    注释、docstring 放行——找的是「谁真登记了这件产物」，不是「谁提过这件产物」。
+    """
+    lines = text.splitlines()
+    needles = set(_RETIRED_ARTIFACT_CONSTANTS)
+    from minimax_h3_prompt.workbench_store import (
+        ARTIFACT_SUMMARY_JSON,
+        ARTIFACT_SUMMARY_MARKDOWN,
+        ARTIFACT_VIDEO_PROMPT,
+    )
+
+    needles.update({ARTIFACT_VIDEO_PROMPT, ARTIFACT_SUMMARY_MARKDOWN,
+                    ARTIFACT_SUMMARY_JSON})
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return [
+            f"{relative}:{no} [生产者扫失败回退] {line.strip()[:90]}"
+            for no, line in enumerate(lines, 1)
+            if any(needle in line for needle in needles)
+        ]
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        called = ""
+        if isinstance(func, ast.Attribute):
+            called = func.attr
+        elif isinstance(func, ast.Name):
+            called = func.id
+        if called not in _PRODUCER_METHODS:
+            continue
+        for arg in node.args:
+            hit = ""
+            if isinstance(arg, ast.Name) and arg.id in needles:
+                hit = arg.id
+            elif isinstance(arg, ast.Constant) and arg.value in needles:
+                hit = str(arg.value)
+            if hit:
+                out.append(
+                    f"{relative}:{arg.lineno} [{hit} via {called}] "
+                    f"{lines[arg.lineno - 1].strip()[:90]}")
+    return out
 
 
 def _string_hits(relative: str, text: str) -> list[str]:
@@ -148,6 +211,28 @@ def test_node_labels_have_no_retired_entries() -> None:
     assert not orphans, f"NODE_LABELS 里的键不在节点清单中（死标签面）：{orphans}"
 
 
+def test_retired_artifact_constants_have_no_current_producer() -> None:
+    """三退役常量保留只作兼容读、不许再被登盘口登记（#437）：生产者面零命中。
+
+    扫描面是 ``src/`` 全部 ``*.py`` 的 AST 调用节点，命中形态为
+    ``register_artifact`` / ``write_text_artifact`` 的实参出现三常量任一名字面
+    或其值字面。登记表本身（``_FIXED_ARTIFACT_SPECS``）、前端名字派生与本文件
+    的常量名提及都不算生产者——守的是「别再产整片」，不是「别再提这件旧产物」。
+    """
+    bad: list[str] = []
+    scanned = 0
+    for path in sorted(SRC_DIR.rglob("*.py")):
+        scanned += 1
+        relative = path.relative_to(ROOT).as_posix()
+        bad += _producer_hits(
+            relative, path.read_text(encoding="utf-8", errors="replace"))
+    assert scanned >= 20, "生产者扫描面过小，守卫可能在空转"
+    assert not bad, (
+        "退役整片产物被重新登记（生产者面复活）：\n  " + "\n  ".join(bad)
+        + "\n改法：新主干只产逐镜词与段文件；三常量保留只作旧会话兼容读，"
+        "不许再有当前生产者（#437）。")
+
+
 def test_string_scan_detects_a_planted_banned_word(tmp_path: Path) -> None:
     """自检：种一个禁字进 STRING，扫描必须报红——防「扫描器坏了也不红」的永假绿。"""
     dirty = tmp_path / "src" / "bad.py"
@@ -157,6 +242,36 @@ def test_string_scan_detects_a_planted_banned_word(tmp_path: Path) -> None:
     assert len(bad) == 1, bad
     clean = 'X = "请提交图片，收尾交付前确认"\n# 阶段 2 的历史叙述放行\n'
     assert _string_hits("src/bad.py", clean) == []
+
+
+def test_producer_scan_detects_a_planted_retired_registration(tmp_path: Path) -> None:
+    """自检：登记调用里种一个退役常量，生产者扫描必须报红（#437）。
+
+    两形态都要咬：常量名形态与字面值形态。只种其一的扫描器若对另一形态失明，
+    复活面就能绕过去——自检把两条路都走一遍，防「扫描器对一种写法瞎了」。
+    """
+    dirty = tmp_path / "bad.py"
+    dirty.write_text(
+        "def f(store, session_id, job_id):\n"
+        "    store.register_artifact(session_id, ARTIFACT_VIDEO_PROMPT, job_id=job_id)\n",
+        encoding="utf-8")
+    bad = _producer_hits("src/bad.py", dirty.read_text(encoding="utf-8"))
+    assert len(bad) == 1 and "ARTIFACT_VIDEO_PROMPT" in bad[0], bad
+
+    literal = tmp_path / "bad2.py"
+    literal.write_text(
+        "def g(store, session_id):\n"
+        "    store.write_text_artifact(session_id, 'video-prompt.md', 'x')\n",
+        encoding="utf-8")
+    bad2 = _producer_hits("src/bad2.py", literal.read_text(encoding="utf-8"))
+    assert len(bad2) == 1 and "video-prompt.md" in bad2[0], bad2
+
+    clean = tmp_path / "good.py"
+    clean.write_text(
+        "def h(store, session_id):\n"
+        "    store.write_text_artifact(session_id, 'script.md', 'x')\n",
+        encoding="utf-8")
+    assert _producer_hits("src/good.py", clean.read_text(encoding="utf-8")) == []
 
 
 def test_this_guard_itself_is_in_the_fast_tier() -> None:
