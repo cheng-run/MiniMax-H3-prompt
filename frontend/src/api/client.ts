@@ -276,16 +276,23 @@ export async function saveSetting(
 
 /**
  * 起一次 `advance` 任务。幂等键挡住重复点击产生的第二条任务；重复提交同键只会重放。
+ *
+ * `retryFrom`（#417「从此节点重试」）：非空时请求带 `{"retry_from": …}`，落点就是
+ * 失败节点本身——服务端从该节点截断续跑（已完成不重跑），链外回 409
+ * `retry_node_not_in_chain`。不传时不带 body，与既有 advance 逐字一致。
  */
 export async function startSessionJob(
   sessionId: string,
   idempotencyKey: string,
+  retryFrom?: string,
 ): Promise<JobSummary> {
+  const trimmed = (retryFrom ?? '').trim()
   const { data } = await apiClient.POST('/api/v1/sessions/{session_id}/jobs', {
     params: {
       path: { session_id: sessionId },
       header: { 'Idempotency-Key': idempotencyKey },
     },
+    ...(trimmed ? { body: { retry_from: trimmed } } : {}),
   })
   if (data === undefined) {
     throw new ApiError(0, null)

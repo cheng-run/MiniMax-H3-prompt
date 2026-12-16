@@ -534,6 +534,19 @@ class JobNotRunning(WorkbenchError):
     code = "job_not_running"
 
 
+class RetryNodeNotInChain(WorkbenchError):
+    """「从此节点重试」点名了一个不在本会话所选链上的节点（#417）。
+
+    单独一码而不是折进通用的 session_busy：链外节点多半是旧会话、跨链恢复或
+    前端发来过期节点名——与同 #418 的 ``RESUME_UNKNOWN_NODE`` 同一条纪律：
+    静默从头跑会把整条链的 LLM 调用重付一遍且无人察觉，只能点名拒绝。
+    会话状态保持不变（不产生新任务），用户可以改选真实落点再点。
+    """
+
+    status_code = 409
+    code = "retry_node_not_in_chain"
+
+
 class ArtifactNotFound(WorkbenchError):
     """产物不存在、标识越界，或名字不在登记范围内。
 
@@ -3832,6 +3845,7 @@ __all__ = [
     "DIRECTOR_FIRST_FRAME_PROMPT_KIND", "DIRECTOR_TAILFRAME_PROMPT_KIND",
     "director_first_frame_prompt_name", "director_tailframe_prompt_name",
     "IdempotencyConflict", "IdempotencyRegistry", "InvalidEventPayload",
+    "RetryNodeNotInChain",
     "JobNotFound", "JobNotRunning",
     "JobSummary", "RefOut", "RevisionOut", "SessionBusy", "SessionCompleted", "SessionDetail",
     "ProgressNodeOut", "SessionProgressOut",

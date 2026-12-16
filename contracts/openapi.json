@@ -738,6 +738,18 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "JobStartIn": {
+        "description": "起任务请求体（#417）：可选的「从此节点重试」落点。\n\n不带 body、带空 body 与带 ``retry_from`` 三种形态并存：前两种与既有\n``advance`` 逐字同形（旧客户端不带 body 照常工作），第三种才是本票新增。\n落点只给阶段 1 的链上节点名；链外由执行入口点名拒绝（409\n``retry_node_not_in_chain``），不在这里先判一遍——两处判据会在并发下各说\n各话，这里只做归一。",
+        "properties": {
+          "retry_from": {
+            "default": "",
+            "title": "Retry From",
+            "type": "string"
+          }
+        },
+        "title": "JobStartIn",
+        "type": "object"
+      },
       "JobSummary": {
         "properties": {
           "cancel_requested": {
@@ -4582,7 +4594,7 @@
     },
     "/api/v1/sessions/{session_id}/jobs": {
       "post": {
-        "description": "起一次 ``advance``：202 返回任务对象，执行在后台任务里。\n\n闸门与单写入者判定在 ``JobRunner.advance`` 的会话临界区里完成；这里不再判一遍，\n否则「先查后写」的两处判据会在并发下各说各话（D2-AC3）。",
+        "description": "起一次 ``advance``：202 返回任务对象，执行在后台任务里。\n\n闸门与单写入者判定在 ``JobRunner.advance`` 的会话临界区里完成；这里不再判一遍，\n否则「先查后写」的两处判据会在并发下各说各话（D2-AC3）。\n\n带 ``retry_from``（#417）即「从此节点重试」：已完成节点不重跑，落点不在\n所选链上回 409 ``retry_node_not_in_chain`` 而不产生任务。不带 body 与带\n空 body 都是普通推进，行为与本票之前逐字一致。",
         "operationId": "start_job_api_v1_sessions__session_id__jobs_post",
         "parameters": [
           {
@@ -4611,6 +4623,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/JobStartIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {

@@ -75,6 +75,9 @@ FAST_TESTS=(
   tests/test_config.py
   tests/test_direct_call_coverage.py
   tests/test_network_guard.py
+  # 「从此节点重试」截断续跑（#417）：假管线驱动的 HTTP 接缝约 2 秒，放全量等于让
+  # 按钮假接线在 fast 里绿着过、全量才炸。
+  tests/test_node_retry_417.py
   tests/test_mutation_anchors.py
   # 变异器的 vitest 目标本身要有守卫（#278）：命令拼错或把缺依赖误报成存活，
   # 前端行为变异就会静默失效。

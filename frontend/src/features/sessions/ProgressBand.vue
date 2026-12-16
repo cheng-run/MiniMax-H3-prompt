@@ -1,11 +1,28 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { formatElapsed, nodeHeadline, type ProgressStep, type ProgressView } from './progress'
+import {
+  formatElapsed,
+  nodeHeadline,
+  progressPercent,
+  type NodeStep,
+  type NodeStepState,
+  type ProgressStep,
+  type ProgressView,
+} from './progress'
 
 // 详情页顶部的步骤带（#272）：只负责把纯函数算好的步骤铺成一条刻度线，不做状态推导。
 // 未知节点名已经在 progress/status 里回退成原名，这里不再兜底。
-const props = defineProps<{ view: ProgressView }>()
+//
+// 逐节点区（#417）与两个真按钮同住这一层：失败格给「从此节点重试」（回调父层
+// POST /jobs 带 retry_from）、等待检查点格给「查看并裁定后放行」（回调父层切到
+// 审查分区走既有 resolve 卡）。按钮只在对应六态格上出现，不凭空渲染——没有
+// 失败/检查点格就没有按钮，禁��按钮与落点脱节。
+const props = defineProps<{
+  view: ProgressView
+  onRetryFrom?: (node: string) => void
+  onReviewCheckpoint?: () => void
+}>()
 
 // 当前节点跑完（done）后只剩「上一步」：这一行不能因此整行消失，否则刷新后
 // 服务端补发的那条 done 就什么都看不到了（#272）。失败/等待检查点/已跳过按六态
@@ -54,6 +71,36 @@ const position = computed(() => {
 // 读屏也不会被两段同时更新的文字打断两次。
 const line = computed(() => [position.value, summary.value].filter(Boolean).join(' · '))
 
+// 逐节点六态（#417）：格子由纯函数按节点清单与快照现推；百分比只读快照分母，
+// 前端不自算链长。没有进度信号（清单未加载 / 快照为空）时整区不渲染。
+const NODE_STATE_TEXT: Record<NodeStepState, string> = {
+  started: '进行中',
+  done: '已完成',
+  skipped: '已跳过',
+  waiting_checkpoint: '等待检查点',
+  failed: '失败',
+  pending: '未开始',
+}
+const nodeSteps = computed<NodeStep[]>(() => props.view.nodeSteps ?? [])
+const hasNodeSteps = computed(() => nodeSteps.value.length > 0)
+const nodePercent = computed(() =>
+  progressPercent(props.view.nodeDoneCount ?? 0, props.view.nodeTotal ?? 0),
+)
+function nodeStepText(step: NodeStep): string {
+  const childNote = step.children.length
+    ? `，含 ${step.children.length} 个子项：${step.children
+        .map((child) => `${child.label}（${NODE_STATE_TEXT[child.state]}）`)
+        .join('、')}`
+    : ''
+  return `${step.label}${childNote}，${NODE_STATE_TEXT[step.state]}`
+}
+function retryFromNode(code: string): void {
+  props.onRetryFrom?.(code)
+}
+function reviewCheckpoint(): void {
+  props.onReviewCheckpoint?.()
+}
+
 // 横向滚动的提示只在步骤真的多到要滚时才画（>7 步）：少步骤时那条渐隐是纯噪声，
 // 还会把最后一格的标签压暗。
 const scrollable = computed(() => props.view.steps.length > 7)
@@ -91,6 +138,61 @@ const scrollable = computed(() => props.view.steps.length > 7)
       <span v-if="scrollable" class="scroll-hint" aria-hidden="true"></span>
     </div>
     <p class="current" role="status">{{ line }}</p>
+    <!-- 逐节点六态（#417）：按节点清单渲染全部格子，未开始的也留格子（不消失）；
+         失败格给「从此节点重试」、等待检查点格给「查看并裁定后放行」，都接真实
+         后端入口（父层回调），不渲染点不动的假按钮。 -->
+    <div v-if="hasNodeSteps" class="nodes" data-testid="node-steps">
+      <p class="nodes__meta">
+        节点进度 {{ view.nodeDoneCount ?? 0 }}/{{ view.nodeTotal ?? 0 }} · {{ nodePercent }}%
+      </p>
+      <ol class="nodes__list" aria-label="节点进度">
+        <li
+          v-for="node in nodeSteps"
+          :key="node.code"
+          class="node"
+          :data-node="node.code"
+          :data-state="node.state"
+          :aria-label="nodeStepText(node)"
+        >
+          <span class="node__label">{{ node.label }}</span>
+          <span class="node__state">{{ NODE_STATE_TEXT[node.state] }}</span>
+          <ul v-if="node.children.length" class="node__children" aria-label="子项">
+            <li
+              v-for="child in node.children"
+              :key="child.code"
+              class="node-child"
+              :data-node="child.code"
+              :data-state="child.state"
+            >
+              <span class="node-child__label">{{ child.label }}</span>
+              <span class="node-child__state">{{ NODE_STATE_TEXT[child.state] }}</span>
+            </li>
+          </ul>
+          <button
+            v-if="
+              node.state === 'failed' &&
+              props.onRetryFrom &&
+              (props.view.retryableNodes?.has(node.code) ?? false)
+            "
+            type="button"
+            class="node__action"
+            :data-retry-from="node.code"
+            @click="retryFromNode(node.code)"
+          >
+            从此节点重试
+          </button>
+          <button
+            v-if="node.state === 'waiting_checkpoint' && props.onReviewCheckpoint"
+            type="button"
+            class="node__action"
+            data-review-checkpoint
+            @click="reviewCheckpoint"
+          >
+            查看并裁定后放行
+          </button>
+        </li>
+      </ol>
+    </div>
   </nav>
 </template>
 
@@ -218,5 +320,87 @@ const scrollable = computed(() => props.view.steps.length > 7)
   margin: var(--space-3) 0 0;
   color: var(--color-ink-soft);
   font-size: var(--text-micro);
+}
+/* 逐节点六态区（#417）：格子按节点清单横向列开，未开始的保留占位（不消失）；
+   六态只靠文字+既有状态色区分，不新增颜色令牌。 */
+.nodes {
+  margin-top: var(--space-3);
+}
+.nodes__meta {
+  margin: 0 0 var(--space-2);
+  color: var(--color-ink-soft);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+}
+.nodes__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.node {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-2, 6px);
+  min-width: 7rem;
+}
+.node[data-state='done'] {
+  border-color: var(--color-state-done);
+}
+.node[data-state='started'] {
+  border-color: var(--color-signal);
+}
+.node[data-state='failed'] {
+  border-color: var(--color-state-failed, var(--color-signal));
+}
+.node[data-state='waiting_checkpoint'] {
+  border-color: var(--color-signal);
+}
+.node__label {
+  color: var(--color-ink);
+  font-size: var(--text-body);
+  line-height: 1.2;
+}
+.node__state {
+  color: var(--color-ink-soft);
+  font-size: var(--text-micro);
+  line-height: 1.2;
+}
+.node[data-state='failed'] .node__state,
+.node[data-state='waiting_checkpoint'] .node__state {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+.node__children {
+  margin: 0;
+  padding: 0 0 0 var(--space-3);
+  list-style: disc;
+}
+.node-child {
+  color: var(--color-ink-soft);
+  font-size: var(--text-micro);
+  line-height: 1.4;
+}
+.node-child__state {
+  font-variant-numeric: tabular-nums;
+}
+.node__action {
+  align-self: flex-start;
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-signal);
+  border-radius: var(--radius-2, 6px);
+  background: transparent;
+  color: var(--color-ink);
+  font-size: var(--text-micro);
+  cursor: pointer;
+}
+.node__action:hover {
+  background: var(--color-signal);
 }
 </style>

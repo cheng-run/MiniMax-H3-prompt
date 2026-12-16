@@ -1,4 +1,11 @@
-import type { ActionItemOut, ArtifactInfo, RefOut, SegmentOut, SessionDetail } from '@/api/client'
+import type {
+  ActionItemOut,
+  ArtifactInfo,
+  PipelineNode,
+  RefOut,
+  SegmentOut,
+  SessionDetail,
+} from '@/api/client'
 
 import type { NodeLabelLookup } from './nodeLabels'
 
@@ -18,6 +25,22 @@ export type StepState = 'done' | 'current' | 'pending'
 
 /** 进度节点的六个状态（spec #414 共享章）；「未开始」＝快照里没有这一格。 */
 export type NodeRunState = 'started' | 'done' | 'skipped' | 'waiting_checkpoint' | 'failed'
+
+/** 逐节点格的六态（#417）：在事件五态之上补「未开始」——清单里的格子还没跑到时
+ * 就该显示这一态，而不是消失或留空。清单由契约节点清单现推（见 `buildNodeSteps`），
+ * 前端不自建节点序表。 */
+export type NodeStepState = NodeRunState | 'pending'
+
+/** 一格逐节点进度：节点名、中文名、六态；并行组合节点另带子项两态计数。 */
+export interface NodeStep {
+  /** 进度事件里的节点代码名（带段号的为完整名，如 `segment_write-02`）。 */
+  code: string
+  label: string
+  state: NodeStepState
+  /** 并行组合节点的子项格（展开行）；非组合节点为空。子项状态只可能来自快照
+   * 里同代码名的记录——没有记录就是未开始，不从组合节点状态反推（那是假状态）。 */
+  children: NodeStep[]
+}
 
 /** 快照里的逐节点完成态（`SessionDetail.progress` 的最小切片）。
  *
@@ -46,6 +69,16 @@ export interface ProgressView {
   nodeState: NodeRunState | null
   /** 当前节点 started 事件到 `now` 的毫秒数；不在跑或没有起点时为 null。 */
   elapsedMs: number | null
+  /** 逐节点六态格（#417）：按节点清单与快照现推；没有进度信号时为空表。 */
+  nodeSteps?: NodeStep[]
+  /** 应跑总数分母（#417）：只取快照 `progress.total`，前端不自算链长。 */
+  nodeTotal?: number
+  /** 已完成节点数（#417）：完成态格子数，分母同样只读快照。 */
+  nodeDoneCount?: number
+  /** 可点名截断重试的节点代码集（#417）：只含阶段 1 链前缀里的节点（见
+   * `retryableChainPrefix`）；失败格不在此集合里就不渲染重试按钮——点了必
+   * 409 或被默认步进吞掉的按钮不许出现。 */
+  retryableNodes?: ReadonlySet<string>
 }
 
 /** 流上 `job.progress` 的展示切片（由 useSessionStream 汇总，不进快照）。 */
@@ -77,6 +110,9 @@ export interface ProgressInput {
   snapshotProgress?: SnapshotProgressView | null
   /** 节点名 → 中文标签的查询口（来自契约 `/api/v1/pipeline-nodes`，见 nodeLabels.ts）。 */
   nodeLabels: NodeLabelLookup
+  /** 节点清单（契约 ``GET /api/v1/pipeline-nodes`` 的条目，#417）：逐节点六态格
+   * 按它现推；缺省（旧调用方、清单未加载）时逐节点区为空，前端不自建节点序表。 */
+  nodeManifest?: PipelineNode[]
   /** 计算已耗时的「现在」（epoch ms）；由调用方给，保持函数纯。 */
   now: number
 }
@@ -531,12 +567,23 @@ function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
   // 完成态没有「当前步骤」：刷新时补发的最后一条 done 进度不能变成一句
   // 「当前：终检」挂在一个已经交付的会话上。
   const completed = input.status === 'completed'
+  // 逐节点六态（#417）：清单与快照现推；分母只取快照 total，分子的计数只数
+  // 快照里 done 的格子——前端不自算链长，也不拿清单长度当分母。
+  const nodeSteps = buildNodeSteps(input.nodeManifest ?? [], input.snapshotProgress)
+  const nodeTotal = input.snapshotProgress?.total ?? 0
+  const nodeDoneCount = (input.snapshotProgress?.nodes ?? []).filter(
+    (entry) => entry.state === 'done',
+  ).length
   return {
     steps,
     nodeState: !completed ? nodeState : null,
     nodeLabel: !completed && nodeCode ? input.nodeLabels(nodeCode) : null,
     previousLabel: !completed && previousCode ? input.nodeLabels(previousCode) : null,
     elapsedMs,
+    nodeSteps,
+    nodeTotal,
+    nodeDoneCount,
+    retryableNodes: retryableChainPrefix(input.nodeManifest ?? []),
   }
 }
 
@@ -690,4 +737,95 @@ export function formatElapsed(ms: number): string {
     return `${seconds} 秒`
   }
   return `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒`
+}
+
+/** 六态事件值是否合法：快照里的状态是后端写入的，这里只做防御性过滤，
+ * 不认的值按「未开始」处理，而不是让它在界面上变成一个不存在的格子。 */
+const NODE_RUN_STATES: ReadonlySet<string> = new Set([
+  'started',
+  'done',
+  'skipped',
+  'waiting_checkpoint',
+  'failed',
+])
+
+function nodeRunStateOf(code: string, byCode: ReadonlyMap<string, string>): NodeStepState {
+  const state = byCode.get(code)
+  return state !== undefined && NODE_RUN_STATES.has(state) ? (state as NodeRunState) : 'pending'
+}
+
+/**
+ * 按节点清单与快照现推逐节点六态格（#417）。
+ *
+ * 清单来自契约 ``GET /api/v1/pipeline-nodes``（``PipelineNode[]``），顺序即展示
+ * 顺序；状态只从快照 ``progress.nodes`` 取（code → state）。没有状态记录的格子
+ * 显示「未开始」而不是消失——「没跑」和「忘跑」必须能分清（US6）。并行组合
+ * 节点（``children`` 非空）展开子项格，子项状态同样只看快照里同代码名的记录。
+ * 清单未加载（空表）时返回空表：没有清单就画不出格，前端不自建节点序表兜底。
+ */
+export function buildNodeSteps(
+  manifest: PipelineNode[],
+  snapshot: SnapshotProgressView | null | undefined,
+): NodeStep[] {
+  if (!manifest.length) {
+    return []
+  }
+  const byCode = new Map<string, string>()
+  for (const entry of snapshot?.nodes ?? []) {
+    byCode.set(entry.code, entry.state)
+  }
+  const labelOf = (node: PipelineNode): string => node.label.replace('{n}', '')
+  // 并行子项需要先建索引：清单条目按链顺序给出，子项（children 里的代码名）
+  // 在清单里有独立条目（含中文名），展开时按代码名取那一条的标签，不另抄表。
+  const bySpecCode = new Map<string, PipelineNode>()
+  for (const node of manifest) {
+    bySpecCode.set(node.code, node)
+  }
+  return manifest.map((node) => {
+    const children: NodeStep[] = (node.children ?? []).map((childCode) => {
+      const childSpec = bySpecCode.get(childCode)
+      return {
+        code: childCode,
+        label: childSpec ? labelOf(childSpec) : childCode,
+        state: nodeRunStateOf(childCode, byCode),
+        children: [],
+      }
+    })
+    return {
+      code: node.code,
+      label: labelOf(node),
+      state: nodeRunStateOf(node.code, byCode),
+      children,
+    }
+  })
+}
+
+/** 进度百分比（#417）：已完成 ÷ 应跑总数。分母只取快照 ``progress.total``，
+ * 前端不自算链长——自算一份分母与后端发射点现推的那份必然漂移（US4）。 */
+export function progressPercent(done: number, total: number): number {
+  if (total <= 0) {
+    return 0
+  }
+  const clamped = Math.min(Math.max(done, 0), total)
+  return Math.floor((clamped / total) * 100)
+}
+
+/** 可点名截断重试的节点集（#417）：节点清单开头的连续阶段 1 链条目。
+ *
+ * 后端「从此节点重试」只支持阶段 1 的所选链截断（`jobs._ensure_retry_node_in_chain`），
+ * 且当前步进必须是阶段 1。前端按同一口径收窄按钮可见性——清单里排在阶段 1
+ * 两条链（``stage1_legacy`` / ``stage1_mainstream``）之后的图外步（分段/素材/
+ * 导演台）失败时靠普通推进按盘面事实续跑，点名重试没有截断语义，渲染按钮
+ * 只会点出一个必 409 的假入口。此函数只做**可见性收窄**，合法性终审仍在
+ * 后端入口（前端猜中了结点、猜错了步进都要被入口拒绝）。
+ */
+export function retryableChainPrefix(manifest: PipelineNode[]): ReadonlySet<string> {
+  const codes = new Set<string>()
+  for (const node of manifest) {
+    if (node.chain !== 'stage1_legacy' && node.chain !== 'stage1_mainstream') {
+      break
+    }
+    codes.add(node.code)
+  }
+  return codes
 }

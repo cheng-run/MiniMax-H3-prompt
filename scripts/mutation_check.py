@@ -1462,7 +1462,12 @@ MUTATIONS: tuple[Mutation, ...] = (
         "frontend_progress_band_inside_overview",
         "frontend/src/features/sessions/SessionDetailView.vue",
         '''      <div class="progress-region">
-        <ProgressBand v-if="progressView.steps.length" :view="progressView" />
+        <ProgressBand
+          v-if="progressView.steps.length"
+          :view="progressView"
+          :on-retry-from="retryFromNode"
+          :on-review-checkpoint="reviewCheckpoint"
+        />
         <!-- 有可去的分区时是按钮，点了就切过去；未知待办没有入口，退回只读一行
              （不能渲染一个点了没反应的按钮）。整行仍是 live region：新待办出现时
              读屏要听到完整一句，只播报前缀等于没说清在等什么。 -->
@@ -1513,12 +1518,52 @@ MUTATIONS: tuple[Mutation, ...] = (
           role="tab"
           class="tab"
 
-        <ProgressBand v-if="progressView.steps.length" :view="progressView" />''',
+        <ProgressBand
+          v-if="progressView.steps.length"
+          :view="progressView"
+          :on-retry-from="retryFromNode"
+          :on-review-checkpoint="reviewCheckpoint"
+        />''',
         ("src/features/sessions/SessionDetailView.spec.ts"
          "::切到任一分区，步骤带仍然渲染且当前步骤正确",),
         "步骤带移回概览 panel 内部＝切到分段/产物/审查就看不到当前进度"
         "（spec #274 复检的直接成因；#251 真实验收实测 / #278 改成真实组件用例）",
         runner="vitest",
+    ),
+    Mutation(
+        "node_retry_truncation_ignored",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if retry_node:\n            resume_from = retry_node",
+        "        if retry_node:\n            pass  # MUTATED: 点名落点被无视，退回盘上断点续跑",
+        ("tests/test_node_retry_417.py::test_real_executor_honours_the_named_retry_node",),
+        "「从此节点重试」无视点名落点＝退回普通续跑，按盘上断点从下一格跑，"
+        "失败点本身永远不重试（#417）",
+    ),
+    Mutation(
+        "node_retry_unknown_node_silently_accepted",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if node not in chain:\n            raise RetryNodeNotInChain(",
+        "        if node not in chain:\n            return  # MUTATED: 链外落点静默放行",
+        ("tests/test_node_retry_417.py::test_retry_from_unknown_node_is_refused_loudly",),
+        "链外重试落点静默放行＝起了一次语义不明的任务，而不是 409 点名拒绝（#417/#418）",
+    ),
+    Mutation(
+        "node_steps_percent_denominator_self_computed",
+        "frontend/src/features/sessions/progress.ts",
+        "export function progressPercent(done: number, total: number): number {\n  if (total <= 0) {",
+        "export function progressPercent(done: number, total: number): number {\n  total = done + 1  // MUTATED: 前端自造分母\n  if (total <= 0) {",
+        ("src/features/sessions/nodeSteps.spec.ts::百分比只由已完成÷应跑总数派生，分母为 0 时是 0",),
+        "百分比改吃前端自造分母＝与发射点现推的应跑总数漂移，对错数（#417）",
+        runner="vitest",
+    ),
+    Mutation(
+        "node_retry_cross_step_silently_ignored",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        if retry_node and step != step_machine.STEP_STAGE1:",
+        "        if retry_node and step == step_machine.STEP_STAGE1:  # MUTATED: 总闸方向反了，跨步进落点被静默吞掉",
+        ("tests/test_node_retry_417.py::test_run_gate_refuses_cross_step_retry_without_executing",),
+        "``_run`` 总闸失效＝带落点的任务在非阶段 1 步进里无声按默认步进执行，"
+        "「从此节点重试」退化成假按钮（#417）",
     ),
     Mutation(
         "fake_switch_ignored",

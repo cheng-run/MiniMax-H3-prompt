@@ -83,6 +83,7 @@ from ..workbench_store import (
     JobNotRunning,
     JobSummary,
     QCBlocked,
+    RetryNodeNotInChain,
     ProofreadConclusionOut,
     RevisionOut,
     RouteMismatch,
@@ -214,6 +215,16 @@ ASSET_RESTORE_NODE = "asset_restore"
 
 # advance 没有请求体；幂等键绑定的「请求摘要」是一个常量，同 key 重发永远算同一份命令。
 _JOB_FINGERPRINT = hashlib.sha256(b"advance").hexdigest()
+
+
+def _retry_fingerprint(node: str) -> str:
+    """带重试节点的 advance 摘要（#417）：节点名进摘要。
+
+    摘要必须区分落点：同一个 Idempotency-Key 先从 A 节点重试、再从 B 节点重试，
+    若摘要不含节点名就会重放第一份响应，用户以为改了落点、系统其实没换（与
+    ``_reopen_fingerprint`` 把段号与意见都进摘要同一条纪律）。
+    """
+    return hashlib.sha256(f"advance:retry_from:{node}".encode("utf-8")).hexdigest()
 
 
 def _reopen_fingerprint(index: int, feedback: str = "") -> str:
@@ -932,6 +943,10 @@ class JobRunner:
         # 每个任务当前「已报开始、还没报完成」的节点：失败收尾靠它把失败钉在正确节点上
         # （``job.failed`` 事件本身不带节点名）。
         self._active_nodes: dict[str, str] = {}
+        # 「从此节点重试」点名的落点（#417）：按 job_id 登记，随任务清理回收。
+        # 只在内存里活这一轮——进程重启后重试落点无意义（会话已收成 interrupted，
+        # 普通 advance 按断点事实续跑即可），把它落盘只会多一份可能过期的真相。
+        self._retry_from: dict[str, str] = {}
 
     @property
     def config(self) -> Any:
@@ -947,23 +962,40 @@ class JobRunner:
     # ------------------------------------------------------------------
 
     async def advance(
-        self, session_id: str, *, idempotency_key: str | None = None
+        self, session_id: str, *, idempotency_key: str | None = None,
+        retry_from: str | None = None,
     ) -> tuple[JobSummary, bool]:
         """起一次推进；返回 ``(job, 是否幂等重放)``。
 
         命令串行化由每会话一把 ``asyncio.Lock`` 保证（两个并发 advance 只放一个进
         临界区），「闸门判定 + 写成 running」再放进存储层的线程锁内，与执行器的
         取消/收尾写互斥——两道锁管的是两类并发，缺一都会丢更新或双跑。
+
+        ``retry_from``（#417）：非空时本次推进从该节点截断续跑（已完成不重跑），
+        落点合法性按**所选链**判、与执行器同一份判定（``_stage1_chain_for``），
+        链外大声拒绝（409 ``retry_node_not_in_chain``）——静默降级回普通续跑会
+        悄悄改掉用户点名的落点。落点只对阶段 1 有效：非阶段 1 起点的会话拒绝
+        不是本票范围，执行器仍会拒绝并落成任务失败（见 ``_execute_stage1``）。
         """
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         async with lock:
+            retry_node = str(retry_from or "").strip()
+            fingerprint = (
+                _retry_fingerprint(retry_node) if retry_node else _JOB_FINGERPRINT)
             registry = None
             if idempotency_key:
                 registry = self.store.session_registry(session_id)
                 cached = await asyncio.to_thread(
-                    registry.replay, idempotency_key, fingerprint=_JOB_FINGERPRINT)
+                    registry.replay, idempotency_key, fingerprint=fingerprint)
                 if cached is not None:
                     return JobSummary.model_validate(cached), True
+
+            # 落点合法性在写 running **之前**判（#417）：非法落点不产生任务、不改
+            # 会话状态，用户只是选错了一格，前端据稳定错误码改选即可，不必等
+            # 后台执行器炸一次。与执行器里 #418 的断点拒绝共用选链判据这一处。
+            if retry_node:
+                await asyncio.to_thread(
+                    self._ensure_retry_node_in_chain, session_id, retry_node)
 
             # 闸门与「写成 running」必须在**存储层的会话锁内**一起完成：执行器的
             # 取消/收尾写在别的线程，先读后写会把刚落的终态覆盖回 running。
@@ -985,12 +1017,50 @@ class JobRunner:
                 self.store.mutate, session_id, _start,
                 events=[EventDraft("job.started", {"kind": job.kind},
                                    job_id=job.job_id)])
+            # 落点登记在写 running 之后、起任务之前（#417）：任务一启动执行器
+            # 就可能读它，登记晚了会漏掉截断。普通 advance 不写这张表。
+            if retry_node:
+                self._retry_from[job.job_id] = retry_node
             await self._launch(session_id, job)
             if idempotency_key and registry is not None:
                 await asyncio.to_thread(
                     registry.record, idempotency_key,
-                    fingerprint=_JOB_FINGERPRINT, response=_job_dict(job))
+                    fingerprint=fingerprint, response=_job_dict(job))
             return job, False
+
+    def _ensure_retry_node_in_chain(self, session_id: str, node: str) -> None:
+        """「从此节点重试」的落点合法性（#417）：阶段 1 链上且当前步进仍是阶段 1。
+
+        两道判据缺一不可，任一不成立都在**起任务之前**点名拒绝（409
+        ``retry_node_not_in_chain``），不产生任务：
+
+        - 落点必须在会话所选阶段 1 链上（非阶段 1 节点如分段/素材/导演台节点
+          一样在此被拒——它们没有截断续跑语义，前端也不渲染重试按钮）；
+        - 当前步进（``_resume_step`` 的盘面事实）必须是阶段 1。已过阶段 1 的
+          会话点名阶段 1 节点重试，执行器会走阶段 2/素材/分段等默认步进，
+          落点被静默忽略——用户以为从指定节点重试，实际跑的是另一条步进；
+          这条静默路径比直接拒绝更坏（余额与时间一起烧错地方）。
+
+        判据只有 ``_stage1_chain_for`` 与 ``_resume_step`` 两处既有真源——
+        在这里另抄一份链名单或步进判据，链一变就会静默说错。读会话走正常
+        加载口，会话不存在时由存储层抛 404，与普通 advance 同一条路。
+        """
+        from ..graph.pipeline import _stage1_chain_for
+
+        session = load_session(self.store.session_directory(session_id))
+        if session is None:
+            raise RuntimeError(f"会话文件读不到：{session_id}")
+        chain = _stage1_chain_for(session.brief)
+        if node not in chain:
+            raise RetryNodeNotInChain(
+                f"节点 {node!r} 不在本次所选链上"
+                f"（所选链：{' → '.join(chain)}）：从此节点重试不成立，"
+                "请改选链上节点再试。")
+        step = self._resume_step(session_id)
+        if step != step_machine.STEP_STAGE1:
+            raise RetryNodeNotInChain(
+                f"会话当前步进是「{step}」、不在阶段 1：点名节点 {node!r} 的"
+                "截断重试不适用，请用普通推进从当前步进续跑。")
 
     async def reopen_segment(
         self, session_id: str, index: int, *, feedback: str = "",
@@ -2765,6 +2835,24 @@ class JobRunner:
         # 被网关卡住后强杀，重启再 advance 若回到阶段 1，只会重新开一个人工闸门
         # （阶段 1 已跑完、链已耗尽），阶段 2 永远走不到。
         step = await asyncio.to_thread(self._resume_step, session_id)
+        # 点名落点的总闸（#417 第二道拒绝）：带落点的任务只许走阶段 1 步进。
+        # 入口已判过一次（``_ensure_retry_node_in_chain``），但入口与执行之间的
+        # 窗口里会话步进可能被另一条路径改写——执行器再判一次，判据不合就让
+        # 任务失败收尾并点名原因，而不是无视落点、按默认步进静默跑下去：
+        # 「点了从此节点重试、实际跑的是另一档」比失败本身更坏（已完成不重跑
+        # 的承诺被悄悄打破）。放在 try 之外让它走收尾通道：_finish_failed 会
+        # 照常落 job.failed 与会话 failed，detail 里是这句话本身。
+        retry_node = self._retry_from.get(job_id, "")
+        if retry_node and step != step_machine.STEP_STAGE1:
+            logger.error(
+                "点名重试落点 %r 与当前步进 %s 不匹配，拒绝静默执行：%s / %s",
+                retry_node, step, session_id, job_id)
+            await asyncio.to_thread(
+                self._finish_failed, session_id, job_id,
+                RetryNodeNotInChain.code,
+                f"点名的重试节点 {retry_node!r} 不适用于当前步进「{step}」："
+                "本步进不支持按节点截断重试，请用普通推进续跑。")
+            return
         # 三档返回的形状不同（阶段 1/2 是 state 字典，分段步骤是各自的结果字典）：
         # 用 Any 承接，分派处按 step 决定怎么消费。
         result: Any
@@ -3087,6 +3175,8 @@ class JobRunner:
         # 本次跑的进度上下文随任务收尾一并释放（#416）：不回收会让两张表按任务数增长。
         self._run_plans.pop(job_id, None)
         self._active_nodes.pop(job_id, None)
+        # 重试落点同样随任务回收（#417）：漏掉会让这张表按重试次数增长。
+        self._retry_from.pop(job_id, None)
         try:
             self._remove_active_job(session_id, job_id)
         except Exception:  # noqa: BLE001 - 清理失败不该盖掉任务终态
@@ -3190,7 +3280,12 @@ class JobRunner:
 
     def _execute_stage1(self, session_id: str, job_id: str,
                         cancel_event: threading.Event) -> dict[str, Any]:
-        """线程里跑的阶段 1；节点边界同时是取消检查点与增量落盘点。"""
+        """线程里跑的阶段 1；节点边界同时是取消检查点与增量落盘点。
+
+        「从此节点重试」的落点（#417）从内存表取：非空时**覆盖**断点续跑起点，
+        已完成节点不重跑；落点的合法性在 ``advance`` 入口已判过，这里再遇链外
+        （如节点在起任务后被改名）仍然大声拒绝，不静默当成从头跑。
+        """
         if self.fake_pipeline:
             return self._execute_stage1_fake(session_id, job_id, cancel_event)
         from ..graph.pipeline import _stage1_chain_for, run_stage1
@@ -3203,6 +3298,11 @@ class JobRunner:
         # 这份链还被 ``_resume_step`` 的事实判定复用（同一函数、同一份数据），
         # 只在执行点选链会让进度条认旧链、图认新链（两套口径）。
         full_chain = _stage1_chain_for(session.brief)
+        retry_node = self._retry_from.get(job_id, "")
+        if retry_node and retry_node not in full_chain:
+            raise ValueError(
+                f"重试落点节点 {retry_node!r} 不在所选链上"
+                f"（所选链：{' → '.join(full_chain)}）：拒绝静默从头重跑。")
         state = dict(session.stage_state)
         last_completed = str((state.get("_progress") or {}).get("last_completed_node", ""))
         planned = step_machine.stage1_resume(tuple(full_chain), last_completed)
@@ -3217,9 +3317,18 @@ class JobRunner:
                 "——会话文件与所选链对不上，请先核对会话状态。")
         resume_from = (
             planned.node if planned.reason == step_machine.RESUME_FROM_NODE else None)
+        # 点名落点优先于盘上断点（#417）：用户在失败节点点的「从此节点重试」就是
+        # 要从那一格重跑，断点事实（最后一个已完成节点）只是普通续跑的落点——
+        # 两者同时存在时听点名的，听断点的等于按钮没接上。链耗尽时同样不许因为
+        # resume_from 让节点一个不跑：落点非空就清掉 skip。
+        if retry_node:
+            resume_from = retry_node
         # 链上已跑完且没有常识质检要补：没有剩下的事可做，别再整条重跑（D2-AC9）。
+        # 但点名了落点时是用户明说要从那格重跑，「没有剩下的事」正是他选的落点
+        # 之后那些节点（链耗尽＝落点在链尾之后时除外，仍按无事可做收尾）。
         skip = (planned.reason == step_machine.RESUME_EXHAUSTED
-                and not getattr(self.config, "common_sense_qa", False))
+                and not getattr(self.config, "common_sense_qa", False)
+                and not retry_node)
 
         # 本次真正会跑的节点：续跑时从断点之后开始，起点与 ``run_stage1`` 的算法同源。
         chain = list(full_chain)
@@ -3364,6 +3473,16 @@ class JobRunner:
             and not decided_shot
             and not (session.stage_state.get("per_shot_prompts") or []))
         chain_names = _stage1_chain_for(session.brief)
+        # 「从此节点重试」在桩上同样截断（#417）：桩与真实只许「怎么跑」不同，
+        # 「从哪一格跑」必须同源——桩不截断的话，E2E 验到的就是一条假续跑。
+        # 落点在截断之前先判：链外的名字在桩上同样大声拒绝，不靠入口那一层兜。
+        retry_node = self._retry_from.get(job_id, "")
+        if retry_node:
+            if retry_node not in chain_names:
+                raise ValueError(
+                    f"重试落点节点 {retry_node!r} 不在所选链上"
+                    f"（所选链：{' → '.join(chain_names)}）：拒绝静默从头重跑。")
+            chain_names = chain_names[chain_names.index(retry_node):]
         if stop_at_pre and "qc_pre" in chain_names:
             chain_names = chain_names[:chain_names.index("qc_pre") + 1]
         # 桩与真实同源：应跑总数取本次真正会发的这条链（截断后），不抄链常量（#416）。

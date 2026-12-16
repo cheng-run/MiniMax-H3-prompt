@@ -409,6 +409,10 @@ export interface paths {
          *
          *     闸门与单写入者判定在 ``JobRunner.advance`` 的会话临界区里完成；这里不再判一遍，
          *     否则「先查后写」的两处判据会在并发下各说各话（D2-AC3）。
+         *
+         *     带 ``retry_from``（#417）即「从此节点重试」：已完成节点不重跑，落点不在
+         *     所选链上回 409 ``retry_node_not_in_chain`` 而不产生任务。不带 body 与带
+         *     空 body 都是普通推进，行为与本票之前逐字一致。
          */
         post: operations["start_job_api_v1_sessions__session_id__jobs_post"];
         delete?: never;
@@ -878,6 +882,23 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /**
+         * JobStartIn
+         * @description 起任务请求体（#417）：可选的「从此节点重试」落点。
+         *
+         *     不带 body、带空 body 与带 ``retry_from`` 三种形态并存：前两种与既有
+         *     ``advance`` 逐字同形（旧客户端不带 body 照常工作），第三种才是本票新增。
+         *     落点只给阶段 1 的链上节点名；链外由执行入口点名拒绝（409
+         *     ``retry_node_not_in_chain``），不在这里先判一遍——两处判据会在并发下各说
+         *     各话，这里只做归一。
+         */
+        JobStartIn: {
+            /**
+             * Retry From
+             * @default
+             */
+            retry_from: string;
         };
         /** JobSummary */
         JobSummary: {
@@ -3331,7 +3352,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["JobStartIn"] | null;
+            };
+        };
         responses: {
             /** @description 任务已受理（异步执行） */
             202: {

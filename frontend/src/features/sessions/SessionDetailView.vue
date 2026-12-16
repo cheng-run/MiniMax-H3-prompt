@@ -293,6 +293,8 @@ const progressView = computed<ProgressView>(() => {
     // 刷新后没有流上进度时，完成态从快照恢复（#416）：不靠事件补发的最近一条进度猜。
     snapshotProgress: detail.progress ?? null,
     nodeLabels: nodeLabels.value,
+    // 逐节点六态格按节点清单现推（#417）：清单只从契约读，前端不自建节点序表。
+    nodeManifest: pipelineNodes.value?.nodes ?? [],
     now: now.value,
   })
 })
@@ -542,6 +544,32 @@ async function runJob(): Promise<void> {
   }
 }
 
+// 失败节点格的「从此节点重试」（#417）：带上失败点 POST /jobs，服务端从该节点
+// 截断续跑（已完成不重跑）。链外落点由服务端 409 点名拒绝，错误原样显示在
+// 运行控制区——不能在这里先猜链、悄悄改成普通重试（那等于按钮没接上）。
+async function retryFromNode(node: string): Promise<void> {
+  if (busy.value || !sessionId.value) {
+    return
+  }
+  busy.value = true
+  runError.value = null
+  try {
+    await startSessionJob(sessionId.value, newIdempotencyKey(), node)
+    await invalidateSnapshot()
+  } catch (err) {
+    runError.value = errorMessageOf(err, '从此节点重试失败，请稍后重试。')
+  } finally {
+    busy.value = false
+  }
+}
+
+// 等待检查点格的「查看并裁定后放行」（#417）：裁定入口是既有的决议端点
+// （POST .../action-items/{item}/resolve），卡面挂在审查分区——这里只把人带到
+// 卡面前，不在这里另发一份放行请求（放行的载荷口径只住在各卡片里）。
+function reviewCheckpoint(): void {
+  ui.selectWorkbenchTab('review')
+}
+
 // 取消是协作式：只登记请求，任务在当前节点跑完后才停（ADR 0032）。
 async function cancelRun(): Promise<void> {
   const jobId = data.value?.current_job?.job_id
@@ -620,7 +648,12 @@ async function onSessionDeleted(): Promise<void> {
            元素——切到分段/产物/审查等任一非概览分区都仍可见。取消按钮有副作用，
            仍留在概览分区（见下）。 -->
       <div class="progress-region">
-        <ProgressBand v-if="progressView.steps.length" :view="progressView" />
+        <ProgressBand
+          v-if="progressView.steps.length"
+          :view="progressView"
+          :on-retry-from="retryFromNode"
+          :on-review-checkpoint="reviewCheckpoint"
+        />
         <!-- 有可去的分区时是按钮，点了就切过去；未知待办没有入口，退回只读一行
              （不能渲染一个点了没反应的按钮）。整行仍是 live region：新待办出现时
              读屏要听到完整一句，只播报前缀等于没说清在等什么。 -->
