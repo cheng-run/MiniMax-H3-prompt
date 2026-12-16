@@ -177,7 +177,12 @@ FAST_TESTS=(
   tests/test_mainstream_per_shot_408.py
   # QC 三门与人工卡口（#407，约 5s）：判定层纯函数 + 检查点停顿/阻断拦截/
   # 定向返工走工作台最高接缝——与 #406/#408 同族，慢一档就退化成「全量才跑到」。
+  # 本票新增的六段式分流与双向对账登记用例同住此文件（#424），已有登记一并覆盖。
   tests/test_qc_gates_407.py
+  # 六段式分段校验与单段直出双口径（#424 登记用例所在文件，实测约 1.5s）：
+  # 双口径判定点「不改来源」这条边界新登记在此，整文件是秒级纯函数守卫，
+  # 不挂快档就退化成「全量才跑到」（#370 同族）——故整文件挂入而非只挑一例。
+  tests/test_ref_segments.py
   tests/test_mainstream_qc_checkpoints_407.py
   # 圆桌与声音下线（#409，约 4s）：链面/盘面/出站三面机检——与 #406 同族。
   tests/test_mainstream_roundtable_sound_retired_409.py

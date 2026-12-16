@@ -3896,6 +3896,39 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「判据层与生产侧同一标记口径」这条守卫必须咬住（#413）",
     ),
     Mutation(
+        "qc_ref_lock_scope_checks_whole_text",
+        # 六段式锁定句查面被改成整条：正文里出现锁定句也会放行——
+        # 「锁定句只查定义节」这条守卫当场红（#424）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "            check_text = (_ref_segment_lock_scope(text)\n"
+        "                          if entry_shape == \"ref_segment\" else text)",
+        "            check_text = text  # 变异：查面退回整条（#424）",
+        ("tests/test_qc_gates_407.py"
+         "::test_ref_segment_lock_clause_must_be_in_definition_section",),
+        "查面退回整条＝正文复读锁定句蒙混过关、定义块被改写无人拦——"
+        "「锁定句只查定义节」这条守卫必须咬住（#424）",
+    ),
+    Mutation(
+        "qc_ref_tier_bounds_detach_from_planner",
+        # 段档边界脱钩规划真源、写回字面量：规划常量被改时档表不再跟随——
+        # 「边界从规划真源派生」这条守卫当场红（#424）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "_REF_SEG_TIERS: tuple[tuple[float, int], ...] = (\n"
+        "    (float(_MIN_SEG_S), 40),\n"
+        "    (float(_BASE_MAX_SEG_S), 80),\n"
+        "    (float(_MAX_SEG_S), 120),\n"
+        ")",
+        "_REF_SEG_TIERS: tuple[tuple[float, int], ...] = (  # 变异：边界写回字面量（#424）\n"
+        "    (4.0, 40),\n"
+        "    (999.0, 80),\n"
+        "    (15.0, 120),\n"
+        ")",
+        ("tests/test_qc_gates_407.py"
+         "::test_ref_segment_tiers_derive_from_planner_bounds",),
+        "段档边界写回字面量＝规划档改动时 QC 静默漂、两处口径分家——"
+        "「边界从规划真源派生」这条守卫必须咬住（#424）",
+    ),
+    Mutation(
         "pipeline_switch_accepts_non_t2va",
         # 新主干开关白名单被放行到非 T2VA 变体上：创建口的组合校验
         # （base+T2VA 与导演台 t2v 两格才许带开关，#426 扩面后判据走

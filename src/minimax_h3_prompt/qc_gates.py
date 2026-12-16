@@ -14,6 +14,14 @@
 本层只吃纯文本（镜头表正文、逐镜词条目、锁定句只读块），不读写文件、不建
 模型：节点（``graph.nodes``）与桩管线（``api.fake_pipeline``）都调这里的
 纯函数，同一份判据不会因为换了调用方分家。
+
+条目形状分流（#424 / spec #414 ref 章）：POST 门的「长度下界」与「锁定句
+查面」按条目形态分流——单镜条目（shot，#407 既有行为）查整条、长度用固定
+下限；六段式段条目（ref_segment）长度按段档、锁定句只查定义节。形态是
+``ENTRY_SHAPES`` 的两值减一声明，ref 路线还没有入主干（#424 判定层适配先
+落）：真正的接线点在调用方（节点层按 brief.mode 派生入参），判据层不读
+mode——同一条判据被 fake_pipeline 与真实节点共同调用时，mode 派生写两处
+就是两个源。
 """
 from __future__ import annotations
 
@@ -22,6 +30,7 @@ from dataclasses import dataclass, field
 
 __all__ = [
     "BLOCKING_CODES",
+    "ENTRY_SHAPES",
     "FACE_RISK_WORDS",
     "GATE_ORDER",
     "DEFAULT_THRESHOLDS",
@@ -30,6 +39,7 @@ __all__ = [
     "QCIssue",
     "QCReport",
     "QCShotRow",
+    "REF_LOCK_SCOPE_SECTION",
     "evaluate",
     "evaluate_pre",
     "evaluate_post",
@@ -107,6 +117,79 @@ _RENDERED_TEXT_WORDS: tuple[str, ...] = (
 _RENDERED_TEXT_NEGATIONS: tuple[str, ...] = (
     "没有文字", "无文字", "不出现文字", "无字幕", "no text", "no readable",
 )
+
+
+# 精修分流的唯一一份声明（#424 / spec #414 ref 章）：单镜条目与六段式段条目
+# 各走一条「长度按什么判、锁定句查哪一节」的判法——段条目按段档判长度且锁
+# 定句只查定义节，单镜条目查整条。节点只能从这里取判定，不许按 mode 各自拼
+# 判断（拼第二份就是另一套校验器）。条目形状是设计不变量、不是运行下限口径：
+# ref 路线还没有入主干，所以这个分流声明是纯函数入参；真正调用方接上后
+# 从 brief.mode 派生入参，不要在节点里按 mode 字符串另写一份（那样判据层
+# 与节点层就有了两个家）。
+ENTRY_SHAPES: tuple[str, ...] = ("shot", "ref_segment")
+
+# 六段式段条目的锁定句查面节名（#424 / spec #414 ref 章「锁定句只查定义节」）：
+# 定义节在六节表里的位置由校验器 REF_SECTIONS 唯一声明，本常量只把它的首项
+# 派生成公开名——不抄第二份节名字面量，校验器挪定义节时查面跟着走。
+from .tools.h3_validator import REF_SECTIONS as _REF_SECTIONS  # noqa: E402
+
+REF_LOCK_SCOPE_SECTION: str = _REF_SECTIONS[0]
+
+# 段档长度下界（#424 / spec #414 ref 章「长度按段档」）：六段式段条目按段时
+# 长分档判长度下界，四档边界即 ref 执行段规划时长区间（``MIN_SEG_S`` /
+# ``BASE_MAX_SEG_S`` / ``MAX_SEG_S``）——档表只从这三个规划常量派生，不抄
+# 第二份 4/10/15 字面量（抄一份就会在改规划档时静默漂）。每档一条下界，
+# 按时长升序列，段越长下界越高；超过最长执行段的段按最高档判（超长本身由
+# 规划闸判，QC 只按最严下界找残句）。单镜条目保持原有固定下界，不走段档。
+from .segment_planner import BASE_MAX_SEG_S as _BASE_MAX_SEG_S  # noqa: E402
+from .segment_planner import MAX_SEG_S as _MAX_SEG_S  # noqa: E402
+from .segment_planner import MIN_SEG_S as _MIN_SEG_S  # noqa: E402
+
+# 下界数值是 QC 自己的校准口（随实跑只改这里）；边界从规划真源派生，改规划
+# 档时档表自动跟随，不会在两个旋钮之间漂。
+_REF_SEG_TIERS: tuple[tuple[float, int], ...] = (
+    (float(_MIN_SEG_S), 40),
+    (float(_BASE_MAX_SEG_S), 80),
+    (float(_MAX_SEG_S), 120),
+)
+
+
+def _resolve_min_prompt_chars(thresholds: "QCGateThresholds", *,
+                              entry_shape: str = "shot",
+                              segment_duration_s: float | None = None) -> int:
+    """长度下界的唯一解析口（#424）：段条目按段档、单镜条目按固定下界。
+
+    为什么不在``evaluate_post``里就地``if entry_shape == ...``：下界档表是一份
+    数据，解析是另一件事；解析收成一个函数后，mutation 可以直接把「查错了
+    档」打在这条线上，而不是去扰动 ``min_prompt_chars`` 的定义（那会同时
+    打掉 shot 路径的既有钉合）。
+    """
+    if entry_shape != "ref_segment":
+        return thresholds.min_prompt_chars
+    if segment_duration_s is None:
+        raise QCError("ref_segment 条目缺 segment_duration_s——段条目必须带段时长，"
+                      "没有时长的六段式没法按段档判长度（#424）。")
+    duration = float(segment_duration_s)
+    for tier_max, floor in _REF_SEG_TIERS:
+        if duration <= tier_max:
+            return floor
+    return _REF_SEG_TIERS[-1][1]
+
+
+def _ref_segment_lock_scope(text: str) -> str:
+    """六段式段条目的锁定句查面正文（#424）：只取定义节。
+
+    直接复用校验器的六段切分（``tools.h3_validator.split_ref_sections``）取
+    定义节这一个节：节头的认法与六节顺序在校验器里只有一份，QC 若另写一份
+    行首正则就成「同一契约两处口径」——切段口径跟着校验器走，QC 只决定
+    「锁定句查哪一节」，不决定「节怎么切」。「查哪一节」这一份声明从校验器
+    的六节表派生（定义节是它的首项），不另抄节名字面量；公开名
+    ``REF_LOCK_SCOPE_SECTION`` 就等于这份派生本身，节点与测试认它、不认字面
+    量——校验器挪定义节位置时查面一起跟，不会漂。
+    """
+    from .tools.h3_validator import split_ref_sections
+
+    return split_ref_sections(str(text or "")).get(REF_LOCK_SCOPE_SECTION, "")
 
 
 class QCError(ValueError):
@@ -354,6 +437,8 @@ def evaluate_post(table: str, prompts: list[dict],
                   semantic_scores: dict[int, float] | None = None,
                   semantic_blocking: tuple[int, ...] = (),
                   thresholds: QCGateThresholds = DEFAULT_THRESHOLDS,
+                  entry_shape: str = "shot",
+                  segment_duration_s: float | None = None,
                   ) -> QCReport:
     """POST 门：逐镜全量词写完后做（ADR 0045 三门的第二道）。
 
@@ -362,7 +447,21 @@ def evaluate_post(table: str, prompts: list[dict],
     只记账、只在阈值被抬高时才升级为拦截；``semantic_blocking`` 是语义侧报
     上来的阻断镜号，出现即按身份破裂口径拦截（语义项里只有这一条能直接升
     级，终审仍归人）。
+
+    entry_shape（#424 / spec #414 ref 章）：条目形状分流——``shot`` 查整条
+    （既有行为，一字不变）；``ref_segment`` 是六段式段条目，长度按段档判
+    （``segment_duration_s`` 必填）、锁定句只查定义节。这两个入参是纯函数
+    入参而非图节点里的 mode 开关：节点层按 brief.mode 派生它们传进来，
+    判据层只认形状着两份判据，不认 mode 字符串（mode 是一种路线，不是一
+    条条目的形态）。
     """
+    if entry_shape not in ENTRY_SHAPES:
+        raise QCError(
+            f"不认识的条目形状：{entry_shape!r}（只认 {'/'.join(ENTRY_SHAPES)}）"
+            "——形状写错就整门报出，不要默默当单镜条目放行（#424）。")
+    min_chars_for_entry = _resolve_min_prompt_chars(
+        thresholds, entry_shape=entry_shape,
+        segment_duration_s=segment_duration_s)
     numbers = _shot_numbers(table)
     row_texts = _row_texts(table)
     by_number = {
@@ -377,11 +476,18 @@ def evaluate_post(table: str, prompts: list[dict],
                 CODE_MISSING_PROMPT, number,
                 f"第 {number} 镜没有逐镜词——镜头表有这一镜、盘上没有这一份。"))
             continue
-        if len(text.strip()) < thresholds.min_prompt_chars:
+        if len(text.strip()) < min_chars_for_entry:
+            # 长度下界按条目形状分流（#424）：shot 查固定下限、ref_segment 查
+            # 段档下限——用的是同一条「残句」文案，但下界数值由解析口派生，
+            # 不在门函数里就地拼第二份 if（拼在条件里会让变异打不到解析口）。
+            if entry_shape == "ref_segment":
+                tier_desc = f"（段档 {segment_duration_s}s·下限 {min_chars_for_entry} 字）"
+            else:
+                tier_desc = ""
             issues.append(QCIssue(
                 CODE_MISSING_PROMPT, number,
                 f"第 {number} 镜的词只有 {len(text.strip())} 字，短于下限 "
-                f"{thresholds.min_prompt_chars} 字——像是没写完的残句。"))
+                f"{min_chars_for_entry} 字{tier_desc}——像是没写完的残句。"))
         if not _has_action(text):
             issues.append(QCIssue(
                 CODE_MISSING_ACTION, number,
@@ -399,7 +505,12 @@ def evaluate_post(table: str, prompts: list[dict],
                 f"第 {number} 镜的词要求画面里出现可读文字——渲染文字是硬伤，"
                 "改成无字描述。"))
         for clause in lock_clauses:
-            if clause and clause not in text:
+            # 锁定句查面按条目形状分流（#424）：六段式段条目只查定义节
+            # （REF_LOCK_SCOPE_SECTION），正文里出现不算引用；shot 查整条
+            # （既有行为）。查面只此一份声明，节点层不许按 mode 另拼一份。
+            check_text = (_ref_segment_lock_scope(text)
+                          if entry_shape == "ref_segment" else text)
+            if clause and clause not in check_text:
                 issues.append(QCIssue(
                     CODE_IDENTITY_BREAK, number,
                     f"第 {number} 镜没有逐字引用全片锁定句「{clause}」——"

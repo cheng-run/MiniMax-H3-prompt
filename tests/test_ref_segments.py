@@ -761,6 +761,34 @@ def test_single_segment_result_keeps_whole_prompt_as_the_only_segment(tmp_path):
     assert not [c for c in codes if c.startswith("SEGMENT_")], codes
 
 
+def test_validate_segment_text_dual_caliber_source_is_not_rewired():
+    """单段双口径判定点登记（#424 / spec #414 ref 章「判定点不改来源」）：
+    ``validate_segment_text`` 是唯一映射口——带注记（annotated=True）走分段
+    校验（validate_ref_segment，注记缺失必报 SEGMENT_*）、不带注记走整片
+    校验（validate_ref，无 SEGMENT_* 码）。判定点改来源（改读段数/改读
+    annotated 之外的字段）会让本断言两面当场红；既有用例
+    ``test_single_segment_result_keeps_whole_prompt_as_the_only_segment``
+    与 ``test_segment_writer_watchdog`` 的直出续跑用例钉的是结果面，
+    本用例钉的是「判定点仍在 validate_segment_text 一处」这件边界本身。"""
+    from minimax_h3_prompt.ref_segments import validate_segment_text
+
+    annotated_codes = {
+        i.code for i in validate_segment_text(
+            _WHOLE_8S, annotated=True, duration=8.0, segment_number=1,
+            total_segments=1, start_s=0.0, total_s=8.0)
+        if i.code.startswith("SEGMENT_")
+    }
+    bare_codes = {
+        i.code for i in validate_segment_text(_WHOLE_8S, annotated=False)
+        if i.code.startswith("SEGMENT_")
+    }
+    # 带注记面：整片原样没有分段注记 → 两条注记判据必报（分段口径在生效）
+    assert "SEGMENT_TIMELINE_MISSING" in annotated_codes
+    assert "SEGMENT_STATE_MISSING" in annotated_codes
+    # 不带注记面：同文本一字不改、不许报任何 SEGMENT_*（整片口径在生效）
+    assert bare_codes == set()
+
+
 # ---------------------------------------------------------------------------
 # 8. 成片拼接（issue #57）：全段通过才拼、按 plan 的段序、段数=1 退化为拷贝改名
 # ---------------------------------------------------------------------------
