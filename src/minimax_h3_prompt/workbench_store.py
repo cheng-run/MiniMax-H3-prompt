@@ -32,7 +32,6 @@ from . import step_machine
 from .brief_parser import (
     Brief,
     route_uses_asset_ledger,
-    route_uses_asset_ledger_fields,
 )
 from .kinds import KIND_PICTURE, KINDS
 from .image_config import image_model_label
@@ -666,13 +665,6 @@ class AssetReplaceUnsupported(WorkbenchError):
 
     status_code = 409
     code = "asset_replace_unsupported"
-
-
-class AssetRequired(WorkbenchError):
-    """ref 会话零 Picture 起跑（D7 spec §4.3 / §13）：停在 created 等人交素材。"""
-
-    status_code = 409
-    code = "asset_required"
 
 
 class AssetNameInvalid(WorkbenchError):
@@ -2003,9 +1995,10 @@ ASSET_LEDGER_STATUS_PASSED = "passed"
 # 让循环永远停在那件上，等于用另一种姿势再死锁一次。
 ASSET_LEDGER_STATUS_ABANDONED = "abandoned"
 
-# 台账条目的来源（同一 spec）：``derived`` ＝流程按阶段 1 的资产图词派生，``uploaded``
-# ＝用户上传（导演台 r2v 的全部、以及 #279 之前 ref 的预上传）。判「这件该不该由流程
-# 派生」看来源，不靠 ``mode`` 反推——路线名答的是另一个问题。
+# 台账条目的来源（同一 spec）：``derived`` ＝流程按阶段 1 的资产图词派生（ref 与
+# 导演台 r2v 现在的全部 Picture），``uploaded`` ＝用户上传（created 状态下的 API 上传
+# 与历史预上传行）。判「这件该不该由流程派生」看来源，不靠 ``mode`` 反推——路线名
+# 答的是另一个问题。
 ASSET_LEDGER_SOURCE_DERIVED = "derived"
 ASSET_LEDGER_SOURCE_UPLOADED = "uploaded"
 
@@ -2913,12 +2906,19 @@ class WorkbenchSessionStore:
     def _ensure_manifest_derived_unlocked(self, session_id: str) -> None:
         """``ensure_asset_manifest_derived`` 的锁内形态（详情读取已持锁，不能再取一次）。"""
         directory, session, derived, legacy = self._load(session_id)
-        # 历史会话只读；r2v 与 base 不派生（r2v 的台账由上传建立，见 #279「路线差异」）。
-        if legacy or session.asset_manifest_derived or not session.brief.is_ref:
+        # 历史会话只读；不走台账的路线（base、导演台 t2v/i2v/fl2v）不派生。
+        # 导演台 r2v 与 ref 同口径（2026-12-17 修正）：素材集合是阶段 1 的产出而不是
+        # 预上传输入，零素材起跑后由这一处补落派生行。
+        if (legacy or session.asset_manifest_derived
+                or not route_uses_asset_ledger(session.brief)):
             return
-        # 「阶段 1 已完成」看**待办存在**，与 ``_resume_step`` 同一判据：阶段 1 收尾一定
-        # 挂一条 stage1_review，而最终 state 里没有 ``_progress`` 这类续跑元数据。
-        if not any(str(item.get("kind")) == step_machine.ACTION_STAGE1_REVIEW
+        # 「阶段 1 已完成」看**审查待办存在**：旧链是 stage1_review，统一主干链（#435
+        # 起 r2v 也走）是镜头审/词终审两张卡——任一出现都说明阶段 1 已收尾，最终
+        # state 里没有 ``_progress`` 这类续跑元数据。
+        stage1_cards = (step_machine.ACTION_STAGE1_REVIEW,
+                        step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
+                        step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW)
+        if not any(str(item.get("kind")) in stage1_cards
                    for item in session.action_items):
             return
         rows = derived_asset_rows(session.brief, session.stage_state)
@@ -3089,23 +3089,7 @@ class WorkbenchSessionStore:
             raise SessionCompleted("会话已完成，不能再推进。")
         if detail.status == "awaiting_human":
             raise ActionItemPending("会话停在人工待办上，请先提交决定。")
-        # 素材台账的起跑门槛（D7 修订 spec #279 §4.3）：**只剩导演台 r2v**。ref 路线的
-        # 素材集合改由阶段 1 派生（零素材起跑正是 #279 要解的死锁：没素材不能起跑 →
-        # 不起跑就没有词 → 没有词就生成不出素材）。r2v 的开场首帧必须是一张真实存在
-        # 的图，没有等效的自动派生，预上传在那里仍有正当理由。
-        #
-        # 判据不写成「ref 一律放行」：``route_uses_asset_ledger_fields`` 把 ref 与 r2v
-        # 混在同一个谓词里，将来若给 ref 重开预上传，那种写法会静默回归成「没有也能跑」。
-        # 也不按台账来源（``source``）判：那个字段回答「这件素材是谁提供的」，这条门槛
-        # 回答「哪条路线需要预置素材」——两个问题不同，合并会让 ref 的上传行触发一次
-        # 不该有的 asset_required。
-        if (route_uses_asset_ledger_fields(
-                mode=detail.brief.mode,
-                director_mode=detail.brief.director_mode)
-                and detail.brief.director_mode == "r2v"
-                and not any(ref.kind == KIND_PICTURE for ref in detail.brief.refs)):
-            raise AssetRequired(
-                "先上传参考素材：导演台 r2v 至少要有一张 Picture 才能起跑。")
+
 
     def session_directory(self, session_id: str) -> Path:
         """会话目录（执行器要在旁边写 ``active-job.json``）。"""
@@ -3291,7 +3275,7 @@ class WorkbenchSessionStore:
 
         放行返回 ``None``，拒绝抛 ``AssetLocked``（409）。四档判据：
 
-        - 还没起跑（或这条路线没有台账）：放行——导演台 r2v 的预上传仍走这里；
+        - 还没起跑（created）：放行——API 层的普通上传仍可用（台账路线 UI 不给入口）；
         - **Picture 一律拒**：交图只能走素材待办卡，那条路会置校对键并触发读图校对；
           从这里进来的图没人校过，写进台账就是一条「有 ``asset_id``、却不守信」的行
           （spec §12：ref 的上传口只负责循环之后的视频/音频补交）；
@@ -3656,8 +3640,10 @@ class WorkbenchSessionStore:
 
         四道判据都在会话锁内跑：位置锁（#282）、语义名唯一、同一份内容不重复登记
         （``asset_duplicate``）与容量 9/3/3/12。**每一次放行的登记都新增一行**——
-        起跑后的 Picture 由位置锁直接拒（交图走素材待办卡），能走到这里的是公开的
-        两档：起跑前的预上传（导演台 r2v）与循环结束后的视频/音频补交。
+        起跑后的 Picture 由位置锁直接拒（交图走素材待办卡）；能走到这里的只有
+        created 状态下的普通上传（API 仍允许，UI 对台账路线不再摆上传框）与
+        循环结束后的视频/音频补交。阶段 1 收尾的派生会整段替换 Picture 行，
+        预上传的旧 Picture 不会沿用到素材循环。
         """
         self._asset_position_lock(session, ledger, asset_kind)
         if any(str(entry["name"]) == semantic_name for entry in ledger):
@@ -3939,7 +3925,6 @@ __all__ = [
     "Asset", "AssetTooLarge",
     "AssetDuplicate", "AssetImageInvalid", "AssetLocked", "AssetNameInvalid",
     "AssetReopenUnsupported", "AssetNotReopenable", "AssetReplaceUnsupported",
-    "AssetRequired",
     "ASSET_PROMPT_KIND", "ASSET_LEDGER_STATUS_PASSED", "ASSET_PROOFREAD_KEY",
     "asset_prompt_name", "parse_asset_prompt", "asset_restore_candidate",
     "ASSET_LEDGER_STATUS_PENDING", "ASSET_LEDGER_STATUS_REGISTERED",

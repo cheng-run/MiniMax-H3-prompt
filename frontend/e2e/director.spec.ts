@@ -249,17 +249,7 @@ function buildR2vVideos(outDir: string): { export: number; total: number } {
   return JSON.parse(stdout.trim()) as { export: number; total: number }
 }
 
-async function uploadR2vReference(
-  page: import('@playwright/test').Page,
-  name: string,
-  filename: string,
-  seed: number,
-): Promise<void> {
-  await page.locator('#asset-semantic-name').fill(name)
-  await page.locator('#asset-upload').setInputFiles(r2vPng(seed, filename))
-}
-
-test('导演台 r2v：台账素材 → 素材循环（被拒重开）→ 规划/打包 → 段视频 → 交付', async ({
+test('导演台 r2v：零素材起跑 → 派生台账 → 素材循环（被拒重开）→ 规划/打包 → 段视频 → 交付', async ({
   page,
 }, testInfo) => {
   // 素材循环 + 规划 + 打包 + 交付，比单页交互长得多。
@@ -268,7 +258,7 @@ test('导演台 r2v：台账素材 → 素材循环（被拒重开）→ 规划/
   const frames = buildR2vVideos(outDir)
   expect(frames.total).toBe(frames.export)
 
-  // --- 建会话：零素材可以建，起不来（台账起跑闸门）---
+  // --- 建会话：零素材直接起跑（2026-12-17 修正：与 ref 同口径，不再预上传）---
   await page.goto('/')
   await page.getByRole('button', { name: '新建会话' }).click()
   await page.locator('textarea[name="plot"]').fill('E2E 导演台 r2v 参考素材闭环')
@@ -286,24 +276,22 @@ test('导演台 r2v：台账素材 → 素材循环（被拒重开）→ 规划/
   // 起步澄清（#339）：桩管线也会问，面板展开后跳过，创建照旧一步到位。
   await skipClarifications(page)
   await expect(page).toHaveURL(/\/sessions\/.+/)
-  await expect(page.getByRole('button', { name: '开始' })).toBeVisible({ timeout: 20_000 })
 
-  // --- 素材：语义名必填、编号按上传序（r2v 与 ref 同一份界面）---
+  // --- 素材分区：起跑前后都不该出现预上传框（旧方案已废弃）---
   await page.getByRole('tab', { name: '素材' }).click()
-  await uploadR2vReference(page, '橘猫', 'cat.png', 11)
-  await expect(page.locator('.asset-list .asset')).toHaveCount(1)
-  await uploadR2vReference(page, '台灯', 'lamp.png', 12)
-  await expect(page.locator('.asset-list')).toContainText('picture 2')
+  await expect(page.locator('#asset-semantic-name')).toHaveCount(0)
+  await expect(page.locator('#asset-upload')).toHaveCount(0)
 
-  // --- 起跑 → 阶段 1 通过 → **直接进素材循环**（不挂开场首帧待办）---
-  await page.getByRole('tab', { name: '概览与进度' }).click()
-  await page.getByRole('button', { name: '开始' }).click()
-  await expect(page.getByText('等待人工').first()).toBeVisible({ timeout: 30_000 })
+  // --- 统一主干两卡：镜头审 → 词终审 → 派生素材清单直接进素材循环（无开场首帧待办）---
   await page.getByRole('tab', { name: '审查与待办' }).click()
-  await expect(page.getByText('分场剧本（桩管线第 1 稿）')).toBeVisible()
-  await page.getByRole('button', { name: '通过' }).click()
+  const shotApprove = page.getByRole('button', { name: '通过，开始逐镜写词' })
+  await expect(shotApprove).toBeVisible({ timeout: 30_000 })
+  await shotApprove.click()
+  const promptApprove = page.getByRole('button', { name: '通过，交付' })
+  await expect(promptApprove).toBeVisible({ timeout: 30_000 })
+  await promptApprove.click()
 
-  await expect(page.getByRole('heading', { name: /第 1 件素材图 · 橘猫/ })).toBeVisible({
+  await expect(page.getByRole('heading', { name: /第 1 件素材图 · 桩素材1/ })).toBeVisible({
     timeout: 30_000,
   })
   await expect(page.getByRole('heading', { name: '提交开场首帧' })).toHaveCount(0)
@@ -316,7 +304,7 @@ test('导演台 r2v：台账素材 → 素材循环（被拒重开）→ 规划/
   })
   await page.locator('#asset-image-file').setInputFiles(r2vPng(22, 'cat-try-2.png'))
   await page.getByRole('button', { name: '提交并校对' }).click()
-  await expect(page.getByRole('heading', { name: /第 2 件素材图 · 台灯/ })).toBeVisible({
+  await expect(page.getByRole('heading', { name: /第 2 件素材图 · 桩素材2/ })).toBeVisible({
     timeout: 30_000,
   })
   await page.locator('#asset-image-file').setInputFiles(r2vPng(23, 'lamp-try-1.png'))
@@ -326,7 +314,9 @@ test('导演台 r2v：台账素材 → 素材循环（被拒重开）→ 规划/
   await page.getByRole('tab', { name: '分段' }).click()
   await expect(page.getByText('已通过 0 / 总数 1')).toBeVisible({ timeout: 60_000 })
   await expect(page.locator('[data-segment-index="1"]')).toContainText('等待交视频')
-  await expect(page.locator('[data-segment-index="1"] [data-segment-assets]')).toContainText('橘猫')
+  await expect(page.locator('[data-segment-index="1"] [data-segment-assets]')).toContainText(
+    '桩素材1',
+  )
   // 只读：段表里没有任何手填素材的入口。
   await expect(
     page

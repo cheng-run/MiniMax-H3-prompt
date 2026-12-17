@@ -79,7 +79,7 @@ Preconditions:
 
 ## Gotchas
 
-- 零素材即可起跑是 ref 与 r2v 的区别：ref 的阶段 1 会派生素材清单，不需要预传带语义名的素材。不要给 ref 用户路径加上「先上传素材」一步。
+- ref 与导演台 r2v 同口径零素材即可起跑：两者阶段 1 都会派生素材清单，不需要预传带语义名的素材。不要给 ref 或 r2v 用户路径加上「先上传素材」一步。
 - `asset_image` 待办只收 `asset_id`（或 `decision` 为 `abandon_asset` / `reword_reroll` / `reroll` / `accept_image_facts` / `keep_description` / `restore_prompt` 等）；它不接受 `revisions` / `frames` / `video_asset_id`。交给它的图是不带语义名的「生成结果」；带语义名上传的是参考素材台账行，不是这里的交图。
 - 校对不通过只重开同一件的待办、不改词；下一轮要用新的真实图再交。`abandon_asset` 是放弃出口（会再确认）。
 - 段视频待办收的是 `video_asset_id`（helper `--video-asset-id`），不是 `asset_id`；每段视频要有真实可播放时长，时长与段表不符会被技术闸门拒（`segment_video_invalid`）。段的时长/数量以 `detail.segments` 为准，不是常数。

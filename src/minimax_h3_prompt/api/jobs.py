@@ -1448,10 +1448,10 @@ class JobRunner:
         #279 只说「换一张图限定在循环内（同一件重开、该行退回未定稿）」，没给触发
         形状；这里与段级「换一段」同构，开一条同样形状的端点。
 
-        三道时间/路线判据：只对 ref（导演台 r2v 的件是用户起跑前传的参考图，换掉它
-        就是推翻已经按它写好的资产图词，它的循环形态本次不动）、只在素材循环没走完
-        时、只对已经定稿的行。留下 ``round``：它不是「第几轮交图」，是「这份词被打回
-        改过几版」，重开不改写正文（``_execute_asset_write`` 见 round > 0 只重开卡片）。
+        三道时间/路线判据：只对 ref（导演台 r2v 的循环内换图走的是 #434 的素材替换
+        端点，不走这里的打回重交）、只在素材循环没走完时、只对已经定稿的行。留下
+        ``round``：它不是「第几轮交图」，是「这份词被打回改过几版」，重开不改写正文
+        （``_execute_asset_write`` 见 round > 0 只重开卡片）。
 
         退回 ``pending`` 而不是 ``registered``：这一行此刻没有可信的图，用户重新交的
         那张要走完整的读图校对。
@@ -1575,8 +1575,8 @@ class JobRunner:
         2. 会话已起跑且素材循环已走完（``_asset_step_of`` 不是 ``done`` 时
            指路去素材卡换图：循环内换图走 ``reopen_asset``，包与段词还没落盘，
            替换只会把后来的写段喂错正本）；
-        3. 目标行存在、是 Picture 且已定稿（``passed``）。r2v 上传行初始是
-           ``registered``，素材循环走完后被 ``_settle_asset`` 置 ``passed``；
+        3. 目标行存在、是 Picture 且已定稿（``passed``）。r2v 的派生行初始是
+           ``pending``，素材循环交图校对走完后被 ``_settle_asset`` 置 ``passed``；
            未定稿回 ``asset_replace_unsupported`` 并点名当前状态；
         4. 同内容不是替换：新件哈希与现行 ``sha256`` 相同回 422 并点名语义名，
            因为「换了个一模一样的图」只会触发无谓的废段与重打。
@@ -2651,8 +2651,8 @@ class JobRunner:
                         # **派生行**的正本来自这里（D7 修订 #279）：派生时 ``asset_id``
                         # 是空的，而段规划、注入卡要按编号取文件、还要核对 SHA256
                         # （CONTEXT.md「素材台账」记哈希的理由是文件名可变引用）。
-                        # 上传行（导演台 r2v）**不动**：它的正本是用户起跑前传的原图，
-                        # 不是素材循环里交回的校对图（#268 的打包据此挂开场图）。
+                        # 非派生行（历史预上传行）**不动**：它已有用户给的原图正本；
+                        # 派生行则把交回的正本写进 asset_id/sha256，打包据此挂参考图。
                         if (str(current_entry.get("source") or "")
                                 == ASSET_LEDGER_SOURCE_DERIVED):
                             current_entry["asset_id"] = submitted
@@ -4513,7 +4513,7 @@ class JobRunner:
         finally:
             await asyncio.to_thread(self._cleanup, session_id, job_id)
 
-    def _ref_brief(self, session: Any, *, passed_only: bool = True) -> Any:
+    def _ref_brief(self, session: Any) -> Any:
         """执行器交给管线的 Brief：走台账的会话的 ``refs`` 从**素材台账**现造（D7 §5.3 / §10）。
 
         工作台的参考素材不在 brief 文件里——创建口不收 refs，台账才是唯一真源
@@ -4533,21 +4533,15 @@ class JobRunner:
         只收**已定稿**（``status == passed``）的行（D7 修订 #279）：台账里还有 ``pending``
         （刚派生、没交回）与 ``abandoned``（已放弃）两种没有正本的行，把它们塞进 refs
         会让段内子集算出一格没有图的槽——而下游看不出那一格本来就该是空的。
-
-        ``passed_only=False`` 只给 r2v 的阶段 1 用：那时它的台账还是用户上传建立的一批
-        ``registered`` 行（素材循环尚未开始），按「已定稿」过滤会把它们全滤掉。派生行
-        不会出现在 r2v 上（``brief.is_ref`` 才派生），所以放宽这一档不会漏进没图的槽。
-        **已放弃的行在放宽这一档里也一律不收**（#282）：它是循环里当场做出的「这一件没有
-        图」的决定，与「还没交」不是一回事——重跑阶段 1 也不该把死掉的件重新塞回 refs。
+        **已放弃的行也一律不收**（#282）：它是循环里当场做出的「这一件没有图」的决定，
+        与「还没交」不是一回事——重跑阶段 1 也不该把死掉的件重新塞回 refs。
         """
         if not route_uses_asset_ledger(session.brief):
             return session.brief
         pictures = sorted(
             (entry for entry in session.asset_ledger
              if (str(entry.get("kind")) == KIND_PICTURE
-                 and entry.get("status") != ASSET_LEDGER_STATUS_ABANDONED
-                 and (not passed_only
-                      or entry.get("status") == ASSET_LEDGER_STATUS_PASSED))),
+                 and entry.get("status") == ASSET_LEDGER_STATUS_PASSED)),
             key=lambda entry: int(entry["number"]))
         from ..brief_parser import RefItem
 
@@ -4557,23 +4551,18 @@ class JobRunner:
             for entry in pictures])
 
     def _stage1_brief(self, session: Any) -> Any:
-        """阶段 1 交给管线的 Brief：**ref 路线不注入 refs**（D7 修订 #279 §台账与进度）。
+        """阶段 1 交给管线的 Brief：**任何路线都不注入台账 refs**。
 
-        为什么必须分开：``generation.ref_asset_registry`` 有一条「``brief.refs`` 非空就以
-        用户登记为准」的支路，而它排在 ``route_emits_asset_prompts`` 守卫**之前**。阶段 1
-        一旦拿到注入的 refs，编号、名字、顺序就全由台账决定、设计师清单被彻底绕过——
-        素材集合又回到「用户预置」，正是 #279 要拆的那个死锁。四个阶段 1 执行点（真实/桩
-        × 首跑/修订重跑）都必须走这里：漏掉修订那两处，「审查后改一句」会重新吃回注入
-        refs，而首跑路径的用例全绿。
-
-        r2v 仍按台账注入（#279「导演台不动」）：它的素材是用户上传的，阶段 1 必须按那些
-        语义名写词，否则素材循环按名字取不到词。
+        为什么：``generation.ref_asset_registry`` 有一条「``brief.refs`` 非空就以用户登记
+        为准」的支路，而它排在 ``route_emits_asset_prompts`` 守卫**之前**。阶段 1 一旦
+        拿到注入的 refs，编号、名字、顺序就全由台账决定、设计师清单被彻底绕过——素材
+        集合又回到「用户预置」，正是 #279 要拆的那个死锁。导演台 r2v 与 ref 同口径
+        （2026-12-17 修正，废弃起跑前预上传）：零素材起跑，资产清单由阶段 1 自己派生，
+        所以 r2v 阶段 1 也不得吃回台账 refs。四个阶段 1 执行点（真实/桩 × 首跑/修订
+        重跑）都必须走这里：漏掉修订那两处，「审查后改一句」会重新吃回注入 refs，而
+        首跑路径的用例全绿。
         """
-        if session.brief.is_ref:
-            return session.brief
-        # r2v 的阶段 1 还没跑素材循环，台账里是上传建立的 registered 行——这一档不能按
-        # 「已定稿」过滤，否则阶段 1 一件素材都看不到（#279 实测：r2v 桩闭环当场断）。
-        return self._ref_brief(session, passed_only=False)
+        return session.brief
 
     def _execute_stage1(self, session_id: str, job_id: str,
                         cancel_event: threading.Event) -> dict[str, Any]:
@@ -8060,20 +8049,6 @@ class JobRunner:
         session = load_session(self.store.session_directory(session_id))
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
-        # 导演台 r2v 上传参考素材语义名在阶段 1 收尾就核一遍（2026-12-17 实跑：设计师
-        # 给上传名加后缀，两卡都过了才在素材循环按名取词失败）；不通过不挂审查待办。
-        from ..generation import (
-            AssetPromptMissing,
-            require_reference_asset_prompt_names,
-        )
-        try:
-            require_reference_asset_prompt_names(
-                self._stage1_brief(session), stage_state)
-        except AssetPromptMissing as exc:
-            logger.warning(
-                "阶段 1 上传参考素材语义名未原样产出：%s / %s", session_id, job_id)
-            self._finish_failed(session_id, job_id, error_code(exc), str(exc))
-            return
         checkpoint_kind = self._mainstream_checkpoint_kind(session, stage_state)
         # 新主干检查点的 reason 呈现当门报告（#407）：风险列与阻断项必须在卡上看得见，
         # 不是只活在 state 里（前端按工单不变量不读 stage_state）。
@@ -8093,7 +8068,9 @@ class JobRunner:
         # 改创意后，阶段 1 会再跑一遍，清单可能改名/增减；跳过派生会让台账停在旧集合上，
         # 对账硬失败失效，错误退化成后面出词时「阶段 1 没有为「旧名」写提示词」。此刻
         # 审查待办还没批准、素材循环尚未开始，整段替换 Picture 行是安全的。
-        derive = session.brief.is_ref
+        # ref 与导演台 r2v 同口径（2026-12-17 修正）：阶段 1 派生素材清单，零素材起跑。
+        # 派生对账（清单 vs 资产图提示词）在落盘前跑，不合格就让阶段 1 失败点名。
+        derive = route_uses_asset_ledger(session.brief)
         derived_rows: list[dict[str, Any]] | None = None
         if derive:
             # 对账在落盘**之前**：清单与资产图词对不上是阶段 1 的结论不合格，整条

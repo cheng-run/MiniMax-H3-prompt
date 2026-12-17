@@ -228,24 +228,13 @@ def route_emits_asset_prompts(brief: Brief) -> bool:
     return is_ref_mode(brief.mode)
 
 
-def route_uses_asset_ledger_fields(*, mode: str, director_mode: str) -> bool:
-    """``route_uses_asset_ledger`` 的字段形态：给只拿得到 DTO（``BriefOut``）的调用点用。
-
-    判据仍只住 ``route_uses_asset_ledger``：两处各写一份路线名单时，加一条路线就会出现
-    「上传口放行、起跑闸门不放行」这种只在一侧生效的半接线。
-    """
-    if is_director_mode(mode):
-        return director_mode == "r2v"
-    return is_ref_mode(mode)
-
-
 def route_uses_asset_ledger(brief: Brief) -> bool:
     """该 brief 的参考素材是否登记在**素材台账**里（D7 §4 / D8 §8.1）。
 
     判据的**唯一真源**：``ref`` 整条路线，加上导演台的 ``r2v``——后者用 ``<Picture N>``
-    指称上传的素材，开场图也来自台账。导演台的 t2v/i2v/fl2v 没有参考素材，一句
-    ``is_ref or is_director`` 会把这些模式一起放行：起跑闸门要求先传图、上传口接受
-    语义名、素材循环凭空多跑几轮——每一处都会把「没有台账」这件事写反。
+    指称阶段 1 派生的参考素材，开场图也来自台账。导演台的 t2v/i2v/fl2v 没有参考素材，
+    一句 ``is_ref or is_director`` 会把这些模式一起放行：上传口接受语义名、素材循环
+    凭空多跑几轮——每一处都会把「没有台账」这件事写反。
 
     ``ref`` 专属的行为（段循环的「只换视频」、段内子集算法那条路线）**不从**这里派生：
     导演台有自己的段循环与子集口径，混用会让两条产物形状错位。
@@ -308,9 +297,10 @@ def shot_prompt_frame_variant(brief: Brief | None) -> str:
 def brief_uses_refs(brief: Brief) -> bool:
     """该 brief 是否需要参考图：ref 模式（角色/场景）、帧变体（首/尾帧锚点）或导演台 r2v。
 
-    导演台 r2v 的参考图在阶段 1 由素材台账注入 ``brief.refs``（语义名＝台账唯一对号键）；
-    漏掉它会让制作人/设计师看不到用户上传的语义名，自造另一套资产名，素材循环随后
-    按名字取词硬失败（2026-12-17 director-r2v 实跑：AssetPromptMissing「虚构科技公司CEO」）。
+    工作台导演台 r2v 的素材与 ref 同口径由阶段 1 派生（零素材起跑），阶段 1 不注入
+    台账 refs；``brief.refs`` 非空只出现在 CLI 文件流程/直接构造的 Brief 上。保留 r2v
+    这一支让那两条入口的参考资产块仍可见（2026-12-17 director-r2v 实跑曾因不可见
+    出现 AssetPromptMissing）。
     """
     if is_director_mode(brief.mode):
         return brief.director_mode == "r2v"

@@ -186,13 +186,19 @@ def test_semantic_name_is_still_rejected_off_the_ledger_routes(tmp_path):
         _assert_problem(resp, 422, "asset_name_invalid")
 
 
-def test_r2v_requires_one_picture_before_starting(tmp_path):
-    """零素材起跑被挡在 409：r2v 的开场图来自台账，没有图就没有可写的闭包。"""
+def test_r2v_starts_with_zero_pictures_like_ref(tmp_path, monkeypatch):
+    """零素材起跑（2026-12-17 修正）：r2v 的素材集合由阶段 1 派生，不再预上传。"""
+    from minimax_h3_prompt.graph import pipeline
+
+    monkeypatch.setattr(
+        pipeline, "run_stage1",
+        lambda brief, config, **kwargs: ({}, None, None))
     client = _client(tmp_path)
     session_id = _create(client)["session_id"]
 
     started = client.post(f"/api/v1/sessions/{session_id}/jobs")
-    _assert_problem(started, 409, "asset_required")
+    assert started.status_code == 202, started.text
+    assert started.json()["kind"] == "advance"
 
 
 def test_r2v_ledger_locks_once_the_session_starts(tmp_path):

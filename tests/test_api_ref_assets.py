@@ -626,8 +626,17 @@ def test_ref_session_starts_with_zero_pictures(tmp_path, monkeypatch):
     assert resp.json()["kind"] == "advance"
 
 
-def test_director_r2v_still_requires_a_picture_to_start(tmp_path):
-    """导演台 r2v 不动（#279「路线差异」）：开场首帧必须是真实存在的图，没有等效派生。"""
+def test_director_r2v_starts_with_zero_pictures(tmp_path, monkeypatch):
+    """导演台 r2v 与 ref 同口径（2026-12-17 修正）：零素材起跑，清单由阶段 1 派生。
+
+    旧判据要求「先上传一张 Picture」是已废弃的预上传方案；它让 r2v 在阶段 1 之前就
+    被 409 拦住，与 ref 的派生口径相反。这里只钉起跑闸门放行（job 被受理）。
+    """
+    from minimax_h3_prompt.graph import pipeline
+
+    monkeypatch.setattr(
+        pipeline, "run_stage1",
+        lambda brief, config, **kwargs: ({}, None, None))
     client = _client(tmp_path)
     created = client.post("/api/v1/sessions", json={
         "mode": "director", "variant": "T2VA", "duration": 4.0,
@@ -638,9 +647,8 @@ def test_director_r2v_still_requires_a_picture_to_start(tmp_path):
 
     resp = client.post(f"/api/v1/sessions/{session_id}/jobs")
 
-    body = _assert_problem(resp, 409, "asset_required")
-    assert "素材" in body["detail"]
-    assert client.get(f"/api/v1/sessions/{session_id}").json()["status"] == "created"
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["kind"] == "advance"
 
 
 def test_ref_session_without_pictures_can_still_be_created(tmp_path):

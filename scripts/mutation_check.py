@@ -74,12 +74,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "ref_stage1_brief_injects_ledger_refs",
         "src/minimax_h3_prompt/api/jobs.py",
-        "        if session.brief.is_ref:\n"
-        "            return session.brief\n"
-        "        # r2v 的阶段 1 还没跑素材循环",
-        "        if session.brief.is_ref:\n"
-        "            return self._ref_brief(session, passed_only=False)\n"
-        "        # r2v 的阶段 1 还没跑素材循环",
+        "        return session.brief\n"
+        "\n    def _execute_stage1",
+        "        return self._ref_brief(session)\n"
+        "\n    def _execute_stage1",
         ("tests/test_api_asset_loop.py::"
          "test_ref_stage1_never_sees_the_ledger_as_brief_refs",),
         "阶段 1 拿回注入的 refs ＝ ``ref_asset_registry`` 走「用户登记为准」，"
@@ -2123,7 +2121,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "asset_manifest_derived_only_once",
         "src/minimax_h3_prompt/api/jobs.py",
-        "        derive = session.brief.is_ref",
+        "        derive = route_uses_asset_ledger(session.brief)",
         "        derive = (not session.asset_manifest_derived) and session.brief.is_ref",
         ("tests/test_api_ref_assets.py::"
          "test_revise_reruns_stage1_and_the_ledger_follows_the_new_manifest",),
@@ -2155,18 +2153,28 @@ MUTATIONS: tuple[Mutation, ...] = (
         "重放不补读图模型名＝刷新一次，校对结论那一行的模型就退回「未知」（#292）",
     ),
     Mutation(
-        "ref_brief_not_wired",
+        "r2v_stage1_derivation_skipped",
         "src/minimax_h3_prompt/api/jobs.py",
-        "        if session.brief.is_ref:\n"
-        "            return session.brief\n"
-        "        # r2v 的阶段 1 还没跑素材循环",
-        "        if False:\n"
-        "            return session.brief\n"
-        "        # r2v 的阶段 1 还没跑素材循环",
-        ("tests/test_api_asset_loop.py::"
-         "test_ref_stage1_never_sees_the_ledger_as_brief_refs",),
-        "阶段 1 把台账注入 refs＝``ref_asset_registry`` 走「用户登记为准」那支、"
-        "设计师清单被绕过，素材集合回到用户预置（#279，spec §台账与进度）",
+        "        derive = route_uses_asset_ledger(session.brief)\n",
+        "        derive = session.brief.is_ref\n",
+        ("tests/test_api_fake_pipeline_director_r2v.py::"
+         "test_fake_r2v_asset_manifest_mismatch_fails_stage1_before_review",),
+        "r2v 阶段 1 收尾不派生素材清单＝对账在阶段 1 收尾不跑、审查卡照常挂出"
+        "（闭环会靠后续入口补派生，但阶段 1 硬失败的契约已被绕开；2026-12-17 修正："
+        "r2v 与 ref 同口径零素材起跑）",
+    ),
+    Mutation(
+        "r2v_zero_start_gate_reintroduced",
+        "src/minimax_h3_prompt/workbench_store.py",
+        "    def ensure_can_advance(self, detail: SessionDetail) -> None:\n"
+        "        \"\"\"推进前的闸门（#217 的作业入口复用这一处判定）。\"\"\"\n",
+        "    def ensure_can_advance(self, detail: SessionDetail) -> None:\n"
+        "        \"\"\"推进前的闸门（#217 的作业入口复用这一处判定）。\"\"\"\n"
+        "        if detail.brief.director_mode == \"r2v\" and not detail.brief.refs:\n"
+        "            raise ActionItemPending(\"变异：零素材 r2v 仍被挡\")\n",
+        ("tests/test_api_ref_assets.py::"
+         "test_director_r2v_starts_with_zero_pictures",),
+        "把 r2v 起跑门槛加回去＝零素材 r2v 又被 409 拦在阶段 1 之前（已废弃的预上传方案）",
     ),
     Mutation(
         "film_injection_card_never_written",
@@ -5017,34 +5025,6 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::shot_first_frame_prompt 也在镜头表分区显示，不与逐镜词互相冒充",),
         "逐镜首帧词 kind 不在镜头表分区＝用户看不到每镜首帧生图词，产物分区守卫必须咬住（2026-12-16）",
         runner="vitest",
-    ),
-    Mutation(
-        "r2v_semantic_name_check_missing_returns_silently",
-        # 阶段 1 收尾校上传语义名的异常分支被短路＝设计师加后缀也能一路走到素材循环。
-        "src/minimax_h3_prompt/generation.py",
-        "    if not missing:\n        return\n    raise AssetPromptMissing(\n",
-        "    if not missing or True:  # 变异：缺失上传语义名也不报（2026-12-17）\n"
-        "        return\n    raise AssetPromptMissing(\n",
-        ("tests/test_director_prompts.py"
-         "::test_r2v_reference_asset_prompt_names_must_match_uploaded_names_exactly",),
-        "阶段 1 收尾不报上传语义名缺失＝素材循环才 AssetPromptMissing、两卡白过——"
-        "「阶段 1 收尾硬校验并点名缺失/现有」这条守卫必须咬住（2026-12-17）",
-    ),
-    Mutation(
-        "r2v_semantic_name_check_not_wired_into_stage1_finish",
-        # 校验函数在、但收尾不调用＝规则在、接线不在（阶段 1 照样挂审查卡）。
-        "src/minimax_h3_prompt/api/jobs.py",
-        "        try:\n"
-        "            require_reference_asset_prompt_names(\n"
-        "                self._stage1_brief(session), stage_state)\n"
-        "        except AssetPromptMissing as exc:\n",
-        "        try:\n"
-        "            pass  # 变异：阶段 1 收尾跳过上传语义名校验（2026-12-17）\n"
-        "        except AssetPromptMissing as exc:\n",
-        ("tests/test_api_fake_pipeline_director_r2v.py"
-         "::test_fake_r2v_semantic_name_mismatch_fails_stage1_before_review",),
-        "收尾不调上传语义名校验＝两审查卡照挂、到素材循环才按名取词失败——"
-        "「阶段 1 收尾接线」这条守卫必须咬住（2026-12-17）",
     ),
     Mutation(
         "validator_only_line_start_shot_markers_counted",

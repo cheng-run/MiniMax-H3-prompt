@@ -46,8 +46,8 @@ RUNTIME = SimpleNamespace(
     director_comfy_output_root=lambda: Path("unused-comfy-output"),
 )
 ENV = "MINIMAX_FAKE_PIPELINE"
-CAT = "橘猫"
-LAMP = "台灯"
+CAT = "桩素材1"
+LAMP = "桩素材2"
 
 
 class _NoModel:
@@ -172,10 +172,9 @@ def test_fake_r2v_closed_loop_plans_budgets_packs_and_delivers(
             "canvas": {"width": 736, "height": 1280}})
         assert created.status_code == 201, created.text
         session_id = created.json()["session_id"]
-        registered_cat = _png(1)
-        _upload(client, session_id, registered_cat, "cat.png", name=CAT)
-        _upload(client, session_id, _png(2), "lamp.png", name=LAMP)
 
+        # 零素材起跑（2026-12-17 修正）：素材清单由阶段 1 派生，两件名字是桩名
+        # 桩素材1/桩素材2，不再需要起跑前上传。
         started = client.post(f"/api/v1/sessions/{session_id}/jobs")
         assert started.status_code == 202, started.text
         # #435 翻面（本棒 #438）：导演台 r2v 阶段 1 闸门改统一两卡（镜头审→
@@ -242,8 +241,8 @@ def test_fake_r2v_closed_loop_plans_budgets_packs_and_delivers(
             (1, CAT, 1)]
         assert detail["segments"][0]["segment_type"] == "opening"
 
-        # 3) 初始包已打好（打包照子集挂图）：挂上的是**台账里那张正本**，
-        #    而不是素材循环里用户交回的校对图——开场/参考图确实来自台账。
+        # 3) 初始包已打好（打包照子集挂图）：挂上的是素材循环里第 1 件定稿交回的
+        #    正本（第二轮 _png(12)，见 ``_drive_asset_loop_to_planning``）。
         pack_path = directory / "director" / "initial.mmxpack.zip"
         assert pack_path.is_file()
         import zipfile
@@ -252,7 +251,7 @@ def test_fake_r2v_closed_loop_plans_budgets_packs_and_delivers(
             names = archive.namelist()
             assert "asset_groups/01/Picture1.png" in names
             assert "asset_groups/01/Picture2.png" not in names
-            assert archive.read("asset_groups/01/Picture1.png") == registered_cat
+            assert archive.read("asset_groups/01/Picture1.png") == _png(12)
         assert any(item["kind"] == "director_pack"
                    for item in detail["artifacts"])
 
@@ -299,15 +298,14 @@ def test_fake_r2v_closed_loop_plans_budgets_packs_and_delivers(
     assert "job.failed" not in types
 
 
-def test_fake_r2v_semantic_name_mismatch_fails_stage1_before_review(
+def test_fake_r2v_asset_manifest_mismatch_fails_stage1_before_review(
     fake_app, monkeypatch,
 ):
-    """导演台 r2v 上传语义名在阶段 1 收尾就硬失败，不等素材循环。
+    """r2v 派生清单与资产图词对不上时，阶段 1 收尾就硬失败，不等素材循环。
 
     ``MINIMAX_FAKE_ASSET_DROP=1`` 让出词节点漏掉第 1 件：两审查卡还没挂出，job 就该
-    以 AssetPromptMissing 失败并同时点名缺失（橘猫）与现有（台灯）。漏掉这道早校验
-    时，流程会照常挂镜头审卡，直到两卡批准后的素材循环才按名取词失败（2026-12-17
-    director-r2v 实跑同形）。
+    以 AssetPromptMissing 失败并同时点名清单里的两件（桩素材1/桩素材2）。派生台账
+    与对账是同一处，漏掉这道检查会照常挂审查卡，到素材循环才按名取词失败。
     """
     monkeypatch.setenv("MINIMAX_FAKE_ASSET_DROP", "1")
     app, root = fake_app
@@ -320,8 +318,6 @@ def test_fake_r2v_semantic_name_mismatch_fails_stage1_before_review(
             "canvas": {"width": 736, "height": 1280}})
         assert created.status_code == 201, created.text
         session_id = created.json()["session_id"]
-        _upload(client, session_id, _png(1), "cat.png", name=CAT)
-        _upload(client, session_id, _png(2), "lamp.png", name=LAMP)
         started = client.post(f"/api/v1/sessions/{session_id}/jobs")
         assert started.status_code == 202, started.text
         detail = _wait_until(
@@ -339,8 +335,8 @@ def test_fake_r2v_semantic_name_mismatch_fails_stage1_before_review(
         if line.strip()]
     failures = [event["payload"] for event in events
                 if event["type"] == "job.failed"]
-    assert failures, "语义名缺失没有落成 job.failed 事件"
+    assert failures, "清单对不上没有落成 job.failed 事件"
     text = failures[-1]["detail"]
-    assert CAT in text, "缺失的上传语义名要点名"
+    assert CAT in text, "缺失的那一件要点名"
     assert LAMP in text, "现有的提示词名也要点名"
-    assert "语义名" in text
+    assert "对不上" in text

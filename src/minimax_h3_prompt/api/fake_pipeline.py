@@ -277,21 +277,19 @@ def asset_reword_text(
     return f"{str(prompt).strip()}；把{aspects or '偏差部位'}的样子写得更具体（桩管线改词）"
 
 
-def _fake_assets(brief: Any, refs: list[Any]) -> list[tuple[int, str]]:
+def _fake_assets(brief: Any) -> list[tuple[int, str]]:
     """桩阶段 1 造出的资产：``(编号, 语义名)``，编号＝剧本出场序。
 
-    ref 路线的素材集合**由阶段 1 自己定**（D7 修订 #279）：件数取
-    ``MINIMAX_FAKE_ASSET_COUNT``，名字按编号起。r2v 仍按用户上传的 ``brief.refs``
-    造（它的台账本来就是上传建立的），不产资产图词的路线一件都不造。
+    走素材台账的路线（ref 与导演台 r2v）的素材集合**都由阶段 1 自己定**（D7 修订
+    #279；r2v 于 2026-12-17 对齐零素材起跑）：件数取 ``MINIMAX_FAKE_ASSET_COUNT``，
+    名字按编号起。不产资产图词的路线一件都不造。
     """
     from ..brief_parser import route_emits_asset_prompts
 
     if not route_emits_asset_prompts(brief):
         return []
-    if getattr(brief, "is_ref", False):
-        return [(number, f"桩素材{number}")
-                for number in range(1, fake_asset_count() + 1)]
-    return [(int(ref.picture), str(ref.name)) for ref in refs]
+    return [(number, f"桩素材{number}")
+            for number in range(1, fake_asset_count() + 1)]
 
 
 def _mainstream_shot_first_frame_bundles(
@@ -423,10 +421,9 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         if isinstance(entry, dict) and str(entry.get("text", "")).strip()
     ]
     round_no = len(revisions) + 1
-    refs = sorted(getattr(brief, "refs", ()) or (), key=lambda item: item.picture)
     from ..brief_parser import route_emits_asset_prompts
 
-    assets = _fake_assets(brief, refs)
+    assets = _fake_assets(brief)
     script_lines = [
         f"# 分场剧本（桩管线第 {round_no} 稿）",
         "",

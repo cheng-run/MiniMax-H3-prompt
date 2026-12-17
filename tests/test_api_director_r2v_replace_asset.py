@@ -50,8 +50,8 @@ RUNTIME = SimpleNamespace(
         width=736, height=1280, ref_max_size=864, ref_image_size="match"),
     director_comfy_output_root=lambda: Path("unused-comfy-output"),
 )
-CAT = "橘猫"
-LAMP = "台灯"
+CAT = "桩素材1"
+LAMP = "桩素材2"
 
 
 class _NoModel:
@@ -201,12 +201,15 @@ def test_r2v_asset_replace_invalidates_exactly_the_referencing_segments(
             "canvas": {"width": 736, "height": 1280}})
         assert created.status_code == 201, created.text
         session_id = created.json()["session_id"]
-        cat_original = _png(1)
-        cat = _upload(client, session_id, cat_original, "cat.png", name=CAT)
-        _upload(client, session_id, _png(2), "lamp.png", name=LAMP)
+        # 零素材起跑（2026-12-17 修正）：两件素材由阶段 1 派生（桩名 桩素材1/2），
+        # 素材循环第 1 件定稿交回的是 _png(12)（见 ``_drive_to_packed``）。
         detail = _drive_to_packed(client, session_id)
 
         directory = root / Path(session_id)
+        cat_original = _png(12)
+        cat = next(
+            row for row in load_session(directory).asset_ledger
+            if row["kind"] == "picture" and row["number"] == 1)
         plan = (directory / "director" / "plan.json")
         assert plan.is_file()
         for index in (1, 2, 3):

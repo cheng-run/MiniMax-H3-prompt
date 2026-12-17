@@ -1263,29 +1263,6 @@ class AssetPromptMissing(ValueError):
     """
 
 
-def require_reference_asset_prompt_names(
-    brief: Brief, state: Mapping[str, Any],
-) -> None:
-    """导演台 r2v 上传参考素材的语义名必须原样出现在阶段 1 资产图提示词名里。
-
-    为什么在阶段 1 收尾就验：2026-12-17 director-r2v 实跑，设计师给上传名
-    「虚构科技公司CEO」加了「_综合母版」后缀，两审查卡都过了才在素材循环按名
-    取词抛 AssetPromptMissing。这里用同一异常在阶段 1 收尾点名缺失/现有，别等
-    素材循环才炸；只约束导演台 r2v 的用户上传 refs（其他路线没有这份上传语义名）。
-    """
-    if not (brief.is_director and brief.director_mode == "r2v" and brief.refs):
-        return
-    produced = [variant.name for variant in asset_prompts_for(brief, state)]
-    present = set(produced)
-    missing = [ref.name for ref in brief.refs
-               if ref.name and ref.name not in present]
-    if not missing:
-        return
-    raise AssetPromptMissing(
-        f"阶段 1 的资产图提示词没有原样写全上传参考素材语义名：缺失 "
-        f"{'、'.join(missing)}；现有 {'、'.join(produced) or '无'}。"
-        "请按上传语义名原样产出资产清单与资产图提示词，不得加后缀或改名。")
-
 
 def asset_prompt_for(
     brief: Brief, state: Mapping[str, Any], name: str,
@@ -1607,7 +1584,7 @@ __all__ = [
     "is_retired_image_family", "image_canvas_size", "frame_canvas_size",
     "composition_set", "composition_hint", "canvas_family", "canvas_display",
     "RatioPreset", "CANVAS_RATIO_PRESETS",
-    "asset_prompts_for", "require_reference_asset_prompt_names",
+    "asset_prompts_for",
     "fl2va_bundle_from_dict", "generation_directory",
     "merge_single_frame_rerun",
     "ref_asset_registry", "derived_asset_registry", "asset_image_models",

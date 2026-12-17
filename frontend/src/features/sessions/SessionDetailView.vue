@@ -345,9 +345,15 @@ function gotoPending(): void {
 }
 
 // 素材分区的三态（#283）：清单还没派生 / 循环里逐件交 / 循环走完。判据全是快照事实，
-// 不新增业务状态——`stage1_review` 待办与派生落行是同一次写入（#279），它出现即
-// 「清单已派生」；剩下的只看台账还有没有既没定稿也没放弃的 Picture。
+// 不新增业务状态——阶段 1 审查待办（旧链 `stage1_review` 或统一主干两张卡）与派生落行
+// 是同一次写入（#279），它出现即「清单已派生」；剩下的只看台账还有没有既没定稿也没
+// 放弃的 Picture。r2v 与 ref 同口径（2026-12-17 修正），两路线共用这一份判据。
 // 「空台账 + 未派生」与「本片确实 0 件」因此能分开（#279 的唯一分界）。
+const STAGE1_REVIEW_KINDS = new Set([
+  'stage1_review',
+  'mainstream_shot_review',
+  'mainstream_prompt_review',
+])
 const assetPhase = computed<'created' | 'asset_loop' | 'after'>(() => {
   const detail = data.value
   if (!detail || detail.status === 'created') {
@@ -355,7 +361,8 @@ const assetPhase = computed<'created' | 'asset_loop' | 'after'>(() => {
   }
   const refs = detail.brief.refs ?? []
   const derived =
-    refs.length > 0 || (detail.action_items ?? []).some((item) => item.kind === 'stage1_review')
+    refs.length > 0 ||
+    (detail.action_items ?? []).some((item) => STAGE1_REVIEW_KINDS.has(item.kind))
   if (!derived) {
     return 'created'
   }

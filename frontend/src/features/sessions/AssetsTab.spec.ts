@@ -484,25 +484,77 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
   })
 })
 
-describe('AssetsTab 导演台 r2v：复用 ref 的台账界面（#268）', () => {
-  it('r2v 显示语义名输入与容量条，列表按台账渲染', async () => {
+describe('AssetsTab 导演台 r2v：与 ref 同口径的派生台账（2026-12-17 修正）', () => {
+  it('created：零素材即可起跑，没有上传框/语义名/容量条，只给阶段 1 派生引导', async () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
         mode: 'director',
         directorMode: 'r2v',
         status: 'created',
+        phase: 'created',
         capacity: CAPACITY,
-        assets: [makeAsset({ name: '橘猫.png' })],
-        refs: [makeRef({ number: 1 })],
+        assets: [],
+        refs: [],
       },
     })
     await settle()
 
-    expect(wrapper.find('input[name="name"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assets-guidance"]').text()).toContain(
+      '阶段 1 完成后这里会列出本片需要的',
+    )
+    expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+    expect(wrapper.find('input[name="name"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="参考素材容量"]').exists()).toBe(false)
+  })
+
+  it('asset_loop：列出阶段 1 派生的行，当前件指到待办卡，不摆上传与删除', async () => {
+    const wrapper = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        mode: 'director',
+        directorMode: 'r2v',
+        status: 'awaiting_human',
+        phase: 'asset_loop',
+        currentNumber: 1,
+        capacity: CAPACITY,
+        assets: [],
+        refs: [derivedRef(1, '桩素材1'), derivedRef(2, '桩素材2')],
+      },
+    })
+    await settle()
+
+    expect(wrapper.find('input[type="file"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="参考素材容量"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('橘猫')
-    expect(wrapper.text()).toContain('picture 1')
+    const rows = wrapper.findAll('.asset-list .asset')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('桩素材1')
+    expect(rows[0]!.attributes('data-current')).toBe('true')
+    expect(rows[0]!.text()).toContain('正在等你交图')
+    expect(rows[1]!.text()).toContain('picture 2')
+    expect(wrapper.findAll('button').some((button) => button.text().includes('删除'))).toBe(false)
+    expect(wrapper.findAll('button').some((button) => button.text().includes('替换素材'))).toBe(
+      false,
+    )
+  })
+
+  it('after 零素材：说明本片没有参考素材', async () => {
+    const wrapper = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        mode: 'director',
+        directorMode: 'r2v',
+        status: 'running',
+        phase: 'after',
+        capacity: CAPACITY,
+        assets: [],
+        refs: [],
+      },
+    })
+    await settle()
+
+    expect(wrapper.find('[data-testid="assets-summary"]').text()).toContain('本片没有参考素材')
+    expect(wrapper.text()).not.toContain('本会话还没有素材')
   })
 
   it('t2v/i2v/fl2v 没有台账：不显示语义名输入与容量条', async () => {
@@ -526,36 +578,7 @@ describe('AssetsTab 导演台 r2v：复用 ref 的台账界面（#268）', () =>
   })
 })
 
-describe('AssetsTab r2v 上传（起跑前登记，形态不变）', () => {
-  it('按台账显示语义名/类型/编号，上传成功后通知刷新', async () => {
-    server.use(
-      http.post(uploadUrl, () =>
-        HttpResponse.json(makeAsset({ name: '橘猫.png' }), { status: 201 }),
-      ),
-    )
-    const wrapper = mount(AssetsTab, {
-      props: {
-        sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
-        status: 'created',
-        assets: [makeAsset({ name: '橘猫.png' })],
-        refs: [makeRef({ number: 2 })],
-      },
-    })
-    await wrapper.find('input[name="name"]').setValue('橘猫')
-    const input = wrapper.find('input[type="file"]')
-    const file = new File([new Uint8Array([1, 2, 3])], '橘猫.png', { type: 'image/png' })
-    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
-    await input.trigger('change')
-    await settle()
-
-    expect(wrapper.emitted('refresh')).toHaveLength(1)
-    // 列表用台账的名字与编号，不是上传文件名。
-    expect(wrapper.text()).toContain('橘猫')
-    expect(wrapper.text()).toContain('picture 2')
-  })
-
+describe('AssetsTab 上传客户端（语义名随 multipart 发出）', () => {
   it('语义名随 multipart 一起发出（FormData 层）', async () => {
     // jsdom 的 FormData 与 Node fetch 的 undici 不是同一个实现，请求体在 MSW 里读不
     // 出来；这里拦 fetch 直接看最终交给它的 FormData，判据仍在客户端行为上。
@@ -587,78 +610,6 @@ describe('AssetsTab r2v 上传（起跑前登记，形态不变）', () => {
     expect(bodies).toHaveLength(1)
     expect(bodies[0].get('name')).toBe('橘猫')
     expect((bodies[0].get('file') as File).name).toBe('橘猫.png')
-  })
-
-  it('语义名为空时不上传，直接提示', async () => {
-    let uploads = 0
-    server.use(
-      http.post(uploadUrl, () => {
-        uploads += 1
-        return HttpResponse.json(makeAsset(), { status: 201 })
-      }),
-    )
-    const wrapper = mount(AssetsTab, {
-      props: {
-        sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
-        status: 'created',
-        assets: [],
-        refs: [],
-      },
-    })
-    const input = wrapper.find('input[type="file"]')
-    const file = new File([new Uint8Array([1])], 'a.png', { type: 'image/png' })
-    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
-    await input.trigger('change')
-    await settle()
-
-    expect(uploads).toBe(0)
-    expect(wrapper.find('[role="alert"]').text()).toContain('语义名')
-  })
-
-  it('起跑后隐藏上传与删除，并说明原因（r2v 时间锁照旧）', async () => {
-    const wrapper = mount(AssetsTab, {
-      props: {
-        sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
-        status: 'running',
-        assets: [makeAsset()],
-        refs: [makeRef({ status: 'passed' })],
-      },
-    })
-
-    expect((wrapper.find('input[type="file"]').element as HTMLInputElement).disabled).toBe(true)
-    expect(wrapper.findAll('button').some((button) => button.text().includes('删除'))).toBe(false)
-    expect(wrapper.find('[data-testid="assets-locked"]').exists()).toBe(true)
-  })
-
-  it('删除调 DELETE 端点并通知父组件刷新', async () => {
-    let deletedUrl: string | null = null
-    server.use(
-      http.delete('http://localhost/api/v1/sessions/sess-1/assets/sess-1/aaaaaaaaaaaaaaaa', () => {
-        deletedUrl = 'called'
-        return new HttpResponse(null, { status: 204 })
-      }),
-    )
-    const wrapper = mount(AssetsTab, {
-      props: {
-        sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
-        status: 'created',
-        assets: [makeAsset()],
-        refs: [makeRef()],
-      },
-    })
-
-    const remove = wrapper.findAll('button').find((button) => button.text().includes('删除'))
-    await remove!.trigger('click')
-    await settle()
-
-    expect(deletedUrl).toBe('called')
-    expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 })
 

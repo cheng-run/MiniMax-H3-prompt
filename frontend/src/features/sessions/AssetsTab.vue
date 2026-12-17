@@ -20,13 +20,14 @@ import type { AssetPhase } from './refCapacity'
 
 // 素材分区（D4 spec §9 / D7 spec §4.2 / D7 修订 #279 / #283）。
 //
-// 三种形态共用这一块，但语义不同：
-// - 不走台账（base）：帧/素材上传，只增不删，不带语义名，没有容量条（D4-AC13 原样保留）。
-// - 导演台 r2v：起跑前由用户上传建立台账（#279「路线差异」），语义名输入与删除照旧。
-// - ref：素材集合由阶段 1 派生，上传发生在素材循环的待办卡上。这里是**只读台账**——
-//   三态分别回答「这片要几件、现在到哪一步、还差谁」，不提供改名改号入口（语义名与
-//   编号来自资产图词，改一个字符就会让分镜表标签对不上）。唯一的写操作是循环进行中
-//   对已定稿行的「换一张图」（#282）：打回这一件重交，语义名与编号仍然不动。
+// 两种形态共用这一块：
+// - 不走台账（base 与导演台 t2v/i2v/fl2v）：帧/素材上传，只增不删，不带语义名，没有
+//   容量条（D4-AC13 原样保留）。
+// - 走台账（ref 与导演台 r2v）：素材集合由阶段 1 派生，零素材起跑（2026-12-17 修正：
+//   r2v 与 ref 同口径，起跑前预上传方案已废弃）。这里是**只读台账**——三态分别回答
+//   「这片要几件、现在到哪一步、还差谁」，不提供改名改号入口（语义名与编号来自资产图
+//   词，改一个字符就会让分镜表标签对不上）。ref 的唯一写操作是循环进行中对已定稿行的
+//   「换一张图」（#282）；r2v 在循环走完后可「替换素材」（#434，同号换正本）。
 const props = withDefaults(
   defineProps<{
     sessionId: string
@@ -65,7 +66,6 @@ const usesLedger = computed(
   () => isRef.value || (props.mode === 'director' && props.directorMode === 'r2v'),
 )
 // 起跑锁（D7 §4.3 / #282 位置锁）：走台账的会话离开 created 后不能再增删参考素材。
-// ref 的上传改由循环里的待办卡负责，这个锁只影响 r2v 的删除与上传框。
 const locked = computed(() => usesLedger.value && props.status !== 'created')
 
 // phase 由父组件按快照算好传入（SessionDetailView 的 `assetPhase`）。子组件不再按行数
@@ -73,7 +73,7 @@ const locked = computed(() => usesLedger.value && props.status !== 'created')
 // `asset_manifest_derived` 才分开的那两态。空串＝父组件没给（base 不上台账）。
 const phase = computed<AssetPhase>(() => (props.phase === '' ? 'created' : props.phase))
 // created 态连容量条都不出现：那时台账还空着，「0/9」只会让人以为要自己凑够 9 张。
-const showLedger = computed(() => !isRef.value || phase.value !== 'created')
+const showLedger = computed(() => phase.value !== 'created')
 
 // 已放弃的行永远不会有正本（#279）：算进用量会让容量条凭空变红。
 const counted = computed(() => props.refs.filter((ref) => ref.status !== 'abandoned'))
@@ -85,7 +85,6 @@ const capacityHint = computed(() =>
   overRows.value.map((row) => `${row.label} ${row.used}/${row.cap}`).join('、'),
 )
 
-const semanticName = ref('')
 const uploading = ref(false)
 const uploadError = ref<string | null>(null)
 const deleting = ref<string | null>(null)
@@ -238,7 +237,7 @@ function statusText(item: RowView): string {
 }
 
 function isCurrent(item: RowView): boolean {
-  return isRef.value && item.number !== undefined && item.number === currentNumber.value
+  return usesLedger.value && item.number !== undefined && item.number === currentNumber.value
 }
 
 function errorMessage(error: unknown): string {
@@ -261,17 +260,10 @@ async function onFileChange(event: Event): Promise<void> {
   if (!file || uploading.value) {
     return
   }
-  const name = semanticName.value.trim()
-  if (usesLedger.value && name.length === 0) {
-    uploadError.value = '请先填语义名：参考素材按语义名登记，会话内不能重名。'
-    input.value = ''
-    return
-  }
   uploading.value = true
   uploadError.value = null
   try {
-    await uploadSessionAsset(props.sessionId, file, usesLedger.value ? name : undefined)
-    semanticName.value = ''
+    await uploadSessionAsset(props.sessionId, file)
     emit('refresh')
   } catch (error) {
     uploadError.value = errorMessage(error)
@@ -400,8 +392,9 @@ async function onReplaceFile(assetId: string, event: Event): Promise<void> {
   <section class="assets">
     <h2>素材</h2>
 
-    <!-- ref 三态（#283）：created 只给引导文案，没有上传框——起跑不需要先有素材。 -->
-    <template v-if="isRef">
+    <!-- 台账三态（#283 / 2026-12-17 r2v 同口径）：created 只给引导文案，没有上传框——
+         起跑不需要先有素材，r2v 与 ref 一样等阶段 1 派生清单。 -->
+    <template v-if="usesLedger">
       <p v-if="!showLedger" class="muted" data-testid="assets-guidance">
         起跑不需要先交图：阶段 1 完成后这里会列出本片需要的 N
         件参考素材（件数、语义名与编号都由流程定）。
@@ -434,9 +427,6 @@ async function onReplaceFile(assetId: string, event: Event): Promise<void> {
         </article>
       </template>
     </template>
-    <p v-else-if="usesLedger" class="muted">
-      参考素材（导演台 r2v）：语义名必填、会话内唯一；类型由内容判定，编号按同类上传序自动分配。
-    </p>
     <p v-else class="muted">图片可用作首/尾帧；视频与音频作为本会话素材。素材只增不删。</p>
 
     <!-- 容量条（D7 §4.2 / §8）：任一档超限即红，并点名超的是哪一档。契约未拉到时
@@ -456,39 +446,24 @@ async function onReplaceFile(assetId: string, event: Event): Promise<void> {
       已超过官方单次请求上限：{{ capacityHint }}；超出的那一件提交会被拒绝。
     </p>
 
-    <div v-if="!isRef" class="upload">
-      <template v-if="usesLedger">
-        <label class="upload__label" for="asset-semantic-name">语义名</label>
-        <input
-          id="asset-semantic-name"
-          v-model="semanticName"
-          name="name"
-          type="text"
-          :disabled="uploading || locked"
-          placeholder="例如：橘猫"
-        />
-      </template>
+    <div v-if="!usesLedger" class="upload">
       <label class="upload__label" for="asset-upload">上传素材</label>
       <input
         id="asset-upload"
         type="file"
         accept="image/*,video/*,audio/*"
-        :disabled="uploading || locked"
+        :disabled="uploading"
         @change="onFileChange"
       />
       <span v-if="uploading" role="status" class="muted">正在上传…</span>
     </div>
-
-    <p v-if="locked && !isRef" class="muted" data-testid="assets-locked">
-      会话已起跑：参考素材不能再增删（已写好的资产图词基于当时的台账）。
-    </p>
 
     <ErrorNotice v-if="uploadError" :message="uploadError" />
     <ErrorNotice v-if="deleteError" :message="deleteError" />
     <ErrorNotice v-if="reopenError" :message="reopenError" data-testid="reopen-error" />
     <ErrorNotice v-if="replaceError" :message="replaceError" data-testid="replace-error" />
 
-    <p v-if="!listed.length && !isRef" class="muted">本会话还没有素材。</p>
+    <p v-if="!listed.length && !usesLedger" class="muted">本会话还没有素材。</p>
     <ul v-else-if="listed.length" class="asset-list">
       <li
         v-for="item in listed"
@@ -521,16 +496,17 @@ async function onReplaceFile(assetId: string, event: Event): Promise<void> {
             @loadedmetadata="onDurationLoaded($event, item.asset_id)"
           />
           <!-- 台账里还没有正本的行（待交/已放弃）：不画一个打不开的槽。 -->
-          <p v-else-if="isRef && item.status === 'abandoned'" class="muted">已放弃：这一件没有图</p>
-          <p v-else-if="isRef && item.status" class="muted">尚无图</p>
+          <p v-else-if="usesLedger && item.status === 'abandoned'" class="muted">
+            已放弃：这一件没有图
+          </p>
+          <p v-else-if="usesLedger && item.status" class="muted">尚无图</p>
           <p v-else class="muted">无法预览的素材类型：{{ item.kind }}</p>
         </div>
         <div class="asset__meta">
           <div class="asset__title">
             <strong>{{ item.name }}</strong>
-            <!-- 状态徽标只在 ref 出现：r2v 的 `registered` 只是「起跑前传过」，说成
-                 「校对中」会让人以为流程在读图。 -->
-            <span v-if="isRef && item.status" class="asset__status" :data-status="item.status">
+            <!-- 走台账的路线都显示四态徽标：r2v 与 ref 同口径由阶段 1 派生，状态语义一致。 -->
+            <span v-if="usesLedger && item.status" class="asset__status" :data-status="item.status">
               {{ statusText(item) }}
             </span>
           </div>
