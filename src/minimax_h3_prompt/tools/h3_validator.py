@@ -27,6 +27,12 @@ from ..text_patterns import (
     TIMESTAMP_ONLY_LINE as _BARE_TIMESTAMP_LINE,
 )
 
+# 镜头标记口径（有意区别于 text_patterns.shot_block_matches）：段提示词验证器把
+# 正文里出现的每个 [Shot N] 都当结构标记——官方 base-en.txt:181 的多镜样例就把
+# [Shot 2] 写在上一句之后（同一行），按行首过滤会漏掉块、误放 MULTI_SHOT_SEGMENT。
+# 行首判据只属于镜头表与生产拆分的口径（那里必须排除正文内联 `[Shot N]` 提及，
+# 2026-12-17 director-r2v 实跑）；两边各守自己的形态，不互相套用。
+
 _DIALOG_OPEN_RE = re.compile(r"<d>")
 _DIALOG_CLOSE_RE = re.compile(r"</d>")
 _LANG_TAG_RE = re.compile(r"<d>\s*\[([A-Za-z\-]{2,})\]")

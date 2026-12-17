@@ -297,3 +297,50 @@ def test_fake_r2v_closed_loop_plans_budgets_packs_and_delivers(
     assert set(types) <= set(EVENT_TYPES)
     assert len(EVENT_TYPES) == 10
     assert "job.failed" not in types
+
+
+def test_fake_r2v_semantic_name_mismatch_fails_stage1_before_review(
+    fake_app, monkeypatch,
+):
+    """导演台 r2v 上传语义名在阶段 1 收尾就硬失败，不等素材循环。
+
+    ``MINIMAX_FAKE_ASSET_DROP=1`` 让出词节点漏掉第 1 件：两审查卡还没挂出，job 就该
+    以 AssetPromptMissing 失败并同时点名缺失（橘猫）与现有（台灯）。漏掉这道早校验
+    时，流程会照常挂镜头审卡，直到两卡批准后的素材循环才按名取词失败（2026-12-17
+    director-r2v 实跑同形）。
+    """
+    monkeypatch.setenv("MINIMAX_FAKE_ASSET_DROP", "1")
+    app, root = fake_app
+
+    with workbench_client(app) as client:
+        created = client.post("/api/v1/sessions", json={
+            "mode": "director", "variant": "T2VA", "duration": 4.0,
+            "style": "写实", "language": "Chinese", "plot": "桩漏参考素材名",
+            "director_mode": "r2v", "director_node_id": "node-r2v",
+            "canvas": {"width": 736, "height": 1280}})
+        assert created.status_code == 201, created.text
+        session_id = created.json()["session_id"]
+        _upload(client, session_id, _png(1), "cat.png", name=CAT)
+        _upload(client, session_id, _png(2), "lamp.png", name=LAMP)
+        started = client.post(f"/api/v1/sessions/{session_id}/jobs")
+        assert started.status_code == 202, started.text
+        detail = _wait_until(
+            client, session_id,
+            lambda body: body["status"] in (
+                "failed", "awaiting_human", "completed"),
+            timeout=10.0)
+        assert detail["status"] == "failed"
+        assert not _pending(detail, "mainstream_shot_review")
+
+    events = [
+        json.loads(line)
+        for line in (root / Path(session_id) / "events.jsonl")
+        .read_text(encoding="utf-8").splitlines()
+        if line.strip()]
+    failures = [event["payload"] for event in events
+                if event["type"] == "job.failed"]
+    assert failures, "语义名缺失没有落成 job.failed 事件"
+    text = failures[-1]["detail"]
+    assert CAT in text, "缺失的上传语义名要点名"
+    assert LAMP in text, "现有的提示词名也要点名"
+    assert "语义名" in text

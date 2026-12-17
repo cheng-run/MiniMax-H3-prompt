@@ -8060,6 +8060,20 @@ class JobRunner:
         session = load_session(self.store.session_directory(session_id))
         if session is None:
             raise RuntimeError(f"会话文件读不到：{session_id}")
+        # 导演台 r2v 上传参考素材语义名在阶段 1 收尾就核一遍（2026-12-17 实跑：设计师
+        # 给上传名加后缀，两卡都过了才在素材循环按名取词失败）；不通过不挂审查待办。
+        from ..generation import (
+            AssetPromptMissing,
+            require_reference_asset_prompt_names,
+        )
+        try:
+            require_reference_asset_prompt_names(
+                self._stage1_brief(session), stage_state)
+        except AssetPromptMissing as exc:
+            logger.warning(
+                "阶段 1 上传参考素材语义名未原样产出：%s / %s", session_id, job_id)
+            self._finish_failed(session_id, job_id, error_code(exc), str(exc))
+            return
         checkpoint_kind = self._mainstream_checkpoint_kind(session, stage_state)
         # 新主干检查点的 reason 呈现当门报告（#407）：风险列与阻断项必须在卡上看得见，
         # 不是只活在 state 里（前端按工单不变量不读 stage_state）。

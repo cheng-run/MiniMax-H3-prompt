@@ -5018,6 +5018,58 @@ MUTATIONS: tuple[Mutation, ...] = (
         "逐镜首帧词 kind 不在镜头表分区＝用户看不到每镜首帧生图词，产物分区守卫必须咬住（2026-12-16）",
         runner="vitest",
     ),
+    Mutation(
+        "r2v_semantic_name_check_missing_returns_silently",
+        # 阶段 1 收尾校上传语义名的异常分支被短路＝设计师加后缀也能一路走到素材循环。
+        "src/minimax_h3_prompt/generation.py",
+        "    if not missing:\n        return\n    raise AssetPromptMissing(\n",
+        "    if not missing or True:  # 变异：缺失上传语义名也不报（2026-12-17）\n"
+        "        return\n    raise AssetPromptMissing(\n",
+        ("tests/test_director_prompts.py"
+         "::test_r2v_reference_asset_prompt_names_must_match_uploaded_names_exactly",),
+        "阶段 1 收尾不报上传语义名缺失＝素材循环才 AssetPromptMissing、两卡白过——"
+        "「阶段 1 收尾硬校验并点名缺失/现有」这条守卫必须咬住（2026-12-17）",
+    ),
+    Mutation(
+        "r2v_semantic_name_check_not_wired_into_stage1_finish",
+        # 校验函数在、但收尾不调用＝规则在、接线不在（阶段 1 照样挂审查卡）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        try:\n"
+        "            require_reference_asset_prompt_names(\n"
+        "                self._stage1_brief(session), stage_state)\n"
+        "        except AssetPromptMissing as exc:\n",
+        "        try:\n"
+        "            pass  # 变异：阶段 1 收尾跳过上传语义名校验（2026-12-17）\n"
+        "        except AssetPromptMissing as exc:\n",
+        ("tests/test_api_fake_pipeline_director_r2v.py"
+         "::test_fake_r2v_semantic_name_mismatch_fails_stage1_before_review",),
+        "收尾不调上传语义名校验＝两审查卡照挂、到素材循环才按名取词失败——"
+        "「阶段 1 收尾接线」这条守卫必须咬住（2026-12-17）",
+    ),
+    Mutation(
+        "validator_only_line_start_shot_markers_counted",
+        # 段提示词验证器套用镜头表的行首过滤＝官方同句内联的 [Shot 2] 不被数成块。
+        "src/minimax_h3_prompt/tools/h3_validator.py",
+        "    shot_nums = {int(m.group(1)) for m in _SHOT_RE.finditer(text)}\n",
+        "    shot_nums = {int(m.group(1)) for m in _SHOT_RE.finditer(text) "
+        "if m.start() == 0 or text[m.start() - 1] == \"\\n\"}  "
+        "# 变异：只认行首块首（2026-12-17）\n",
+        ("tests/test_h3_validator.py",),
+        "段提示词同句内联 [Shot N] 被行首过滤漏数＝MULTI_SHOT_SEGMENT 误放——"
+        "「官方段提示词里凡 [Shot N] 都是结构标记」这条守卫必须咬住（2026-12-17）",
+    ),
+    Mutation(
+        "verify_helper_evidence_stem_overwrites_previous_round",
+        # 同名证据不换轮次后缀＝同一审查卡第二轮覆盖第一轮 before/after（实跑缺陷）。
+        ".cursor/skills/verify-workbench/scripts/wb_verify.py",
+        "        if not any((evidence_dir / f\"{candidate}{tail}\").exists() for tail in tails):\n"
+        "            return candidate\n",
+        "        return base  # 变异：同名证据永远覆盖前一轮（2026-12-17 实跑缺陷）\n",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_free_stem_advances_round_suffix_instead_of_overwriting",),
+        "证据轮次后缀失效＝同一天多轮修订只留最后一轮物证——"
+        "「同名证据自动换 -r2/-r3」这条守卫必须咬住（2026-12-17）",
+    ),
 )
 
 

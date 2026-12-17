@@ -472,6 +472,20 @@ class TestOfficialFormat:
         issues = validate_base(text, duration=4.0)
         assert "MULTI_SHOT_SEGMENT" not in codes(issues)
 
+    def test_inline_shot_marker_in_prompt_body_still_counts_as_block(self):
+        """段提示词正文内联 [Shot N] 仍是结构标记（官方 base-en.txt:181 同句含 [Shot 2]）。
+
+        验证器不套用镜头表的行首过滤（text_patterns.shot_block_matches）：那条
+        排除正文内联提及、只服务镜头表与生产拆分（2026-12-17 director-r2v 实跑）；
+        段提示词按官方格式每个 [Shot N] 都是块标记，套错口径会放掉 MULTI_SHOT_SEGMENT。
+        """
+        text = base_prompt(
+            "[Shot 1] opening. [Shot 2] At 00:02.000, the camera cuts to her hand."
+        )
+        issues = validate_base(text, duration=4.0)
+        assert "MULTI_SHOT_SEGMENT" in codes(issues)
+        assert "SHOT_NO_TIMESTAMP" not in errors_of(issues)
+
 
 class TestSentenceCaps:
     """官方 §4.6/§4.7 句数上限（issue #2 钉回归：规则为迁移前既有，此处钉住防退化）。"""

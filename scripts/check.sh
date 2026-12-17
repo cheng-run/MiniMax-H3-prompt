@@ -265,6 +265,9 @@ FAST_TESTS=(
   # FL2VA 单帧定向重出接线（#422）：检查点两档触发面与续段合并面走真实/桩两条端到端
   # 路径（秒级假模型/假管线）——放行面慢一档就退化成全量才跑到（#370 同族）。
   tests/test_fl2va_single_frame_redo_422.py
+  # verify-workbench helper 证据轮次命名（retro 2026-12-17）：同名证据换 -r2/-r3
+  # 不覆盖前一轮——纯函数毫秒级守卫，漏挂则旧证据被覆盖的老缺陷只能靠实跑撞见。
+  tests/test_verify_workbench_helper.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

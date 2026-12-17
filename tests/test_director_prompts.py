@@ -102,6 +102,41 @@ def test_r2v_uploaded_semantic_names_reach_stage1_prompts():
         assert "虚构科技公司CEO" not in _design_context({}, other, layer="character")
 
 
+def test_r2v_reference_asset_prompt_names_must_match_uploaded_names_exactly():
+    """阶段 1 收尾硬校验：上传语义名必须原样出现在资产图提示词名里。
+
+    2026-12-17 director-r2v 实跑：设计师给「虚构科技公司CEO」加了「_综合母版」
+    后缀，素材循环才按名取词失败；这里钉住阶段 1 就能用 AssetPromptMissing 点名
+    缺失与现有，且非 r2v 路线不受约束。
+    """
+    from minimax_h3_prompt.generation import (
+        AssetPromptMissing,
+        require_reference_asset_prompt_names,
+    )
+    from minimax_h3_prompt.kinds import ASSET_KIND_FIELDS
+
+    refs = [RefItem(picture=1, name="虚构科技公司CEO", description="", path="")]
+    brief = Brief(mode="director", variant="T2VA", director_mode="r2v",
+                  plot="剧情", refs=refs)
+    key = ASSET_KIND_FIELDS["character"][0]
+
+    def _state(name: str) -> dict:
+        return {key: [{"name": name, "positive_prompt": "正面全身"}],
+                ASSET_KIND_FIELDS["prop"][0]: [],
+                ASSET_KIND_FIELDS["scene"][0]: []}
+
+    require_reference_asset_prompt_names(brief, _state("虚构科技公司CEO"))
+    with pytest.raises(AssetPromptMissing) as error:
+        require_reference_asset_prompt_names(brief, _state("虚构科技公司CEO_综合母版"))
+    message = str(error.value)
+    assert "虚构科技公司CEO" in message
+    assert "虚构科技公司CEO_综合母版" in message
+    # 同名的 t2v 不产资产图、也没有上传语义名约束：不得被这条校验误拦。
+    other = Brief(mode="director", variant="T2VA", director_mode="t2v",
+                  plot="剧情", refs=refs)
+    require_reference_asset_prompt_names(other, {})
+
+
 def test_session_route_filter_keeps_asset_prompts_only_where_they_belong():
     """`_route_filtered_state` 的过滤判据换成路线能力判据（#103 点名的接线点）。
 
