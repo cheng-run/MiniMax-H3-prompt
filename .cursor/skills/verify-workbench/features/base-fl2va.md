@@ -1,0 +1,80 @@
+# base 首尾帧（base + FL2VA）
+
+base 路线的 FL2VA（首尾帧）变体同样是提示词产出，不调 ComfyUI 出图：阶段 1 生成整片的两份帧词——首帧提示词 `first-frame-prompt.md` 与尾帧提示词 `last-frame-prompt.md`。用户过两张主流审查卡；在「终审逐镜词（语义项由你裁定）」卡上，除了按镜修订逐镜词，还能要求只重出首帧词或只重出尾帧词（意见写「首帧重出：…」或「尾帧重出：…」，一轮只许一帧）。通过后 `completed`。
+
+## Sub-features
+
+- `BF-1` 创建 base FL2VA 会话并起跑（起步澄清可跳过）。
+- `BF-2` 镜头表审 `mainstream_shot_review`：通过或按镜改词。
+- `BF-3` 终审卡单帧重出：`首帧重出：…` 或 `尾帧重出：…` 只重出对应那一帧的词（同轮只许一帧）。
+- `BF-4` 终审 `mainstream_prompt_review` 通过、QC 阻断项按镜修订，及完成态产物 `first-frame-prompt.md` / `last-frame-prompt.md`。
+
+## How to get to it (user POV)
+
+1. 工作台首页点「新建会话」，填「剧情」。
+2. 路线选「首尾帧（base）」；「生成方式」选「FL2VA（首尾帧）」（表单默认值也是它，仍请显式选）；时长 5；点「创建并开始」；起步澄清出现点「跳过」。
+3. 「审查与待办」tab 的「审查镜头表（逐镜写词前）」卡：点「通过，开始逐镜写词」（或写「第 N 镜：……」后点「提交意见并重写被点名镜」）。
+4. 随后「终审逐镜词（语义项由你裁定）」卡：可见 QC 阻断项；想换掉首帧或尾帧提示词时，在意见框写「首帧重出：……」或「尾帧重出：……」，点「提交意见并重写被点名镜」；否则直接点「通过，交付」。
+5. 状态变已完成，在「产物」tab 看 `first-frame-prompt.md` 与 `last-frame-prompt.md`。
+
+## Driving it with wb_verify.py
+
+Preconditions:
+
+- 仓库根目录；`.venv/Scripts/python.exe`、`frontend/dist/index.html`、真实 `config/agent.yaml` + `.env` 齐备。
+- 新 run-id：`RUN=20261217-base-fl2va`；`$SID` 在 `create` 后赋值。
+
+```bash
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py launch --run-id "$RUN"
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py doctor --run-id "$RUN"
+```
+
+- **创建并起跑**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route base --variant FL2VA --duration 5
+  ```
+  期望 `[create] PASS session_id=...`，赋值给 `$SID`。
+- **镜头表审**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --action approve
+  ```
+  期望 `[wait] PASS status=awaiting_human pending=['mainstream_shot_review']` 与 `[review] PASS`。
+- **等终审（含两张帧词）**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py artifact --run-id "$RUN" --session "$SID" --name first-frame-prompt.md
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py artifact --run-id "$RUN" --session "$SID" --name last-frame-prompt.md
+  ```
+  期望 `[artifact] PASS name=first-frame-prompt.md bytes=... sha256=...` 与 `name=last-frame-prompt.md` 两条落盘。记下首帧那份的 sha256。
+- **单帧重出**（可选；在终审卡上做）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --action revise --text "首帧重出：把起幅改成雪夜街口的中景，人物撑黑伞站在左侧，画面更冷。"
+  ```
+  期望 `[review] PASS kind=mainstream_prompt_review action=revise`；之后可能再挂一张 `mainstream_prompt_review` 待办，重跑 `wait --kind mainstream_prompt_review`。用 `artifact` 再抓 `first-frame-prompt.md`：sha256 应变化；`last-frame-prompt.md` 的 sha256 应不变（证明只重出了一帧）。要换尾帧把文本改成 `尾帧重出：……`。
+- **处理 QC/终审通过**（卡上若有 QC 阻断项先按镜修订，同 base T2VA）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --action approve
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --status completed --timeout 120
+  ```
+  期望 `[review] PASS`、`[wait] PASS status=completed pending=[]`。
+- **保全证据并清理**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py shot --run-id "$RUN" --session "$SID" --tab 产物 --name final-artifacts-tab
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py cleanup --run-id "$RUN"
+  ```
+  期望 `[cleanup] PASS 证据仍在：...（N 个文件）`。
+
+## Gotchas
+
+- 单帧重出只在 `mainstream_prompt_review` 卡上做（不是镜头表审阶段），意见文本要写「首帧重出：…」或「尾帧重出：…」；同一轮只允许重出一帧，一轮里同时要首帧和尾帧会被拒。
+- 写了「尾帧」的请求不会被识别成首帧重出；要换哪一帧就在那一条意见里写清「首帧」或「尾帧」。
+- FL2VA 的产物在**根目录**：`first-frame-prompt.md` / `last-frame-prompt.md`，不是 I2VA 的逐镜 `shots/firstframe-NN.md`；别按错产物名抓 `artifact`。
+- 统一链里旧 `frame_submission` 卡已退役，不再出现在新主流 FL2VA 会话的待办里；看不到它是对的。
+- QC 阻断项、按镜修订意见（「第 N 镜：……」，不是「首帧/尾帧重出」句式）与单帧重出是不同的修订类型：写混了会被拒绝或不起作用。
+- 和 base 其它变体一样，通过终审后直接 `completed`，没有段循环、没有导演台交付卡。
+- **2026-12-17 实跑阻断（run `20261217-base-fl2va`，已修）**：QC POST 在第 1 镜报 `rendered_text`（「第 1 镜的词要求画面里出现可读文字」），但第 1 镜正文并没有要求渲染文字——触发器是全片锁定句 `No other animal, no human and no visible text appears anywhere in the film.`（在 `session-state.json` 的 `stage_state.film_lock.appearance[14]`）。旧 `_asks_for_rendered_text()` 用子串 `text appears` 命中 `visible text appears`，而旧否定词表匹配不到 `no visible text`。现已改为逐处命中、按命中词所在分句的前文判断否定（`src/minimax_h3_prompt/qc_gates.py:151-167, 577-599` 的 `_negated_rendered_text` / `_asks_for_rendered_text`），同一镜里否定锁句不再吞掉别处的正向要求；回归用例在 `tests/test_qc_gates_407.py`，两条守卫变异 `qc_rendered_text_negation_matches_whole_text` 与 `qc_rendered_text_negation_disabled` 均能杀死。旧阻断证据仍保留：`output/verify-workbench/20261217-base-fl2va/evidence/shot-final-prompt-review-blocked.png` 与同目录 `session-fac44328-*.json`（那是修前现场）。
+- 同一次实跑验证了单帧重出（BF-3）：`review --kind mainstream_prompt_review --action revise --text "首帧重出：……"` 通过卡片生效，`first-frame-prompt.md` 的 sha256 `d4c1b635…` → `bb083cd5…`，`last-frame-prompt.md` 仍是 `2df75a76…`（只重出了首帧）。helper 的 `wait` / `review` / `artifact` 证据同名时现在自动换 `-r2`、`-r3` 轮次后缀（`wb_verify.py` 的 `_free_stem`），不再覆盖前一轮 before/after 截图与 JSON。
+
+未验证标注：本路线配方按当前代码（`classify_frame_redo` 与 `mainstream_prompt_review` 决议支）与测试写成。2026-12-17 已实跑 run `20261217-base-fl2va`：launch/doctor/两审查卡/镜头表 approve/终审按镜修订/单帧重出/证据/cleanup 都通，**但那次终审被 QC `rendered_text` 假阳性阻断，没能到 `completed`**（见上条 Gotchas）。QC 误判已修并过定向用例与变异；修后到 `completed` 的端到端复跑尚未做，重跑后把新 run-id 补到这里。

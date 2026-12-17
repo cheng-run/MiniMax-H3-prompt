@@ -1,0 +1,90 @@
+# base 多参（ref）
+
+base 路线的多参参考素材（`ref`）会话不需要预传参考素材就能起跑：阶段 1 先列出本片需要的参考素材并挂「阶段 1 审查」卡；通过后进入素材台账循环，按件挂「第 N 件素材图 · <语义名>」卡让用户交回生成的素材图，系统读图校对，不通过就同一件重开再交。全部素材定稿后到「补交口」问一次要不要补交视频/音频（「没有，就这样」是一个明确决定），随后写段并逐段挂「段视频」卡，全段交视频通过后系统自动拼接成 `final.mp4` 并转 `completed`。这条路没有导演台的交付卡，也没有两张主流审查卡。
+
+## Sub-features
+
+- `BR-1` 创建 ref 会话（零素材即可起跑，无变体选择；表单不显示生成方式下拉，但显示生图画布选项）。
+- `BR-2` 阶段 1 审查 `stage1_review`：通过，或选修订层（只改画面 / 人物设定 / 美术场景道具 / 剧情分镜）写意见后「提交意见」。
+- `BR-3` 素材台账循环 `asset_image`：逐件交素材图，校对通过才定稿；不通过重开同一件再交；`abandon_asset` 是放弃这一件的出口。
+- `BR-4` 补交口 `asset_extra`：`no_extras`（没有，就这样）或 `submit_extras` 带补交文件素材 id。
+- `BR-5` 段循环 `segment_video`：逐段交视频，全段通过自动拼接 `final.mp4` 并转 `completed`。
+- `BR-6` 产物：`assets/picture-NN.md`、`injection-card.md`、`segments/segment-NN.md`、`final.mp4`。
+
+## How to get to it (user POV)
+
+1. 工作台首页点「新建会话」，填「剧情」；路线选「多参参考素材（ref）」（不需要预传素材，提示句写明阶段 1 会列出参考素材）；可选填生图画布（比例/尺寸/自定义）；点「创建并开始」；出现「起步澄清」面板点「跳过」。
+2. 「审查与待办」tab 的「阶段 1 审查」卡：点「通过」；要改就选修订层、写意见，点「提交意见」。
+3. 随后在「审查与待办」里逐件出现「第 N 件素材图 · <语义名>」卡：上传图片文件，点「提交并校对」。校对不通过会显示「校对结论：不通过」与出路按钮（「改词强化原意再掷（默认）」「原词再掷」「按图改文案（只改描述）」「明知故犯保留原描述」「放弃这一件」，放弃时再「确认放弃」）；改词后同一件重开再交图，直到通过。
+4. 素材全定稿后出现补交卡片：没有补充就选「没有，就这样」。
+5. 「审查与待办」（或「分段」tab）的段视频卡：每段上传一个视频文件并点「提交视频」；若想重来可点「换一段」。全段通过后会话自动拼出 `final.mp4` 并变已完成。
+6. 「产物」tab 查看产物。
+
+## Driving it with wb_verify.py
+
+Preconditions:
+
+- 仓库根目录；`.venv/Scripts/python.exe`、`frontend/dist/index.html`、真实 `config/agent.yaml` + `.env` 齐备。
+- 新 run-id：`RUN=20261217-base-ref`；`$SID` 在 `create` 后赋值。
+- 准备用户侧的真实媒体文件路径（例：ComfyUI 导出的素材图 png、该段成片 mp4）：命令里的 `$PNG`（PNG 文件）与 `$VIDEO`（MP4 文件）指这些文件的路径。每件素材图要不同的真实图片；每段视频时长按段表（`evidence/session-*-detail.json` 的 `segments[].start_s/end_s`）准备。素材图**不带语义名**上传（它是用户生成的产物图，不进台账）；段视频也不带语义名。
+
+```bash
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py launch --run-id "$RUN"
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py doctor --run-id "$RUN"
+```
+
+- **创建并起跑**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route ref --duration 5
+  ```
+  期望 `[create] PASS session_id=...`，赋值给 `$SID`。
+- **阶段 1 审查**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind stage1_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind stage1_review --action approve
+  ```
+  期望 `[wait] PASS status=awaiting_human pending=['stage1_review']` 与 `[review] PASS kind=stage1_review action=approve`。要改阶段 1 就换 `--action revise --layer 剧情分镜 --text "……"`（层选项：`只改画面` / `人物设定` / `美术场景道具` / `剧情分镜`）；修订后会再挂新待办，回到 `wait`。
+- **素材台账循环**（一件一件来；`pending` 可看当前件号与 reason）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind asset_image --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$PNG"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind asset_image --asset-id "$ASSET_ID"
+  ```
+  `upload-asset` 打印 `[upload-asset] PASS asset_id=... kind=image name=None`，把 `asset_id` 的值赋给 `$ASSET_ID`。`resolve` 打印 `[resolve] PASS ...` 并保存回执 `evidence/resolve-asset_image-*.json`。若校对不通过，待办会以同一件重开且 reason 含「差异」：再 `wait --kind asset_image`，换另一张真实图再 `upload-asset` + `resolve`，直到通过并自动出下一件的 `asset_image`。全部素材定稿后进入补交口。
+- **补交口**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind asset_extra --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind asset_extra --decision no_extras
+  ```
+  期望 `[wait] PASS status=awaiting_human pending=['asset_extra']` 与 `[resolve] PASS`。要补交就换成 `--decision submit_extras --asset-id <已上传素材的 asset_id>`。
+- **段循环**（每段一张 `segment_video`；先看 `evidence/session-*-detail.json` 或 `pending` 的 `segment_index` 与 `segments` 的时长）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$VIDEO"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind segment_video --video-asset-id "$VID"
+  ```
+  `$VID` 是 `upload-asset` PASS 行的 `asset_id`。每段通过后自动挂下一段；最后一段通过会自动拼接，直接等完成：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --status completed --timeout 1800
+  ```
+  期望 `[wait] PASS status=completed pending=[]`。
+- **保全证据与产物**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py artifact --run-id "$RUN" --session "$SID" --name segments/segment-01.md
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py artifact --run-id "$RUN" --session "$SID" --name final.mp4
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py cleanup --run-id "$RUN"
+  ```
+  期望各 `[artifact] PASS ... bytes=... sha256=...` 与 `[cleanup] PASS 证据仍在：...`。
+
+## Gotchas
+
+- 零素材即可起跑是 ref 与 r2v 的区别：ref 的阶段 1 会派生素材清单，不需要预传带语义名的素材。不要给 ref 用户路径加上「先上传素材」一步。
+- `asset_image` 待办只收 `asset_id`（或 `decision` 为 `abandon_asset` / `reword_reroll` / `reroll` / `accept_image_facts` / `keep_description` / `restore_prompt` 等）；它不接受 `revisions` / `frames` / `video_asset_id`。交给它的图是不带语义名的「生成结果」；带语义名上传的是参考素材台账行，不是这里的交图。
+- 校对不通过只重开同一件的待办、不改词；下一轮要用新的真实图再交。`abandon_asset` 是放弃出口（会再确认）。
+- 段视频待办收的是 `video_asset_id`（helper `--video-asset-id`），不是 `asset_id`；每段视频要有真实可播放时长，时长与段表不符会被技术闸门拒（`segment_video_invalid`）。段的时长/数量以 `detail.segments` 为准，不是常数。
+- `asset_extra` 只在 ref 路线出现；导演台 r2v 不会挂它。
+- 全部段通过后自动拼 `final.mp4` 并转 `completed`，没有 `director_delivery` 卡；ref 也没有 `mainstream_shot_review` / `mainstream_prompt_review`（审的是 `stage1_review`），别等错待办 kind。
+- 真实素材图和段视频由用户在 ComfyUI/剪辑侧产出；验收不得用桩管线生成数充作真实证据。
+
+未验证标注：本路线配方按当前代码（`stage1_review` / `asset_image` / `asset_extra` / `segment_video` 决议支与 `test_api_fake_pipeline_ref.py`）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。

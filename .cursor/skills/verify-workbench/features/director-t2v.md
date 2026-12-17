@@ -1,0 +1,99 @@
+# 导演台文生视频（director + t2v）
+
+导演台（`director`）路线的文生视频（`t2v`）模式：阶段 1 与 base 一样要过两张主流审查卡；两卡通过后进入阶段 2——真实模型规划导演台段表、写各段词并打初始包 `director/initial.mmxpack.zip`。随后按段挂「段视频」卡，用户逐段交回真实视频；全段通过后挂「交付」（`director_delivery`），用户在「交付」tab 交成片 mp4 与最终包 zip 归档，会话转 `completed`。t2v 没有开场首帧，也没有段帧词审批。
+
+## Sub-features
+
+- `DF-1` 创建 director t2v 会话：填导演台生成方式 t2v、节点 id、段间引导模式、成片画布（比例/尺寸或自定义宽高）。
+- `DF-2` 镜头表审 `mainstream_shot_review` 与逐镜词终审 `mainstream_prompt_review`（通过或按镜修订）。
+- `DF-3` 阶段 2：规划与初始包（`director/plan.json`、`director/segment-NN.md`、`director/initial.mmxpack.zip`）。
+- `DF-4` 段循环 `segment_video`：每段交视频 `video_asset_id`（可 `reopen` 换一段）。
+- `DF-5` 交付 `director_delivery`：成片 mp4 + 最终包 zip 归档；「交付」tab 显示已交付；会话 `completed`、盘面 `final.mp4`。
+
+## How to get to it (user POV)
+
+1. 工作台首页点「新建会话」，填「剧情」；路线选「导演台（director）」。
+2. 「导演台生成方式」选「文生视频（t2v）」；填「导演台节点 id」（必填）；「段缓存名」可空；「段间引导模式」选 guide 或 continue。
+3. 画布三步（比例 → 尺寸，或自定义宽高）选成片画幅（如比例 `9:16`、尺寸 `720 × 1280`）；点「创建并开始」；起步澄清出现点「跳过」。
+4. 两张主流审查卡按 base 同样操作：先「审查镜头表（逐镜写词前）」→「通过，开始逐镜写词」，再「终审逐镜词（语义项由你裁定）」→（如有 QC 阻断先按镜修订）→「通过，交付」。
+5. 等阶段 2 跑完，「审查与待办」tab 出现「段视频」卡：每段上传视频，选/传后点「提交视频」；可点「换一段」重来。进度处显示「已通过 0 / 总数 N」。
+6. 全段通过后到「交付」tab：`#delivery-film-upload` 上传成片 mp4、`#delivery-pack-upload` 上传最终包 zip（从「产物」tab 下载的 `director/initial.mmxpack.zip`），点「提交成片与最终包并归档」；看到 `[data-delivery-result]`「已交付」、会话变已完成。
+7. 「产物」tab 看初始包与产物；盘面 `final.mp4` 归档。
+
+## Driving it with wb_verify.py
+
+Preconditions:
+
+- 仓库根目录；`.venv/Scripts/python.exe`、`frontend/dist/index.html`、真实 `config/agent.yaml` + `.env` 齐备。
+- 新 run-id：`RUN=20261217-director-t2v`；`$SID` 在 `create` 后赋值。
+- 准备用户侧的真实视频文件：每段的段视频（按该段导出帧数/时长，用户在 ComfyUI 导演台插件出片）`$SEG_MP4_1`、`$SEG_MP4_2` 等，以及整片成片 mp4 `$FILM_MP4`（画幅与所选画布一致、帧数/时长与全片相符）。最终包直接用会话产出的 `director/initial.mmxpack.zip`（与用户从产物页下载的同一份文件）。
+
+```bash
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py launch --run-id "$RUN"
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py doctor --run-id "$RUN"
+```
+
+- **创建并起跑**（带画布、导演台参数）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode t2v --duration 5 --canvas-ratio 9:16 --canvas-size 720x1280
+  ```
+  期望 `[create] PASS session_id=...`，赋值给 `$SID`；画布 `720 × 1280` 在成片画幅上会按档对齐（界面可能提示 `canvas-snapped`）。
+- **两审查卡**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --action approve
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --action approve
+  ```
+  期望每次 `[wait] PASS` 与 `[review] PASS`。有 QC 阻断就先把终审的 `--action approve` 换成 `--action revise --text "第 N 镜：……"`，再 `wait` 回来直到通过。
+- **等阶段 2 出段视频待办**（真实规划 + 写段 + 打包，耗时）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
+  ```
+  期望 `[wait] PASS status=awaiting_human pending=['segment_video']`；`session-<短哈希>-detail.json` 有 `segments` 列表（每段 `export_frames` 等）；`session-state.json` 同目录有 `director/plan.json`、`director/initial.mmxpack.zip`（`manifest.json` 里可见）。
+- **逐段交视频**（每段一次；段数看 `detail.segments`，按段序串行；用 `pending` 看当前 `segment_index`）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$SEG_MP4_1"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind segment_video --video-asset-id "$VID"
+  ```
+  `$VID` 是 `upload-asset` PASS 行的 `asset_id`。多段就重复 `wait --kind segment_video` → `upload-asset` → `resolve`。段真出了问题想重来时有 `reopen`：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py reopen --run-id "$RUN" --session "$SID" --segment 1 --feedback "……"
+  ```
+  期望 `[reopen] PASS segment=1`，之后该段重新等待交视频。
+- **等交付待办**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind director_delivery --timeout 1800
+  ```
+  期望 `[wait] PASS status=awaiting_human pending=['director_delivery']`（全段 passed 后自动挂）。
+- **交付归档**（成片 + 最终包）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$FILM_MP4"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file ".scratch/verify-workbench/$RUN/data-root/output/sessions/$SID/director/initial.mmxpack.zip"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_delivery --decision submit_delivery --video-asset-id "$FILM" --pack-asset-id "$PACK"
+  ```
+  `$FILM` 与 `$PACK` 是两次 `upload-asset` PASS 行的 `asset_id`。期望 `[resolve] PASS ...`、随后：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --status completed --timeout 300
+  ```
+  期望 `[wait] PASS status=completed pending=[]`。可观察结果：`evidence` 重抓后 `session-state.json` 旁有 `final.mp4`，`detail.artifacts` 含交付产物，`evidence/session-*-artifacts.json` 列出。
+- **保全证据并清理**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py artifact --run-id "$RUN" --session "$SID" --name director/initial.mmxpack.zip
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py shot --run-id "$RUN" --session "$SID" --tab 产物 --name final-artifacts-tab
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py cleanup --run-id "$RUN"
+  ```
+  期望 `[artifact] PASS ...`（初始包字节数与 sha256 入 `.meta.json`）与 `[cleanup] PASS 证据仍在：...（N 个文件）`。
+
+## Gotchas
+
+- 导演台创建时 `--director-mode` 必填且只能给 director 路线（helper 对两者都校验）；`director_node_id` helper 默认填 `verify-$RUN`，在界面上必须非空。画布可省略但缺了会在交付核对处停（界面 `[data-notice="canvas-missing"]` 警告）：验收一律给出画布；`720x1280` 与 `736x1280` 的档差会触发对齐提示 `canvas-snapped`，以实际听 `detail` 计划里的宽高为准。
+- `segment_video` 收 `video_asset_id`（`--video-asset-id`），不是 `asset_id`；段视频必须按该段导出的帧数/时长准备，闸门看真实视频。全段通过后才挂 `director_delivery`。
+- `director_delivery` 必须带 `decision=submit_delivery` 且同时给 `video_asset_id`（成片）与 `pack_asset_id`（最终包 zip）；缺项会被拒。最终包要含 `timeline.json`、段数与计划一致、可安全解；成片宽高要与计划画幅一致、且是真实可解码的视频。随便造的 mp4/zip 过不了这道核对——成片、段视频由用户侧 ComfyUI/导演台导出，验收如实上传。
+- 交付前界面「交付」tab 的入口是 `#delivery-film-upload` / `#delivery-pack-upload` /「提交成片与最终包并归档」；本路线在 `resolve` 走同一生产端点后界面会显示已交付。helper 没有单独的「下载产物」命令，最终包取会话盘上真实产出文件（与产物页下载同字节）。
+- 阶段 2（规划 + 写段 + 打包）会真实调用模型并消耗时间；`wait` 超时给足。
+- 两审查卡与 base 同 selector、同轮按镜修订；t2v 没有 `director_start_image`，也没有 `director_firstframe_review` / `director_segment_image` / `director_tailframe_review`，别等错 kind。
+
+未验证标注：本路线配方按当前代码（导演台 t2v 阶段 2、段循环、`director_delivery` 决议支与对应测试）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。

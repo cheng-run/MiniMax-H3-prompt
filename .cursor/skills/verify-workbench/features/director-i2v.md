@@ -1,0 +1,103 @@
+# 导演台图生视频（director + i2v）
+
+导演台（`director`）路线的图生视频（`i2v`）模式：两张主流审查卡通过后，会话先挂「开场首帧」卡（`director_start_image`），由用户上传一张真实图作为全片开场首帧；提交后进入阶段 2 规划。单段计划直接写段、打包、挂段视频卡；多段计划（如 opening + 硬切段）会先批量写出后续段的首帧词并挂「第 N 段的段首帧词」审批卡（`director_firstframe_review`），批准后挂「第 N 段的段首帧」交图卡（`director_segment_image`），交回该段首帧图后才写这一段并打包。然后逐段交视频、全段通过后交付归档，同 t2v。
+
+## Sub-features
+
+- `DI-1` 创建 director i2v 会话（生成方式 i2v、节点 id、段间引导模式、成片画布）。
+- `DI-2` 两主流审查卡 `mainstream_shot_review` → `mainstream_prompt_review`。
+- `DI-3` 开场首帧 `director_start_image`：必填 `start_asset_id`（可选全片尾帧 `end_asset_id`），画幅不符要显式确认。
+- `DI-4` 多段：段首帧词审批 `director_firstframe_review`（通过/修订）→ 段首帧图 `director_segment_image`（`submit_segment_image` + `asset_id`）。
+- `DI-5` 段循环 `segment_video` 与交付 `director_delivery`（成片 mp4 + 最终包 zip）→ `completed`。
+
+## How to get to it (user POV)
+
+1. 工作台首页点「新建会话」，填「剧情」；路线选「导演台（director）」；「导演台生成方式」选「图生视频（i2v）」；填「导演台节点 id」；选段间引导模式与成片画布；点「创建并开始」；起步澄清出现点「跳过」。
+2. 「审查与待办」tab 过两张主流卡（同 base/T2VA 口径）。
+3. 随后出现「开场首帧」卡：`#director-start-upload` 上传开场首帧图片，或 `#director-start-asset` 选已传素材；可选 `#director-film-end-upload` / `#director-film-end-asset` 交全片尾帧；点「提交开场首帧并继续」。若提示画幅不一致，勾 `input[name="confirm-aspect-mismatch"]` 再点「确认比例并提交」。
+4. 单段：等「审查与待办」出段视频卡（[data-segment-index="N"]）→ 逐段上传视频点「提交视频」。
+5. 多段：先出现「第 N 段的段首帧词」卡（`section[data-director-firstframe-review]`）：点「通过」，或在 `#firstframe-revision-text` 写意见点「提交意见并重出本段」；随后出现「第 N 段的段首帧」卡（`#director-segment-image-upload` 上传图或 `#director-segment-image` 选素材）→ 点「提交段首帧并继续」。几段就重复几次，然后才轮到段视频卡。
+6. 全段通过后到「交付」tab：`#delivery-film-upload` 成片、`#delivery-pack-upload` 最终包、「提交成片与最终包并归档」→ `[data-delivery-result]` 显示已交付。
+7. 「产物」tab 看产物；详情状态已完成。
+
+## Driving it with wb_verify.py
+
+Preconditions:
+
+- 仓库根目录；`.venv/Scripts/python.exe`、`frontend/dist/index.html`、真实 `config/agent.yaml` + `.env` 齐备。
+- 新 run-id：`RUN=20261217-director-i2v`；`$SID` 在 `create` 后赋值。
+- 用户侧真实媒体文件：开场首帧 `$OPENING_PNG`（真实图片，尺寸尽量与成片画幅一致以减少画幅确认）；多段时每段首帧图 `$SEG_PNG`；每段真实段视频 `$SEG_MP4`；整片成片 `$FILM_MP4`。段帧图、视频不带语义名上传；最终包取会话盘上真实的 `director/initial.mmxpack.zip`。
+- 段数取决于真实规划：用 `wait`（不带 kind）停在任一 pending 后读 `pending`/`evidence` 的 `segments` 判断走单段还是多段分支。
+
+```bash
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py launch --run-id "$RUN"
+.venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py doctor --run-id "$RUN"
+```
+
+- **创建并起跑**（`--duration 14` 更容易看到多段；画布必给）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode i2v --duration 14 --canvas-ratio 9:16 --canvas-size 720x1280
+  ```
+  期望 `[create] PASS session_id=...`，赋值给 `$SID`。
+- **两审查卡**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --action approve
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --action approve
+  ```
+  有 QC 阻断先按镜 `--action revise --text "第 N 镜：……"`，再 `wait` 回来直到通过。
+- **交开场首帧**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind director_start_image --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$OPENING_PNG"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_start_image --decision submit_start_image --start-asset-id "$OPENING"
+  ```
+  `$OPENING` 是 `upload-asset` PASS 行的 `asset_id`（不带 `--name`）。期望 `[resolve] PASS`。若服务端回 `409 aspect_mismatch_unconfirmed`，在 `resolve` 末尾加 `--confirm-aspect-mismatch` 重发（等价界面勾「确认画幅」）；有全片尾帧才加 `--end-asset-id <素材 id>`，没有就不传。提交后阶段 2 起跑：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
+  ```
+  停点看 `pending`：若只有 `segment_video` 是单段；若先出 `director_firstframe_review` 是多段，走下一段。`session-<短哈希>-detail.json` 的 `segments` 给出段数与每段 `export_frames`。
+- **多段分支：段首帧词审批 → 段首帧图**（每段切镜一次；`pending` 的 `segment_index` 指明段号；多个同 kind 待办时按 `--item` 逐条处理）：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind director_firstframe_review --action approve
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind director_segment_image --timeout 600
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$SEG_PNG"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_segment_image --decision submit_segment_image --asset-id "$SEG_IMG"
+  ```
+  期望每条 `[review] PASS kind=director_firstframe_review action=approve`、`[wait] PASS ... pending=['director_segment_image']`、`[resolve] PASS`。要改段首帧词用 `--action revise --text "……"`（对应界面 `#firstframe-revision-text` +「提交意见并重出本段」）。`$SEG_IMG` 是该次 `upload-asset` 的 `asset_id`。该段提交后会写段并打包；还有切镜段就再 `wait --kind director_firstframe_review` 重复；全部段首帧图交完即停到第 1 段的 `segment_video`。
+- **逐段交视频**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$SEG_MP4"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind segment_video --video-asset-id "$VID"
+  ```
+  每段一次（`$VID` 为 `upload-asset` 的 `asset_id`），段序串行。要重来时 `reopen --segment N --feedback "……"`。
+- **交付归档**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind director_delivery --timeout 1800
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$FILM_MP4"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file ".scratch/verify-workbench/$RUN/data-root/output/sessions/$SID/director/initial.mmxpack.zip"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_delivery --decision submit_delivery --video-asset-id "$FILM" --pack-asset-id "$PACK"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --status completed --timeout 300
+  ```
+  期望 `[wait] PASS pending=['director_delivery']` → `[resolve] PASS` → `[wait] PASS status=completed pending=[]`。
+- **保全证据并清理**：
+  ```bash
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py artifact --run-id "$RUN" --session "$SID" --name director/initial.mmxpack.zip
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py cleanup --run-id "$RUN"
+  ```
+  期望 `[artifact] PASS`、`[cleanup] PASS 证据仍在：...`。
+
+## Gotchas
+
+- 开场首帧待办 `director_start_image` 只收 `decision=submit_start_image` + `start_asset_id`（必填）；`end_asset_id` 可选；用 `asset_id` 提交会被拒（会提示用 `start_asset_id`）。helper 的 `--start-asset-id` 对应它。画幅超差时没带 `confirm_aspect_mismatch` 会回 409 `aspect_mismatch_unconfirmed`，要显式 `--confirm-aspect-mismatch` 重发。
+- 多段的顺序是「先审批段首帧词 → 再交该段首帧图 → 才写该段与打包」，不是直接出段视频；`director_firstframe_review` 的 approve 在界面有卡（`section[data-director-firstframe-review]`），helper `review` 支持它。多段时先处理完全部 `director_firstframe_review` / `director_segment_image`，再去等 `segment_video`。
+- `director_segment_image` 的决议是 `--decision submit_segment_image --asset-id`（不是 `--start-asset-id`）；交的图不带语义名。段首帧图在盘上落到 `director/assets/NN/start.*` 的证据从 `evidence` 的 `manifest.json` 看。
+- `director_delivery` 必须同时带 `--video-asset-id`（成片）与 `--pack-asset-id`（最终包）；成片宽高、最终包 `timeline.json` 段数都有真实核对，随便造的媒体过不了。交付入口界面在「交付」tab（`#delivery-film-upload` / `#delivery-pack-upload` /「提交成片与最终包并归档」），`resolve` 走同一生产端点。
+- 没有 `director_tailframe_review`（i2v 不要求段尾帧词审批）；`stage1_review` 也不出现在导演台路线（导演台用两张主流卡）。
+- 真实规划决定段数；`--duration 14` 只是更容易出现多段，不保证。段数/时长/导出帧数以 `detail.segments` 与 `director/plan.json` 为准。
+
+未验证标注：本路线配方按当前代码（导演台 i2v 开场首帧、段首帧词批准门与段首帧图、段循环与交付决议支及 `test_api_fake_pipeline_director_i2v_multi.py`）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
