@@ -100,4 +100,4 @@ Preconditions:
 - 没有 `director_tailframe_review`（i2v 不要求段尾帧词审批）；`stage1_review` 也不出现在导演台路线（导演台用两张主流卡）。
 - 真实规划决定段数；`--duration 14` 只是更容易出现多段，不保证。段数/时长/导出帧数以 `detail.segments` 与 `director/plan.json` 为准。
 
-未验证标注：本路线配方按当前代码（导演台 i2v 开场首帧、段首帧词批准门与段首帧图、段循环与交付决议支及 `test_api_fake_pipeline_director_i2v_multi.py`）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
+实跑记录（2026-12-17，run `20261217-director-i2v-r3`）：虚构科技公司 CEO 情节，真实服务/模型，两张主流卡走界面，单段 `opening`（export 107 帧）交真实视频并走 `director_delivery` 到 `completed`；证据 43 个文件，cleanup PASS。同日先前 run `20261217-director-i2v-r2` 因语义自评 `identity_break`（真实人物/品牌情节另两次返工仍 0.78→0.62→0.50）放弃，证据留在 `output/verify-workbench/20261217-director-i2v-r2/evidence/`。未覆盖分支：多段的 `director_firstframe_review` / `director_segment_image`（本轮 `duration 4.5` 只规划出单段）。

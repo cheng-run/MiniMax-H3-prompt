@@ -24,6 +24,27 @@ SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 # 提示词里的标签：镜头号、参考图号、主体号。三处解析（写词、校验、打包）必须同一口径，
 # 否则「校验器认、打包器不认」会让同一段文本在两个环节得到不同编号。
 SHOT_TAG = re.compile(r"\[Shot\s+(\d+)\]")
+# 真正的镜头块起点：行首（允许列表/粗体/标题这些 markdown 前缀），排除
+# 正文里提到的 `[Shot 1]` 与 `(from [Shot 1])` 式交叉引用。2026-12-17
+# director-r2v 实跑：镜头表正文写了一句「`[Shot 1]` 不写时间戳」，按子串
+# 计数把第 1 镜算成出现两次而 QC PRE 误拦。
+# 行首前缀允许：markdown 列表/粗体/标题符号，或行内小节标签（如
+# `integrated_multimodal_description: [Shot 1]` 的字段名）。反引号、中文正文、
+# 括号等都不在允许集里——那些是正文提及，不是新镜头块。
+_SHOT_LINE_PREFIX_RE = re.compile(
+    r"^[ \t*>#_*-]*(?:[A-Za-z_][A-Za-z0-9_]*:\s*)?$")
+
+
+def shot_block_matches(text: str):
+    """按生产/判据同一口径返回真正的 [Shot N] 块起点 match 序列。"""
+    for match in SHOT_TAG.finditer(str(text or "")):
+        line_start = str(text).rfind("\n", 0, match.start()) + 1
+        prefix = str(text)[line_start:match.start()]
+        if not _SHOT_LINE_PREFIX_RE.match(prefix):
+            continue
+        if str(text)[match.end():match.end() + 1] == ")":
+            continue  # (from [Shot N]) 交叉引用
+        yield match
 PICTURE_TAG = re.compile(r"<Picture\s+(\d+)>")
 SUBJECT_TAG = re.compile(r"<Subject\s+(\d+)>")
 

@@ -117,4 +117,4 @@ Preconditions:
 - 两审查卡、交付闸门（成片宽高、最终包 `timeline.json` 段数）与 i2v/t2v 同一口径；段视频要按段表时长/帧数交真实视频。段数/段型由真实规划决定（桩测试是 opening / camera_cut / ending 三段）；用 `pending` 看 `segment_index` 再决定下一步。
 - 第 1 段 opening 的段首帧由开场首帧承接，没有 `director_firstframe_review` / `director_segment_image`；`director_firstframe_review` 从切镜段才开始。fl2v 不是 i2v：不要漏掉 `director_tailframe_review` 这步直接等 `segment_video`。
 
-未验证标注：本路线配方按当前代码（`step_machine.py` 的 `ACTION_DIRECTOR_TAILFRAME_REVIEW` / `ACTION_DIRECTOR_FIRSTFRAME_REVIEW`、`jobs.py` 决议支与 `test_director_fl2v_mainstream_430.py`）写成；前端缺卡来自对 `frontend/src` 的检索。本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
+实跑记录（2026-12-17，run `20261217-director-fl2v`）：虚构情节，真实服务/模型，两张主流卡走界面，开场首帧 `director_start_image` + 单段 `opening`（export 107 帧）交真实视频并走 `director_delivery` 到 `completed`；证据 44 个文件，cleanup PASS。本轮只规划出单段，**没有触发** `director_tailframe_review`，多段尾帧审批及缺卡路径仍未实跑。

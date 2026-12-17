@@ -96,4 +96,4 @@ Preconditions:
 - 阶段 2（规划 + 写段 + 打包）会真实调用模型并消耗时间；`wait` 超时给足。
 - 两审查卡与 base 同 selector、同轮按镜修订；t2v 没有 `director_start_image`，也没有 `director_firstframe_review` / `director_segment_image` / `director_tailframe_review`，别等错 kind。
 
-未验证标注：本路线配方按当前代码（导演台 t2v 阶段 2、段循环、`director_delivery` 决议支与对应测试）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
+实跑记录（2026-12-17，run `20261217-director-t2v`）：真实服务/模型，两张主流审查卡走界面 `review`，阶段 2 规划/打包、单段 `opening`（export 107 帧）交真实视频、`director_delivery` 交付之路由走生产决议接口 `resolve`，到达 `completed`；证据 41 个文件，初始包 `director/initial.mmxpack.zip` 与 `final.mp4` 盘上存在，cleanup PASS。画布 `1280x720` 按 16:9 对齐到 `1280x736`，与 107 帧真实视频一致。未覆盖分支：多段、导演台交付 UI 上传（本轮用 `resolve` 见证）。

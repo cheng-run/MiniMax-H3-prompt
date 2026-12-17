@@ -87,4 +87,4 @@ Preconditions:
 - 全部段通过后自动拼 `final.mp4` 并转 `completed`，没有 `director_delivery` 卡；ref 也没有 `mainstream_shot_review` / `mainstream_prompt_review`（审的是 `stage1_review`），别等错待办 kind。
 - 真实素材图和段视频由用户在 ComfyUI/剪辑侧产出；验收不得用桩管线生成数充作真实证据。
 
-未验证标注：本路线配方按当前代码（`stage1_review` / `asset_image` / `asset_extra` / `segment_video` 决议支与 `test_api_fake_pipeline_ref.py`）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
+实跑记录（2026-12-17，run `20261217-base-ref`）：真实服务/模型 + 界面卡片一路到 `completed`；证据 49 个文件在 `output/verify-workbench/20261217-base-ref/evidence/`，cleanup PASS。素材 1/2 用旧会话真实图校对不通过，走合法出口 `keep_description` 定稿；素材 3 校对通过；全部段视频交回后自动拼接 `final.mp4`（盘上存在）。未覆盖分支：真实 ComfyUI 出图/出片（按验收边界归用户）。

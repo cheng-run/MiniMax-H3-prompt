@@ -336,6 +336,27 @@ def test_pre_reads_bold_list_markers_like_the_real_storyboard_reply():
     assert [row.face_risk for row in report.rows] == [False, True, False]
 
 
+def test_pre_ignores_inline_shot_tag_mentions_in_body_text():
+    """正文里提到的 `[Shot 1]` 不是第二个镜头块——2026-12-17 director-r2v 实跑。
+
+    镜头表第 1 镜正文写了「`[Shot 1]` 不写时间戳」，旧切行把它算成第 1 镜出现
+    两次，QC PRE 误拦；生产侧与判据层共用 shot_block_matches（行首前缀才认块首）。
+    """
+    from minimax_h3_prompt.segment_prompts import split_shots_from_prompt
+
+    table = (
+        "**[Shot 1]**\n"
+        "- **动作**：the woman walks toward the closed door.\n"
+        "- **时长与切点**：`[Shot 1]` 不写时间戳。\n"
+    )
+    report = qc_gates.evaluate_pre(table)
+    assert report.blocked is False
+    assert not any("出现了两次" in issue.message for issue in report.issues)
+    shots = split_shots_from_prompt(table)
+    assert [shot.shot_number for shot in shots] == [1], \
+        f"正文内联的 [Shot 1] 被生产侧切成第二个镜头：{[s.shot_number for s in shots]}"
+
+
 def test_default_thresholds_are_the_413_calibrated_values():
     """阈值默认值是 #413 实跑校准定版的那三个数（2026-12-13，样本会话
     GEN002：语义分 0.88–0.97、逐镜词 3932–6015 字）——改这里的期望就等于

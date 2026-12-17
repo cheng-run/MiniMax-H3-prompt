@@ -3963,13 +3963,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 切行换回只认行首裸标记：列表粗体形的真实镜头表（分镜师提示词定的
         # 形态，#413 实跑暴露）整份切不到，用例当场红（动作全缺、风险全假阴性）。
         "src/minimax_h3_prompt/qc_gates.py",
-        "    starts = [\n"
-        "        match for match in SHOT_TAG.finditer(text)\n"
-        "        if text[match.end():match.end() + 1] != \")\"\n"
-        "    ]\n",
-        "    starts = [  # 变异：切行退回行首裸标记（#413）\n"
-        "        match for match in re.finditer(r\"(?m)^\\[Shot\\s+(\\d+)\\]\", text)\n"
-        "    ]\n",
+        "    starts = list(shot_block_matches(text))\n",
+        "    starts = list(  # 变异：切行退回行首裸标记（#413，2026-12-17 锚点随共享判据更新）\n"
+        "        re.finditer(r\"(?m)^\\[Shot\\s+(\\d+)\\]\", text)\n"
+        "    )\n",
         ("tests/test_qc_gates_407.py"
          "::test_pre_reads_bold_list_markers_like_the_real_storyboard_reply",),
         "切行退回行首裸标记＝真实镜头表整份切不到、三镜误杀——"
@@ -4980,6 +4977,35 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_i2va_per_shot_firstframe.py"
          "::test_new_state_key_is_declared_and_persisted_and_route_gate_is_narrow",),
         "路线门漏排 ref＝多参 I2VA 会话被当成产逐镜首帧词，返工入口与产物面口径分叉（2026-12-16）",
+    ),
+    Mutation(
+        "r2v_brief_uses_refs_hidden",
+        # r2v 摘出 brief_uses_refs：生产人/设计师看不到上传素材语义名，阶段 1 自造
+        # 另一套资产名，素材循环按名字取词 AssetPromptMissing（2026-12-17 实跑）。
+        "src/minimax_h3_prompt/brief_parser.py",
+        "    if is_director_mode(brief.mode):\n"
+        "        return brief.director_mode == \"r2v\"\n"
+        "    return brief.mode == \"ref\" or brief.variant in FRAME_VARIANTS\n",
+        "    if is_director_mode(brief.mode):\n"
+        "        return False  # 变异：导演台 r2v 参考素材对阶段 1 不可见\n"
+        "    return brief.mode == \"ref\" or brief.variant in FRAME_VARIANTS\n",
+        ("tests/test_director_prompts.py"
+         "::test_r2v_uploaded_semantic_names_reach_stage1_prompts",),
+        "导演台 r2v 参考素材对阶段 1 不可见＝设计师自造资产名、素材循环 AssetPromptMissing——"
+        "「上传语义名要进制作人/设计师请求」这条守卫必须咬住（2026-12-17）",
+    ),
+    Mutation(
+        "shot_markers_inline_mentions_counted",
+        # 去掉行首前缀过滤：正文里提到的 `[Shot 1]` 也当块首，第 1 镜被算两次、
+        # 生产侧也会把表格正文切成两段（2026-12-17 director-r2v 实跑）。
+        "src/minimax_h3_prompt/text_patterns.py",
+        "        if not _SHOT_LINE_PREFIX_RE.match(prefix):\n"
+        "            continue\n",
+        "        pass  # 变异：正文内联 [Shot N] 也当块首（2026-12-17）\n",
+        ("tests/test_qc_gates_407.py"
+         "::test_pre_ignores_inline_shot_tag_mentions_in_body_text",),
+        "正文内联 [Shot 1] 被当成第二个镜头块＝QC PRE 误报镜号出现两次、生产侧也切错——"
+        "「只有行首标记才是镜头块」这条守卫必须咬住（2026-12-17）",
     ),
     Mutation(
         "frontend_shot_first_frame_kind_not_grouped",

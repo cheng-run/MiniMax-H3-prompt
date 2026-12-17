@@ -96,4 +96,4 @@ Preconditions:
 - r2v 的 `asset_image` 与 ref 的情况不同：没有后续补交口，全部素材定稿后直接进规划/打包，不需要 `resolve --kind asset_extra`。
 - 画布必选；缺了会在交付核对停。画布 `720x1280` 与实际成片宽高按对齐档走（界面可能有 `canvas-snapped` 提示），以计划/交付核对为准。
 
-未验证标注：本路线配方按当前代码（`workbench_store.ensure_can_advance` 的 r2v 素材门槛、`jobs.py` 的 `STEP_ASSET_LOOP` / `STEP_ASSET_EXTRA` 分支与 `test_api_fake_pipeline_director_r2v.py`）写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
+实跑记录（2026-12-17，run `20261217-director-r2v-r4`）：上传语义名参考素材「虚构科技公司CEO」→ 真实阶段 1（两审查卡走界面）→ 素材循环 1 件（交回旧会话真实图，校对报发型/外套等 3 处差异，按合法出口 `keep_description` 定稿）→ 规划/写段/打包 → 单段 `opening`（export 107 帧）交真实视频 → `director_delivery` 交成片与包（走生产决议接口 `resolve`）→ `completed`；证据 45 个文件，cleanup PASS。本轮暴露并已修的两条：①阶段 1 看不到上传语义名（`brief_uses_refs` 漏 director r2v）导致设计师自造资产名、素材循环 `AssetPromptMissing`；②镜头表正文内联提到的 `[Shot 1]` 被切行当第二个镜头块、QC PRE 误报镜号重复。未覆盖分支：多段（本轮 `duration 4.5` 只规划单段）、片段替换 `reopen`。

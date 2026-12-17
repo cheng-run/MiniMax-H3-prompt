@@ -605,7 +605,9 @@ def _asks_for_rendered_text(text: str) -> bool:
 
 
 def _shot_numbers(table: str) -> list[int]:
-    return [int(n) for n in re.findall(r"\[Shot\s+(\d+)\]", str(table or ""))]
+    from .text_patterns import shot_block_matches
+
+    return [int(m.group(1)) for m in shot_block_matches(table)]
 
 
 def _row_texts(table: str) -> dict[int, str]:
@@ -621,14 +623,14 @@ def _row_texts(table: str) -> dict[int, str]:
     子串扫描会把正文中顺带提到的 [Shot N] 也当块首——与生产侧
     _shot_starts 排除 (from [Shot N]) 交叉引用的处理一致：
     紧跟 ) 的引用不切（真实引用形见 segment_prompts docstring）。
+    正文里用反引号提到的 `[Shot N]` 同样不是块首（2026-12-17 director-r2v
+    实跑：正文一句「`[Shot 1]` 不写时间戳」被算成第 1 镜出现两次）；
+    两头共用 text_patterns.shot_block_matches 这一处判据。
     """
-    from .text_patterns import SHOT_TAG
-
     text = str(table or "")
-    starts = [
-        match for match in SHOT_TAG.finditer(text)
-        if text[match.end():match.end() + 1] != ")"
-    ]
+    from .text_patterns import shot_block_matches
+
+    starts = list(shot_block_matches(text))
     blocks: dict[int, str] = {}
     for index, match in enumerate(starts):
         end = starts[index + 1].start() if index + 1 < len(starts) else len(text)

@@ -2,7 +2,7 @@
 
 这是 `verify-workbench` skill 的维护源：先读本索引，再按路线的 feature 文件逐步驱动工作台。每份 feature 都按真实用户路径列出检查点、helper 命令与可观察结果。
 
-**本轮验证状态（2026-12-17）**：`base-t2va` 已端到端实跑（run `20261217-base-t2va-proof`，真实服务 + 真实模型 + 真实浏览器 + 证据 + cleanup，证据在 `output/verify-workbench/20261217-base-t2va-proof/evidence/`，40 个文件）。`base-fl2va` 也实跑了（run `20261217-base-fl2va`，36 个证据文件）：launch/doctor、两审查卡、镜头表通过、终审按镜修订、单帧重出（只有首帧 sha 变、尾帧 sha 不变）与 cleanup 都通，那次**终审被 QC `rendered_text` 假阳性阻断，未到 `completed`**（根因与证据在 `base-fl2va.md` 的 Gotchas）。该误判与 helper 多轮证据覆盖两处缺陷已修（`qc_gates.py` 按命中词所在分句判否定、`wb_verify.py` 同名证据自动换 `-r2/-r3` 轮次后缀；定向用例 51 passed，两条守卫变异均杀死），但修后端到端复跑到 `completed` 尚未重跑。其余 6 条路线（`base-i2va`、`base-ref`、`director-t2v`、`director-i2v`、`director-fl2v`、`director-r2v`）的配方按当前代码（main `26f686b`）和对应测试写就，本轮未实跑；第一次真跑时若与配方不符，以实测为准并把差异记进对应 feature 的 Gotchas。
+**本轮验证状态（2026-12-17）**：用户告知已亲自验收 `base-t2va`（run `20261217-base-t2va-proof`，40 个证据文件）、`base-i2va`、`base-fl2va`。本轮代理在真实服务/模型/浏览器下续验其余五条路线：`base-ref`（run `20261217-base-ref`，49 个证据文件）、`director-t2v`（run `20261217-director-t2v`，41 个）、`director-i2v`（run `20261217-director-i2v-r3`，43 个；前两次 run 因语义自评阻断留证在 `-r2`）、`director-fl2v`（run `20261217-director-fl2v`，44 个）、`director-r2v`（run `20261217-director-r2v-r4`，45 个）全部到达 `completed`，证据都在 `output/verify-workbench/<run-id>/evidence/`，cleanup 均 PASS；各路线实跑差异与未覆盖分支见对应 feature 末尾的「实跑记录」。本轮顺带修复并守卫：QC `rendered_text` 否定跨逗号列举、导演台 r2v 阶段 1 参考素材语义名可见性与原名锁定、正文内联 `[Shot N]` 被误当镜头块（见对应 feature Gotchas 与 `scripts/mutation_check.py` 新增变异）。
 
 ## Baseline preconditions
 

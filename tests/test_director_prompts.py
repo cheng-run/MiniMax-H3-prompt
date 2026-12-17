@@ -78,6 +78,30 @@ def test_brief_block_sends_director_mode_to_the_request():
     assert "导演台模式" not in _brief_block(Brief(mode="base", variant="I2VA"))
 
 
+def test_r2v_uploaded_semantic_names_reach_stage1_prompts():
+    """导演台 r2v 上传的语义名必须进制作人/设计师请求，否则阶段 1 自造资产名。
+
+    2026-12-17 director-r2v 实跑：ledger 有用户上传的「虚构科技公司CEO」，但阶段 1
+    资产图词只写了 CEO_综合板 等四个自造名；素材循环按语义名取词当场 AssetPromptMissing。
+    修复是把 r2v 纳进 ``brief_uses_refs``，本用例钉住三处请求面的可见性。
+    """
+    from minimax_h3_prompt.brief_parser import brief_uses_refs
+    from minimax_h3_prompt.graph.nodes import _brief_block, _design_context
+
+    refs = [RefItem(picture=1, name="虚构科技公司CEO", description="", path="")]
+    r2v = Brief(mode="director", variant="T2VA", director_mode="r2v",
+                plot="剧情", refs=refs)
+    assert brief_uses_refs(r2v) is True
+    assert "虚构科技公司CEO" in _brief_block(r2v)
+    assert "虚构科技公司CEO" in _design_context({}, r2v, layer="character")
+    for mode in ("t2v", "i2v", "fl2v"):
+        other = Brief(mode="director", variant="T2VA", director_mode=mode,
+                      plot="剧情", refs=refs)
+        assert brief_uses_refs(other) is False
+        assert "虚构科技公司CEO" not in _brief_block(other)
+        assert "虚构科技公司CEO" not in _design_context({}, other, layer="character")
+
+
 def test_session_route_filter_keeps_asset_prompts_only_where_they_belong():
     """`_route_filtered_state` 的过滤判据换成路线能力判据（#103 点名的接线点）。
 

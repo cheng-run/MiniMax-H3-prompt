@@ -166,6 +166,15 @@ def _design_context(state: PipelineState, brief: Brief, layer: str) -> str:
     用户没要求的产物被替换掉。
     """
     refs = format_ref_meta(brief.refs) if brief.refs else "（无）"
+    if brief_uses_refs(brief) and brief.refs and (
+            brief.is_director and brief.director_mode == "r2v"):
+        # 上传素材的语义名是素材循环按名取词的唯一键（2026-12-17 实跑：设计师给
+        # 「虚构科技公司CEO」加了「_综合母版」后缀，AssetPromptMissing）。这里直接
+        # 把命名锁死，别让模型自行加后缀或改名成「XX_综合板」。
+        refs += (
+            "\n（以上用户上传参考素材的语义名是固定资产名：资产清单必须原样"
+            "使用这些名字（属于本类的直接照抄，不得加后缀或另起别名），否则"
+            "素材循环按语义名取不到词。）")
     return _ctx(
         原始剧情=brief.plot,
         起步澄清=brief.clarifications,

@@ -306,7 +306,14 @@ def shot_prompt_frame_variant(brief: Brief | None) -> str:
 
 
 def brief_uses_refs(brief: Brief) -> bool:
-    """该 brief 是否需要参考图：ref 模式（角色/场景）或帧变体（首/尾帧锚点）。"""
+    """该 brief 是否需要参考图：ref 模式（角色/场景）、帧变体（首/尾帧锚点）或导演台 r2v。
+
+    导演台 r2v 的参考图在阶段 1 由素材台账注入 ``brief.refs``（语义名＝台账唯一对号键）；
+    漏掉它会让制作人/设计师看不到用户上传的语义名，自造另一套资产名，素材循环随后
+    按名字取词硬失败（2026-12-17 director-r2v 实跑：AssetPromptMissing「虚构科技公司CEO」）。
+    """
+    if is_director_mode(brief.mode):
+        return brief.director_mode == "r2v"
     return brief.mode == "ref" or brief.variant in FRAME_VARIANTS
 
 

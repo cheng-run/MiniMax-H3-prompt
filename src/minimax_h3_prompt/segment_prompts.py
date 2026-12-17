@@ -24,6 +24,7 @@ from .text_patterns import (
     AT_TIMESTAMP as _AT_TIME_RE,
     LEADING_TIMESTAMP as _BARE_TIMESTAMP_LINE,
     SHOT_TAG as _SHOT_BLOCK,
+    shot_block_matches,
 )
 from .tools.h3_validator import (
     ALIGN_TEMPLATES,
@@ -154,18 +155,13 @@ class ShotPrompt:
 
 
 def _shot_starts(prompt: str) -> list[re.Match]:
-    """定位真正的镜头块起点，排除 `(from [Shot N])` 之类的交叉引用。
+    """定位真正的镜头块起点，排除 `(from [Shot N])` 与正文内联 `[Shot N]` 提及。
 
-    引用特征：`[Shot N]` 紧跟 `)`（如 `(from [Shot 1]) is fully referenced.`）；
-    真实镜头块开头是 `[Shot N] ` + 正文 / `At MM:SS.mmm`。
+    引号里的 `[Shot 1]` 不是块首（2026-12-17 director-r2v 实跑：镜头表正文一句
+    「`[Shot 1]` 不写时间戳」被当成第 1 镜块首，判据层报镜号出现两次）；判据与
+    QC 切行共用 text_patterns.shot_block_matches 一份。
     """
-    starts: list[re.Match] = []
-    for match in _SHOT_BLOCK.finditer(prompt):
-        rest = prompt[match.end():match.end() + 1]
-        if rest == ")":
-            continue  # 交叉引用，非镜头块
-        starts.append(match)
-    return starts
+    return list(shot_block_matches(prompt))
 
 
 def _end_seconds_for(blocks: list[tuple[int, float, str]], index: int, total_duration: float | None) -> float | None:
