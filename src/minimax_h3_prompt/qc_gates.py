@@ -152,14 +152,18 @@ _RENDERED_TEXT_WORDS: tuple[str, ...] = (
     "出现文字", "出现清晰", "可读的文字", "招牌上写着", "字幕显示",
     "readable text", "text appears", "sign reads",
 )
-# 分句符：命中词只看它所在分句的前文，避免前一分句的否定掩盖后一分句的正向要求。
-_RENDERED_TEXT_CLAUSE_BREAK_RE = re.compile(r"[,，;；。.!?！？\n]")
-# 英文否定词：命中词前至多 3 个词内出现才按否定处理（no visible text appears /
-# no readable text / without any readable text 都落在窗内；no hat while a sign
-# reads 里的 no 隔了 4 个词，不会误吞正向要求）。
+# 句子边界：命中词所在句子里判否定；句号/分号/换行才断句，逗号不断句——
+# 「with no cables, packaging, price card, or readable text」的 no 要跨过逗号列举
+# 覆盖到 readable text（2026-12-17 director-i2v 实跑暴露：按逗号切分只剩
+# "or readable text"，看不到前面的 no，否定清单被误判成要求渲染文字）。
+_RENDERED_TEXT_SENTENCE_BREAK_RE = re.compile(r"[;；。.!?！？\n]")
+# 转折连词后的正向小句不再继承前面的否定：No text, but a sign reads OPEN 要拦。
+_RENDERED_TEXT_CONTRAST_RE = re.compile(
+    r"\b(?:but|however|yet|whereas|although|though|while|except)\b"
+    r"|但是|但|不过|然而|却|只是|而是")
+# 英文否定词：命中词所在句子（转折词之后）里出现即按否定处理。
 _RENDERED_TEXT_NEG_EN_WORDS: frozenset[str] = frozenset(
     {"no", "not", "never", "without", "none", "nowhere"})
-_RENDERED_TEXT_NEG_EN_WINDOW = 3
 # 中文否定：多字否定词后容 0–3 个字（没有可读的 / 没有任何可读的），或单字「不」
 # 紧贴命中词（不出现文字）。「不断出现文字」的「不」后面不是否定结构，不命中。
 _RENDERED_TEXT_NEG_ZH_RE = re.compile(
@@ -575,13 +579,14 @@ def has_action_text(text: str) -> bool:
 
 
 def _negated_rendered_text(prefix: str) -> bool:
-    """命中词所在分句的前文里，紧贴它前面是否有否定结构。"""
-    clause = _RENDERED_TEXT_CLAUSE_BREAK_RE.split(prefix)[-1].strip()
-    if _RENDERED_TEXT_NEG_ZH_RE.search(clause):
+    """命中词所在句子里，否定词是否覆盖到它（跨逗号列举仍属同一否定）。"""
+    sentence = _RENDERED_TEXT_SENTENCE_BREAK_RE.split(prefix)[-1].strip()
+    # 转折连词起的新小句是正向要求，不能继承前半句的否定。
+    segment = _RENDERED_TEXT_CONTRAST_RE.split(sentence)[-1].strip()
+    if _RENDERED_TEXT_NEG_ZH_RE.search(segment):
         return True
-    words = re.findall(r"[a-z']+", clause.lower())
-    window = words[-_RENDERED_TEXT_NEG_EN_WINDOW:]
-    return any(word in _RENDERED_TEXT_NEG_EN_WORDS for word in window)
+    words = re.findall(r"[a-z']+", segment.lower())
+    return any(word in _RENDERED_TEXT_NEG_EN_WORDS for word in words)
 
 
 def _asks_for_rendered_text(text: str) -> bool:

@@ -3923,16 +3923,40 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 否定结构不再识别：no visible text appears / 没有可读的文字 又被当成
         # 正向要求，整镜误杀——「否定句不命中」这条守卫当场红。
         "src/minimax_h3_prompt/qc_gates.py",
-        "    if _RENDERED_TEXT_NEG_ZH_RE.search(clause):\n"
+        "    if _RENDERED_TEXT_NEG_ZH_RE.search(segment):\n"
         "        return True\n"
-        "    words = re.findall(r\"[a-z']+\", clause.lower())\n"
-        "    window = words[-_RENDERED_TEXT_NEG_EN_WINDOW:]\n"
-        "    return any(word in _RENDERED_TEXT_NEG_EN_WORDS for word in window)\n",
+        "    words = re.findall(r\"[a-z']+\", segment.lower())\n"
+        "    return any(word in _RENDERED_TEXT_NEG_EN_WORDS for word in words)\n",
         "    return False  # 变异：否定结构不识别，否定句照旧命中\n",
         ("tests/test_qc_gates_407.py"
          "::test_post_accepts_negated_text_mentions_around_the_locked_sentence",),
         "否定不识别＝no visible text appears 与「没有可读的文字」被当成渲染文字要求，"
         "整镜误杀——「否定句不命中」这条守卫必须咬住",
+    ),
+    Mutation(
+        "qc_rendered_text_sentence_scope_back_to_comma",
+        # 否定作用域退回逗号切分：with no cables, packaging, price card, or
+        # readable text 只剩 "or readable text"，前面的 no 丢失（director-i2v
+        # 实跑暴露），列表否定句被误判成要求渲染文字。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "_RENDERED_TEXT_SENTENCE_BREAK_RE = re.compile(r\"[;；。.!?！？\\n]\")",
+        "_RENDERED_TEXT_SENTENCE_BREAK_RE = re.compile(r\"[,，;；。.!?！？\\n]\")",
+        ("tests/test_qc_gates_407.py"
+         "::test_post_accepts_negated_text_in_comma_list",),
+        "否定按逗号切分＝否定清单里的 readable text 被误杀，"
+        "「否定跨逗号列举仍覆盖命中词」这条守卫必须咬住",
+    ),
+    Mutation(
+        "qc_rendered_text_contrast_reset_disabled",
+        # 去掉转折词重置：前半句的否定会吞掉 but 后的正向要求（sign reads OPEN），
+        # 该拦不拦。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    segment = _RENDERED_TEXT_CONTRAST_RE.split(sentence)[-1].strip()",
+        "    segment = sentence  # 变异：转折词不再另起正向小句",
+        ("tests/test_qc_gates_407.py"
+         "::test_post_blocks_positive_text_after_contrast_word_in_same_sentence",),
+        "转折词不重置否定＝前半句 no 吞掉 but 后的 sign reads OPEN，rendered_text 漏放，"
+        "「转折小句正向要求仍要拦」这条守卫必须咬住",
     ),
     Mutation(
         "qc_row_split_back_to_line_start_only",

@@ -154,6 +154,34 @@ def test_post_still_blocks_positive_text_request_next_to_a_negated_clause():
     assert "rendered_text" in {i.code for i in report.issues if i.shot == 1}
 
 
+def test_post_accepts_negated_text_in_comma_list():
+    """否定词跨逗号列举仍覆盖后面的 readable text（director-i2v 实跑暴露）。"""
+    clean = (
+        _GOOD_SHOT_ONE
+        + "\nThe display contains only the graphics card and the low plinth,"
+        " with no cables, packaging, price card, or readable text."
+    )
+    report = qc_gates.evaluate_post(
+        _GOOD_TABLE,
+        [{"number": 1, "prompt": clean}, {"number": 2, "prompt": _GOOD_SHOT_TWO}],
+    )
+    assert "rendered_text" not in {i.code for i in report.issues if i.shot == 1}
+
+
+def test_post_blocks_positive_text_after_contrast_word_in_same_sentence():
+    """同句转折词后的正向要求不继承前面的否定：no cables, but a sign reads OPEN 要拦。"""
+    dirty = (
+        _GOOD_SHOT_ONE
+        + "\nThe card has no cables, but a sign reads OPEN above the door."
+    )
+    report = qc_gates.evaluate_post(
+        _GOOD_TABLE,
+        [{"number": 1, "prompt": dirty}, {"number": 2, "prompt": _GOOD_SHOT_TWO}],
+    )
+    assert report.verdict(1) == "blocked"
+    assert "rendered_text" in {i.code for i in report.issues if i.shot == 1}
+
+
 def test_post_requires_one_prompt_per_table_shot():
     report = qc_gates.evaluate_post(
         _GOOD_TABLE, [{"number": 1, "prompt": _GOOD_SHOT_ONE}])
