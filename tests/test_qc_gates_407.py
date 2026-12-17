@@ -125,6 +125,35 @@ def test_post_blocks_rendered_text_anywhere_in_a_shot():
     assert "rendered_text" in {i.code for i in report.issues if i.shot == 2}
 
 
+def test_post_accepts_negated_text_mentions_around_the_locked_sentence():
+    """否定句不命中：锁定句 no visible text appears 与「没有可读的文字」都不是要求渲染文字。"""
+    clean = (
+        _GOOD_SHOT_ONE
+        + "\nNo other animal, no human and no visible text appears anywhere in the film."
+        + "\n画面里没有可读的文字，也没有字幕。"
+    )
+    report = qc_gates.evaluate_post(
+        _GOOD_TABLE,
+        [{"number": 1, "prompt": clean}, {"number": 2, "prompt": _GOOD_SHOT_TWO}],
+    )
+    assert "rendered_text" not in {i.code for i in report.issues if i.shot == 1}
+
+
+def test_post_still_blocks_positive_text_request_next_to_a_negated_clause():
+    """否定只按命中词所在分句就近判：同一镜别处的正向要求仍要拦。"""
+    dirty = (
+        _GOOD_SHOT_ONE
+        + "\nNo other animal, no human and no visible text appears anywhere in the film."
+        + " A sign reads OPEN above the door."
+    )
+    report = qc_gates.evaluate_post(
+        _GOOD_TABLE,
+        [{"number": 1, "prompt": dirty}, {"number": 2, "prompt": _GOOD_SHOT_TWO}],
+    )
+    assert report.verdict(1) == "blocked"
+    assert "rendered_text" in {i.code for i in report.issues if i.shot == 1}
+
+
 def test_post_requires_one_prompt_per_table_shot():
     report = qc_gates.evaluate_post(
         _GOOD_TABLE, [{"number": 1, "prompt": _GOOD_SHOT_ONE}])

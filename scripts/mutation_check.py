@@ -3902,6 +3902,39 @@ MUTATIONS: tuple[Mutation, ...] = (
         "这条守卫必须咬住（#411）",
     ),
     Mutation(
+        "qc_rendered_text_negation_matches_whole_text",
+        # 否定判据退回全文：锁定句 no visible text appears 会让同一镜别处的正向
+        # 要求也被一并放行——「否定只按命中词所在分句就近判」这条守卫当场红
+        # （2026-12-17 base-fl2va 实跑暴露：全局否定会把招牌写字一起吞）。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "            if not _negated_rendered_text(lowered[:index]):\n"
+        "                return True\n",
+        "            # 变异：全文见否定就整条放行（旧口径）\n"
+        "            if not any(neg in lowered for neg in (\n"
+        "                    \"no visible text\", \"no readable\", \"没有可读\")):\n"
+        "                return True\n",
+        ("tests/test_qc_gates_407.py"
+         "::test_post_still_blocks_positive_text_request_next_to_a_negated_clause",),
+        "否定按全文判＝锁定句的 no visible text appears 吞掉同一镜的招牌写字，"
+        "rendered_text 漏放——「逐处命中就近判否定」这条守卫必须咬住",
+    ),
+    Mutation(
+        "qc_rendered_text_negation_disabled",
+        # 否定结构不再识别：no visible text appears / 没有可读的文字 又被当成
+        # 正向要求，整镜误杀——「否定句不命中」这条守卫当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    if _RENDERED_TEXT_NEG_ZH_RE.search(clause):\n"
+        "        return True\n"
+        "    words = re.findall(r\"[a-z']+\", clause.lower())\n"
+        "    window = words[-_RENDERED_TEXT_NEG_EN_WINDOW:]\n"
+        "    return any(word in _RENDERED_TEXT_NEG_EN_WORDS for word in window)\n",
+        "    return False  # 变异：否定结构不识别，否定句照旧命中\n",
+        ("tests/test_qc_gates_407.py"
+         "::test_post_accepts_negated_text_mentions_around_the_locked_sentence",),
+        "否定不识别＝no visible text appears 与「没有可读的文字」被当成渲染文字要求，"
+        "整镜误杀——「否定句不命中」这条守卫必须咬住",
+    ),
+    Mutation(
         "qc_row_split_back_to_line_start_only",
         # 切行换回只认行首裸标记：列表粗体形的真实镜头表（分镜师提示词定的
         # 形态，#413 实跑暴露）整份切不到，用例当场红（动作全缺、风险全假阴性）。

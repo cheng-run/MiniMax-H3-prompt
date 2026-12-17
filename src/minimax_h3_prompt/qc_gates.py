@@ -144,13 +144,27 @@ _UNFINISHED_WORDS: tuple[str, ...] = (
 # 渲染文字的确定性近似（ADR 0045 阻断项）：H3 最容易把「画面里出现可读文字」
 # 写成招牌/字幕——词里**要求**出现可读文字即命中。只认「要求出现」的措辞，
 # 「没有文字/无字幕」这类否定句不命中（否定句恰恰是合规写法）。
+# 否定必须按命中词就近判：全片锁定句「No other animal, no human and no visible
+# text appears anywhere in the film.」会被注进每一镜；若全文一见否定就整条放行，
+# 同一镜另写的「招牌上写着 OPEN」也会被一并吞掉（2026-12-17 base-fl2va 实跑暴露：
+# 旧否定词表只有 no text/no readable，子串 text appears 命中 no visible text appears）。
 _RENDERED_TEXT_WORDS: tuple[str, ...] = (
     "出现文字", "出现清晰", "可读的文字", "招牌上写着", "字幕显示",
     "readable text", "text appears", "sign reads",
 )
-_RENDERED_TEXT_NEGATIONS: tuple[str, ...] = (
-    "没有文字", "无文字", "不出现文字", "无字幕", "no text", "no readable",
-)
+# 分句符：命中词只看它所在分句的前文，避免前一分句的否定掩盖后一分句的正向要求。
+_RENDERED_TEXT_CLAUSE_BREAK_RE = re.compile(r"[,，;；。.!?！？\n]")
+# 英文否定词：命中词前至多 3 个词内出现才按否定处理（no visible text appears /
+# no readable text / without any readable text 都落在窗内；no hat while a sign
+# reads 里的 no 隔了 4 个词，不会误吞正向要求）。
+_RENDERED_TEXT_NEG_EN_WORDS: frozenset[str] = frozenset(
+    {"no", "not", "never", "without", "none", "nowhere"})
+_RENDERED_TEXT_NEG_EN_WINDOW = 3
+# 中文否定：多字否定词后容 0–3 个字（没有可读的 / 没有任何可读的），或单字「不」
+# 紧贴命中词（不出现文字）。「不断出现文字」的「不」后面不是否定结构，不命中。
+_RENDERED_TEXT_NEG_ZH_RE = re.compile(
+    r"(?:没有|无|不要|不得|不可|不能|不允许|不许|禁止|避免|勿|别|未)"
+    r"[^\s，。,.!?；;]{0,3}$|不$")
 
 
 # 精修分流的唯一一份声明（#424 / spec #414 ref 章、#420 / spec #414 base
@@ -560,11 +574,29 @@ def has_action_text(text: str) -> bool:
     return any(word in lowered for word in ACTION_WORDS)
 
 
+def _negated_rendered_text(prefix: str) -> bool:
+    """命中词所在分句的前文里，紧贴它前面是否有否定结构。"""
+    clause = _RENDERED_TEXT_CLAUSE_BREAK_RE.split(prefix)[-1].strip()
+    if _RENDERED_TEXT_NEG_ZH_RE.search(clause):
+        return True
+    words = re.findall(r"[a-z']+", clause.lower())
+    window = words[-_RENDERED_TEXT_NEG_EN_WINDOW:]
+    return any(word in _RENDERED_TEXT_NEG_EN_WORDS for word in window)
+
+
 def _asks_for_rendered_text(text: str) -> bool:
     lowered = str(text or "").lower()
-    if any(neg in lowered for neg in _RENDERED_TEXT_NEGATIONS):
-        return False
-    return any(word in lowered for word in _RENDERED_TEXT_WORDS)
+    for word in _RENDERED_TEXT_WORDS:
+        start = 0
+        while True:
+            index = lowered.find(word, start)
+            if index == -1:
+                break
+            # 逐处命中分别判否定：同一镜里的否定锁句不能把别处的正向要求也吞掉。
+            if not _negated_rendered_text(lowered[:index]):
+                return True
+            start = index + len(word)
+    return False
 
 
 def _shot_numbers(table: str) -> list[int]:
