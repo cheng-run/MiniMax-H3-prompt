@@ -5016,6 +5016,18 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「只有行首标记才是镜头块」这条守卫必须咬住（2026-12-17）",
     ),
     Mutation(
+        "single_regen_manifest_anchor_off",
+        # 单条重出请求丢掉【资产清单】锚（2026-12-17 r2v 实跑）：模型按设计正文裸名
+        # 回复，`names != [only]` 严格相等校验炸穿阶段 1，重试每次同红。
+        "src/minimax_h3_prompt/graph/nodes.py",
+        "    elif only:\n",
+        "    elif False:  # 变异：单条重出不带清单锚（2026-12-17）\n",
+        ("tests/test_asset_manifests.py"
+         "::test_single_regeneration_puts_the_manifest_anchor_in_the_request",),
+        "单条重出不带清单锚＝模型从设计正文猜名字（清单名带「道具·」前缀时回裸名），"
+        "严格相等校验重试永红——「名字逐字照抄」锚必须咬住（2026-12-17）",
+    ),
+    Mutation(
         "frontend_shot_first_frame_kind_not_grouped",
         # 前端分组表漏登记新 kind：逐镜首帧词整件从产物分区消失（artifactGroup 返回 null）。
         "frontend/src/features/sessions/artifactKinds.ts",

@@ -396,6 +396,35 @@ def test_single_regeneration_accepts_a_name_inside_the_manifest(monkeypatch):
     assert entry["name"] == "老妇人｜综合板"
 
 
+def test_single_regeneration_puts_the_manifest_anchor_in_the_request(monkeypatch):
+    """单条重出的请求也要带【资产清单】锚：名字逐字照抄，不靠模型从设计正文猜。
+
+    2026-12-17 r2v 实跑：设计端清单名是「道具·褪色红绳」，设计正文小节标题是
+    「## 1. 褪色红绳」；单条重出请求没带清单锚时，模型按正文命名回裸名，
+    ``names != [only]`` 严格相等校验当场炸穿阶段 1，重试每次同一条同样红。
+    桩模型按真实行为回应：请求里有「逐字照抄」清单项就照抄，否则给正文里的裸名。
+    """
+    names = ["道具·褪色红绳"]
+    seen: list[str] = []
+
+    def fake_run_agent(agent, message):
+        seen.append(message)
+        copied = "逐字照抄" in message and f"- {names[0]}" in message
+        return _entries_json([names[0] if copied else "褪色红绳"])
+
+    monkeypatch.setattr(nodes, "run_agent", fake_run_agent)
+
+    entry = nodes.regenerate_asset_prompt(
+        _image_agents(), "prop", names[0],
+        {"prop_design": "## 1. 褪色红绳\n\n**1. 道具身份与剧情功能**\n- 名称：船头旧红绳。",
+         ASSET_MANIFEST_FIELDS["prop"]: names},
+        _ref_brief(), model="moss")
+
+    assert entry["name"] == names[0]
+    assert f"- {names[0]}" in seen[0]
+    assert "逐字照抄" in seen[0]
+
+
 # ---------------------------------------------------------------------------
 # 5. 会话持久化：清单键进白名单，且随资产键一起按路线丢弃
 # ---------------------------------------------------------------------------

@@ -356,12 +356,23 @@ def _asset_prompt_request(kind: str, design_field: str, state: Mapping[str, Any]
     # 设计端声明的清单是**唯一的张数来源**（spec #166 D）：把名字逐条摆进来，模型才有
     # 东西可照抄。只写「按清单出词」而不给清单，模型只能回去猜设计正文里有几个资产——
     # 那正是「人物设计写『不新增母版』却拿场景建置图充数」的来路。
-    manifest = (
-        f"【资产清单】设计端声明本类母版共 {len(names)} 张，名单如下；"
-        "每个名字恰好一条，名字逐字照抄到 name，不得增删或改名：\n"
-        + "".join(f"- {name}\n" for name in names)
-        if names else ""
-    )
+    if names:
+        manifest = (
+            f"【资产清单】设计端声明本类母版共 {len(names)} 张，名单如下；"
+            "每个名字恰好一条，名字逐字照抄到 name，不得增删或改名：\n"
+            + "".join(f"- {name}\n" for name in names)
+        )
+    elif only:
+        # 单条重出同样要带名字锚（2026-12-17 r2v 实跑）：清单名带类别前缀（如
+        # 「道具·褪色红绳」），设计正文小节标题却没有前缀；请求只剩点名句时模型按正文
+        # 命名回裸名，`names != [only]` 严格相等校验炸穿整条阶段 1，且重试每次同红。
+        # 措辞与整类出词共用「逐字照抄」，两处口径不分叉。
+        manifest = (
+            "【资产清单】本次只出这 1 张；名字逐字照抄到 name，不得增删或改名：\n"
+            f"- {only}\n"
+        )
+    else:
+        manifest = ""
     return scope + manifest + _ctx(
         原始剧情=brief.plot,
         起步澄清=brief.clarifications,
