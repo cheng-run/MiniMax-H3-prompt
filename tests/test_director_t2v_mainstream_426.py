@@ -35,7 +35,7 @@ from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 # #435 续跑经统一链两卡已批后落到 packing：打包会读 director_settings，
 # 补上与 #428/#430 同形的打包设置（桩管线测试不建真实 Config）。
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0,
+    common_sense_qa=False, max_qa_iterations=0,
     director_settings=lambda: DirectorPackSettings(
         width=736, height=1280, ref_max_size=864, ref_image_size="match"),
     director_frame_tolerance=lambda: 5)

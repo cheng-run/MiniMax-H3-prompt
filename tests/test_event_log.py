@@ -168,6 +168,7 @@ def test_unknown_event_type_is_rejected(tmp_path):
     ("action_item.created", {"item_id": "i2", "kind": "asset_image",
                              "asset_index": 3}),
     ("action_item.resolved", {"item_id": "i1", "decision": "approve"}),
+    # legacy 兼容读（#443）：旧 video_prompt 产物事件载荷仍须被契约接受。
     ("artifact.created",
      {"artifact_id": "主题/GEN001/video-prompt.md", "kind": "video_prompt",
       "name": "video-prompt.md"}),

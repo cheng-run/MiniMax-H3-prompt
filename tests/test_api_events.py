@@ -30,7 +30,7 @@ from minimax_h3_prompt.workbench_store import (
 from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
-RUNTIME = SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False)
+RUNTIME = SimpleNamespace(common_sense_qa=False)
 
 
 def _brief_body(plot: str = "雨夜旧信") -> dict:
@@ -593,6 +593,7 @@ def test_replaying_the_same_events_twice_does_not_duplicate_anything(workbench):
         session = _create_session(client)
     directory = root / Path(session["session_id"])
     _append_without_snapshot(root, session["session_id"])
+    # legacy 兼容读（#443）：旧会话盘面的 video-prompt.md 产物事件重放后仍可列清单。
     (directory / "video-prompt.md").write_text("提示词正文", encoding="utf-8")
     EventLog(directory, session["session_id"]).append([
         EventDraft("artifact.created",

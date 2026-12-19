@@ -52,6 +52,7 @@ def _write_legacy(root: Path, session_id: str = "旧主题/GEN001") -> Path:
         "created_at": "2026-10-01T00:00:00+00:00",
         "updated_at": "2026-10-01T00:10:00+00:00",
     }, ensure_ascii=False), encoding="utf-8")
+    # legacy 兼容读（#443）：旧会话盘面的 ``video-prompt.md`` 仍可被旧会话列表/详情读。
     (directory / "video-prompt.md").write_text("旧提示词", encoding="utf-8")
     return directory
 

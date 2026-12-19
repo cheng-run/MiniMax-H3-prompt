@@ -306,6 +306,8 @@ def test_resume_loader_takes_the_annotation_flag_from_the_delivery_route(tmp_pat
     这是 ``validate_segment_text`` 选校验口径的依据：直出片不带注记，拿分段校验器去判它，
     两条注记判据是结构性必挂的假错。判据若写成「段数 > 1」，>15s 的单段片续跑后会被
     按错误口径判。
+
+    #443 标注：其中写盘的 ``video-prompt.md`` 只走 legacy 兼容读（#410 后无生产者）。
     """
     from minimax_h3_prompt.ref_segments import load_ref_segments_for_resume
     from minimax_h3_prompt.segment_planner import SegmentPlan

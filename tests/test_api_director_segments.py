@@ -70,7 +70,7 @@ PLAN = DirectorPlan(mode="fl2v", total_frames=333, segments=(
 
 def _runtime(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
-        roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0,
+        common_sense_qa=False, max_qa_iterations=0,
         director_settings=lambda: DirectorPackSettings(
             width=736, height=1280, ref_max_size=864, ref_image_size="match"),
         director_comfy_output_root=lambda: tmp_path / "comfy-output",

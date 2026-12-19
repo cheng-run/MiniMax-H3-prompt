@@ -1729,14 +1729,6 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     # D5 两轴复审（#243）：同一条事实被抄成多份时的守卫——改一处，另一处不许静默过时。
     Mutation(
-        "accept_d5_secret_values_copied",
-        "scripts/accept_d5.py",
-        "from minimax_h3_prompt.logging_setup import secret_values  # noqa: E402  先补路径再导入",
-        "from minimax_h3_prompt.logging_setup import redact_text as secret_values  # noqa: E402  先补路径再导入",
-        ("tests/test_accept_d5.py::test_secret_values_uses_the_logging_setup_implementation",),
-        "验收脚本自带一份脱敏实现＝脚本判过、服务端日志判不过（#243 复审）",
-    ),
-    Mutation(
         "credential_suffix_dropped",
         "src/minimax_h3_prompt/logging_setup.py",
         '    "_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIAL")\n',
@@ -2003,17 +1995,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/test_workbench_store.py"
          "::test_segment_out_reads_legacy_rejection_reason_as_semantic_warning",),
         "旧快照的 rejection_reason 读不出来＝已有会话的语义提示整段消失、且不报错（#270）",
-    ),
-    Mutation(
-        "config_source_assertion_always_true",
-        "scripts/accept_d6.py",
-        "    problems: list[str] = []\n"
-        "    actual_path = str(facts.get(\"config_path\") or \"\")\n",
-        "    problems: list[str] = []\n"
-        "    return problems\n"
-        "    actual_path = str(facts.get(\"config_path\") or \"\")\n",
-        ("tests/test_accept_d6.py::test_config_source_problems_names_every_mismatch",),
-        "配置来源比对恒真＝拿着错的端点/模型/配置跑完整轮真实调用，整轮证据白费（#251）",
     ),
     Mutation(
         "batch_crlf_guard_off",

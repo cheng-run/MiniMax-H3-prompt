@@ -175,7 +175,7 @@ def _run_stage1(tmp_path, monkeypatch, brief: Brief | None = None
 
     state, _, _ = pipeline.run_stage1(
         brief,
-        SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False),
+        SimpleNamespace(common_sense_qa=False),
     )
     return state, requests, roles
 

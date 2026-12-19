@@ -35,7 +35,7 @@ from workbench_client import workbench_client
 ENV = "MINIMAX_FAKE_PIPELINE"
 FILM_SIZE = (736, 1280)
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_qa=False, max_qa_iterations=0,
+    max_qa_iterations=0,
     common_sense_qa=False,
     director_settings=lambda: DirectorPackSettings(
         width=FILM_SIZE[0], height=FILM_SIZE[1], ref_max_size=864,

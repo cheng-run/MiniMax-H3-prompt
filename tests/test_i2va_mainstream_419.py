@@ -39,7 +39,7 @@ from minimax_h3_prompt.tools.h3_validator import ALIGN_TEMPLATES
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 # 帧词节点的固定回复：一份合法的 I2VA 首帧 bundle JSON（桩只换「谁写」，
 # 解析与落键仍走真实工厂那一份）。

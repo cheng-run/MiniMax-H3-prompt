@@ -21,7 +21,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 FRAME_BUNDLE = {
     "prompt_node_id": "187",
@@ -112,6 +112,9 @@ def _wait_job(client: TestClient, session_id: str, job_id: str,
 def test_completed_session_no_longer_registers_whole_film_trio(workbench):
     """整片组装出口已随 #410 全删（#412 收口）：完成会话盘面不许再有整片三件套。
 
+    #443 标注：这是 legacy 兼容读的负向守卫——旧盘面三件仍可列可读，但现行完成
+    会话不再登记也不落盘。
+
     断言落在**盘面集合**上而不是接口自证：阶段 1 产物（script/shot-table）仍在，
     而 video-prompt.md 与摘要两件既不在清单里、文件也不落盘——只断言接口没列
     会漏掉「接口没列但文件偷偷写了」的半删状态。
@@ -167,6 +170,7 @@ def test_artifact_created_event_is_recorded_with_the_registered_id(workbench):
         "kind": "script",
         "name": "script.md",
     }
+    # legacy 负向守卫（#443）：旧整片三件套已无现行生产者，事件流里不许再出现。
     retired_names = {"video-prompt.md", "summary-zh.md", "summary-zh.json"}
     assert not [event for event in created
                 if event["payload"]["name"] in retired_names]

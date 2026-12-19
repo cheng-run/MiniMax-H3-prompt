@@ -252,7 +252,7 @@ def test_refresh_restores_the_completed_set_after_a_replay(tmp_path):
 # ---------------------------------------------------------------------------
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 ENV = "MINIMAX_FAKE_PIPELINE"
 
 

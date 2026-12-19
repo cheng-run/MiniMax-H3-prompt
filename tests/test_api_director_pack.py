@@ -70,7 +70,7 @@ def _png(size: tuple[int, int]) -> bytes:
 def _runtime(tmp_path: Path) -> SimpleNamespace:
     """阶段 1 的桩配置 + 打包要用的导演台配置（不起真实客户端）。"""
     return SimpleNamespace(
-        roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=1,
+        common_sense_qa=False, max_qa_iterations=1,
         director_settings=lambda: DirectorPackSettings(
             width=736, height=1280, ref_max_size=864, ref_image_size="match"),
         director_comfy_output_root=lambda: tmp_path / "comfy-output",

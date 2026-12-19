@@ -24,7 +24,7 @@ from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
 # 阶段 2 也要跑：``max_qa_iterations=0`` 关掉质检精修轮，只验组装与落盘。
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 # I2VA 的关键帧回复必须是合法 bundle：节点解析失败会走「转 JSON」重试并最终抛错。
 # 主题「雨夜旧信」不命中地点词表，因此 scene_anchor 只需自洽。

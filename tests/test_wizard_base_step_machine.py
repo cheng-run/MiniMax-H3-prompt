@@ -29,7 +29,7 @@ def _cfg(root, **overrides):
     base = dict(
         default_duration=5.0, default_language="Chinese",
         sessions_root=Path(root), max_clarification_rounds=0,
-        common_sense_qa=False, max_qa_iterations=1, roundtable_max_rounds=1,
+        common_sense_qa=False, max_qa_iterations=1,
         vision_model=SimpleNamespace(model="stub-vision"),
     )
     base.update(overrides)

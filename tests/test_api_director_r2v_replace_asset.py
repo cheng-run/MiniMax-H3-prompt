@@ -43,7 +43,7 @@ from minimax_h3_prompt.session_store import load_session
 from workbench_client import workbench_client
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0,
+    common_sense_qa=False, max_qa_iterations=0,
     director_settings=lambda: __import__(
         "minimax_h3_prompt.director.pack", fromlist=["DirectorPackSettings"],
     ).DirectorPackSettings(

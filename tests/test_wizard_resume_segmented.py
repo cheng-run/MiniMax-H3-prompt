@@ -53,7 +53,7 @@ def _interrupted_gen(slug_dir: Path, *, done: int = 2, total: int = 4) -> Path:
     (gen / "segments").mkdir(parents=True)
     session_store.save_session(gen, _brief(), {"shot_table": "[Shot 1] 深夜空店内……"},
                                status=session_store.STATUS_SEGMENTED_RUNNING)
-    # 整片存档名保留字面写盘：只测续跑对旧会话盘面的兼容读法
+    # 整片存档名保留字面写盘：只测续跑对旧会话盘面的 legacy 兼容读法（#443）
     # （#410 后新交付不再写它，续跑取材改由 state 现拼传入）。
     (gen / "video-prompt.md").write_text(
         "For the target video, at 0.00 seconds into the target video, "

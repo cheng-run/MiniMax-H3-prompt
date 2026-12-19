@@ -41,7 +41,7 @@ from minimax_h3_prompt.workbench_store import EVENT_TYPES
 from workbench_client import workbench_client
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 ENV = "MINIMAX_FAKE_PIPELINE"
 
 # 18 秒 = 3 段 × 6 秒（H3 的 4/5/6 秒档里最大的那一档），正好覆盖「三段闭环」。

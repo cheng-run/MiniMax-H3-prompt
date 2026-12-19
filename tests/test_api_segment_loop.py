@@ -38,7 +38,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 PLANS = (
     SegmentPlan(index=0, start_s=0, end_s=6, shots_in_segment=(1,),

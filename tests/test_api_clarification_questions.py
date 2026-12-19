@@ -20,7 +20,6 @@ def _runtime() -> SimpleNamespace:
     """
     return SimpleNamespace(
         max_clarification_rounds=2,
-        roundtable_max_rounds=1,
         common_sense_qa=False,
         max_qa_iterations=0,
     )

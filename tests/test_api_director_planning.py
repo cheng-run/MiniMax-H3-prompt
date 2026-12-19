@@ -38,7 +38,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=1,
+    common_sense_qa=False, max_qa_iterations=1,
     # 阶段 2 成功会自动接上打包 job（#263）：执行器要能读导演台配置。
     director_settings=lambda: DirectorPackSettings(
         width=736, height=1280, ref_max_size=864, ref_image_size="match"),

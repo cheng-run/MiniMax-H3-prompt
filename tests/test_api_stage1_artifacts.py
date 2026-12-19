@@ -22,7 +22,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 # FL2VA 的关键帧回复必须两帧齐全（bundle 的 __post_init__ 会校验），
 # 且同帧内不能重复生图模型——一行一个模型即可。

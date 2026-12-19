@@ -30,7 +30,7 @@ from workbench_client import workbench_client
 
 ENV = "MINIMAX_FAKE_PIPELINE"
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 # 本文件自己定的成片画幅（竖片）。选定值随创建请求写进 ``canvases``，所以断言里的
 # 736×1280 是**独立真值**，不是按实现公式重算出来的。

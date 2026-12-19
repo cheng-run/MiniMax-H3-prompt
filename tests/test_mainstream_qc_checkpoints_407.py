@@ -30,7 +30,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DEFAULT_REPLIES, DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 ENV = "MINIMAX_FAKE_PIPELINE"
 
 # 干净分镜：两镜都有动作（PRE 不拦）；第 1 镜带 close-up/face 信号（脸部风险列）。

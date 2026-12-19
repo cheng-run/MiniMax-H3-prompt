@@ -196,6 +196,11 @@ def test_list_includes_legacy_sessions_with_the_flag(tmp_path):
 
 
 def test_detail_lists_known_artifacts_with_size(tmp_path):
+    """legacy 兼容读（#443）：旧盘面的 ``video-prompt.md`` 与摘要两件仍可列清单。
+
+    现行八路线已不产这三件（#410 删整片出口）；登记保留只为旧会话能列、能读，
+    不把它当作现行产物能力。
+    """
     store = _store(tmp_path)
     detail, _ = store.create(_brief(), fingerprint="body-1")
     directory = tmp_path / detail.session_id
@@ -213,6 +218,7 @@ def test_detail_lists_known_artifacts_with_size(tmp_path):
 
 
 def test_legacy_detail_is_readable_but_cannot_advance(tmp_path):
+    """legacy 兼容读（#443）：旧会话里的 ``video-prompt.md`` 可列出，但禁止推进。"""
     store = _store(tmp_path)
     directory = _write_raw(
         tmp_path, "旧主题/GEN001", updated_at="2026-10-01T00:00:00+00:00",

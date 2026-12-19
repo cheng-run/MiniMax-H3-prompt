@@ -36,7 +36,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 CAT = "橘猫"

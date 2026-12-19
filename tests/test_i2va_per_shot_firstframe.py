@@ -297,7 +297,7 @@ def test_classify_shot_frame_redo_only_accepts_single_shot_first_frame():
 
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 ENV = "MINIMAX_FAKE_PIPELINE"
 
 

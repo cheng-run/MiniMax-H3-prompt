@@ -41,7 +41,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 # 两段 6 秒（H3 6 秒档 = 158 帧）：24 秒的真实长片太重，3 段里两段就够证明「末段触发，
 # 而不是第一段就拼」。

@@ -24,7 +24,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=1)
+    common_sense_qa=False, max_qa_iterations=1)
 
 ENV = "MINIMAX_FAKE_PIPELINE"
 

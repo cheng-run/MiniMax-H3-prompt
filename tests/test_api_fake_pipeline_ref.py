@@ -35,7 +35,7 @@ from minimax_h3_prompt.workbench_store import EVENT_TYPES
 from workbench_client import workbench_client
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 ENV = "MINIMAX_FAKE_PIPELINE"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 

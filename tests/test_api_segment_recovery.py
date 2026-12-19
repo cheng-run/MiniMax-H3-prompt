@@ -39,7 +39,7 @@ from workbench_client import workbench_client
 from workbench_deterministic import DeterministicChatModel
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=0)
+    common_sense_qa=False, max_qa_iterations=0)
 
 # 三段各 4/5/5 秒，全部落在 H3 帧数档上（技术档闸门要判得出档位）。
 PLANS = (

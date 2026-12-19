@@ -100,7 +100,7 @@ def _assets_json(assets) -> str:
 
 
 def _config():
-    return SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False, max_qa_iterations=2)
+    return SimpleNamespace(common_sense_qa=False, max_qa_iterations=2)
 
 
 def _brief() -> Brief:

@@ -245,7 +245,11 @@ def test_final_mp4_answers_head_like_get(tmp_path):
 
 
 def test_text_artifact_answers_head_without_a_body(tmp_path):
-    """文本产物的 HEAD：头照 GET 报（UTF-8 字节数），体按定义不发。"""
+    """文本产物的 HEAD：头照 GET 报（UTF-8 字节数），体按定义不发。
+
+    legacy 兼容读（#443）：用旧盘面 ``video-prompt.md`` 当文本产物样本——它已无
+    现行生产者，但仍走同一条文本产物读取路径。
+    """
     with workbench_client(create_app(sessions_root=tmp_path)) as client:
         session_id = _new_session(client)
         (tmp_path / Path(session_id) / "video-prompt.md").write_text(
@@ -263,7 +267,10 @@ def test_text_artifact_answers_head_without_a_body(tmp_path):
 
 
 def test_text_artifacts_stay_plain_text(tmp_path):
-    """同一端点上的文本产物形态不变：纯文本、不带 Range 头（#222 §7 的表）。"""
+    """同一端点上的文本产物形态不变：纯文本、不带 Range 头（#222 §7 的表）。
+
+    legacy 兼容读（#443）：旧盘面 ``video-prompt.md`` 仍按普通文本产物读取。
+    """
     with workbench_client(create_app(sessions_root=tmp_path)) as client:
         session_id = _new_session(client)
         (tmp_path / Path(session_id) / "video-prompt.md").write_text(

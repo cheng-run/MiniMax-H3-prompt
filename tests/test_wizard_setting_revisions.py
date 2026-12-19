@@ -196,7 +196,7 @@ def test_setting_revision_survives_the_graph_state_channel(monkeypatch):
     requests: list[str] = []
     monkeypatch.setattr(nodes, "run_agent",
                         lambda agent, message: requests.append(message) or "设计正文")
-    graph, _ = build_pipeline_graph(object(), brief, SimpleNamespace(roundtable_max_rounds=1),
+    graph, _ = build_pipeline_graph(object(), brief, SimpleNamespace(),
                                     stage=1, chain=["parallel_designers"])
 
     graph.invoke({
@@ -239,7 +239,7 @@ def test_rerun_really_truncates_the_chain_from_the_layer_node(tmp_path, monkeypa
     monkeypatch.setattr(model_factory, "build_chat_model", lambda: object())
     # 节点落盘的证据目录不在本票的题目里，改到 tmp_path——别往仓库的 output/ 里写东西
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
-    config = SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False)
+    config = SimpleNamespace(common_sense_qa=False)
 
     state, _, _ = run_stage1(
         _brief(), config,
@@ -501,7 +501,7 @@ def test_base_rerun_steps_match_the_nodes_that_really_report(tmp_path, monkeypat
     monkeypatch.setattr(pipeline.stage_saver, "base", tmp_path / "stages")
 
     run_stage1(
-        _brief(), SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False),
+        _brief(), SimpleNamespace(common_sense_qa=False),
         resume_from_node="parallel_designers",
         initial_state={"shot_table": "[Shot 1] 旧分镜", "character_design": "旧版人物形象设计"},
         on_node=reported.append,

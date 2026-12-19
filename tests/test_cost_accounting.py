@@ -55,7 +55,7 @@ def _cfg(tmp_path, **overrides):
     base = dict(
         default_duration=5.0, default_language="Chinese",
         sessions_root=tmp_path / "sessions", max_clarification_rounds=0,
-        common_sense_qa=False, max_qa_iterations=1, roundtable_max_rounds=1,
+        common_sense_qa=False, max_qa_iterations=1,
         vision_model=SimpleNamespace(model="stub-vision"),
     )
     base.update(overrides)

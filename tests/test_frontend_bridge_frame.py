@@ -7,6 +7,9 @@
 
 「差一位」的判据已换成 vitest 行为变异（#278）：跑 `SegmentsTab.spec.ts` 的
 「按剥帧段号差一位取图」用例，不再靠源码文本。
+
+#443 标注：桥接帧在现行八路线已无生产者，这两条钉的是前端遗留的 legacy 兼容展示面
+（`bridgeFrameName` / `SEGMENT_LOCAL_KINDS` 里的 `bridge_frame`），不是现行能力。
 """
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ def _function_body(source: str, name: str) -> str:
 
 
 def test_frontend_bridge_frame_name_matches_the_backend():
-    """`bridgeFrameName` 与 `bridge_frame_name` 同目录、同前后缀、同段号位宽。"""
+    """legacy 兼容展示（#443）：`bridgeFrameName` 与 `bridge_frame_name` 同目录、同前后缀、同段号位宽。"""
     body = _function_body(ARTIFACT_KINDS.read_text(encoding="utf-8"), "bridgeFrameName")
 
     # 从后端常量派生期望片段：后端改名/改位宽时这里跟着变，前端不同步就红。
@@ -60,7 +63,7 @@ def test_frontend_bridge_frame_name_matches_the_backend():
 
 
 def test_bridge_frame_is_registered_as_a_segment_local_kind():
-    """桥接帧必须留在 `SEGMENT_LOCAL_KINDS` 里（可红判据）。
+    """legacy 兼容展示（#443）：桥接帧必须留在 `SEGMENT_LOCAL_KINDS` 里（可红判据）。
 
     `artifactGroup` 对未分组 kind 默认返回 null，所以把 `'bridge_frame'` 从集合删掉
     时现有组件用例仍绿——这条断言让「有意不进产物分区」变成会咬人的判据。

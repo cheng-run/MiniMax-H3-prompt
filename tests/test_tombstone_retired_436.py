@@ -21,8 +21,9 @@
   能在节点清单（``node_manifest``）里找到，已删 ``finalize`` 不许回流。
 - 旧整片登记常量退役守卫（#437）：``ARTIFACT_VIDEO_PROMPT`` /
   ``ARTIFACT_SUMMARY_MARKDOWN`` / ``ARTIFACT_SUMMARY_JSON`` 三常量保留在册
-  只作旧会话兼容读（清单列得出、content 读得到），但不许再有当前生产者——
-  ``register_artifact`` / ``write_text_artifact`` 调用方命中任一即复活整片出口。
+  只作旧会话 legacy 兼容读（清单列得出、content 读得到，见 #443 标注），但
+  不许再有当前生产者——``register_artifact`` / ``write_text_artifact`` 调用方
+  命中任一即复活整片出口。
 
 """
 from __future__ import annotations
@@ -60,7 +61,7 @@ _TOMBSTONE_TESTS: frozenset[str] = frozenset({
 
 _SELF_TEST = "tests/test_tombstone_retired_436.py"
 
-# 旧整片登记三常量（#437）：保留只保旧会话清单与 content 兼容读，生产者面零命中。
+# 旧整片登记三常量（#437）：保留只保旧会话 legacy 兼容读（清单与 content），生产者面零命中（#443 仍保留）。
 _RETIRED_ARTIFACT_CONSTANTS: tuple[str, ...] = (
     "ARTIFACT_VIDEO_PROMPT",
     "ARTIFACT_SUMMARY_MARKDOWN",
@@ -212,7 +213,7 @@ def test_node_labels_have_no_retired_entries() -> None:
 
 
 def test_retired_artifact_constants_have_no_current_producer() -> None:
-    """三退役常量保留只作兼容读、不许再被登盘口登记（#437）：生产者面零命中。
+    """三退役常量保留只作 legacy 兼容读、不许再被登盘口登记（#437；#443 保留负向守卫）。
 
     扫描面是 ``src/`` 全部 ``*.py`` 的 AST 调用节点，命中形态为
     ``register_artifact`` / ``write_text_artifact`` 的实参出现三常量任一名字面

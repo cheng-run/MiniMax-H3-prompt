@@ -6,6 +6,9 @@
 反方向的那一半（``segments/plan.json``、``segments/shot-ledger.jsonl``）。
 
 本票不产出段提示词（没有生产者），所以这里**手写**文件充当产物。
+
+#443 标注：``video_prompt`` / 摘要三件与 ``bridge_frame`` 都是 legacy 兼容读面——
+旧会话盘面已存在这类文件时仍列清单、可读正文，但现行八路线不再产出它们。
 """
 from __future__ import annotations
 
@@ -30,12 +33,14 @@ from minimax_h3_prompt.workbench_store import (
 from workbench_client import workbench_client
 
 RUNTIME = SimpleNamespace(
-    roundtable_max_rounds=1, common_qa=False, max_qa_iterations=0)
+    max_qa_iterations=0)
 
 SEGMENT_PROMPT = "segments/shot-01.md"
 
 # 八个既有产物的 kind：这份期望值来自 D2 §10 / D4 §7 的登记表，不从实现常量派生
 # ——照着实现抄一份期望值，改错实现也照样绿。
+# legacy 兼容读（#443）：其中 video_prompt / summary_markdown / summary_json 三件
+# 已无现行生产者，保留登记只为旧会话可列可读。
 FIXED_KINDS = {
     ARTIFACT_VIDEO_PROMPT: "video_prompt",
     ARTIFACT_SCRIPT: "script",
@@ -121,7 +126,7 @@ def test_segment_prompt_is_listed_and_readable(workbench):
 
 
 def test_every_fixed_artifact_keeps_its_kind(workbench):
-    """八个既有产物的 kind 一件都不许动（D6-AC8 的另一半）。"""
+    """八个既有产物的 kind 一件都不许动（D6-AC8 的另一半）；其中三件属 legacy 兼容读。"""
     app, _root = workbench
     with workbench_client(app) as client:
         session_id, directory = _new_session(client)
@@ -305,6 +310,7 @@ def _write_bridge_frame(directory: Path, name: str = BRIDGE_FRAME) -> Path:
 
 
 def test_bridge_frame_is_listed_with_its_kind(workbench):
+    """legacy 兼容读（#443）：旧会话盘面的桥接帧仍按 ``bridge_frame`` kind 列清单。"""
     app, _root = workbench
     with workbench_client(app) as client:
         session_id, directory = _new_session(client)
@@ -333,6 +339,7 @@ BRIDGE_FRAME_NEIGHBOURS = (
 
 
 def test_files_outside_the_bridge_pattern_are_neither_listed_nor_readable(workbench):
+    """legacy 负向守卫（#443）：桥接帧兼容读只认 ``shot-NN-start.png``，邻居不算产物。"""
     app, _root = workbench
     with workbench_client(app) as client:
         session_id, directory = _new_session(client)
@@ -354,6 +361,7 @@ def test_files_outside_the_bridge_pattern_are_neither_listed_nor_readable(workbe
 
 
 def test_bridge_frame_content_returns_png_bytes_and_supports_range(workbench):
+    """legacy 兼容读（#443）：旧桥接帧的 PNG 正文与 Range 仍走成片同一条读取口径。"""
     app, _root = workbench
     with workbench_client(app) as client:
         session_id, directory = _new_session(client)

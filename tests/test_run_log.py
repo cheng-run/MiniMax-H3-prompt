@@ -63,8 +63,7 @@ def test_stage1_writes_events_and_no_prompt_text(logging_on, monkeypatch):
     monkeypatch.setattr(
         pipeline, "build_pipeline_graph", lambda *a, **k: (_Graph(), {}))
     monkeypatch.setattr(pipeline, "_stage1_frame_qa_loop", lambda state, *a: state)
-    cfg = SimpleNamespace(roundtable_max_rounds=1, common_sense_qa=False,
-                          max_qa_iterations=0)
+    cfg = SimpleNamespace(common_sense_qa=False, max_qa_iterations=0)
 
     state, _model, _agents = pipeline.run_stage1(_brief(), cfg)
     assert state["shot_table"] == "分镜正文"

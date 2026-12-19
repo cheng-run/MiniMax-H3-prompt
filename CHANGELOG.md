@@ -216,7 +216,7 @@
   主树依赖，2026-11-10 实测）。
 - `base` 短视频的推进顺序抽成 `src/minimax_h3_prompt/step_machine.py` 的单一声明，
   向导只消费不重写；服务端执行与验收走同一台步骤机。新增确定性模型桩（真 LangGraph、
-  真节点、调用计数）与 `scripts/accept_d2.py` 手动验收驱动器（真实 HTTP，不进 CI）。
+  真节点、调用计数）与手动验收驱动器（真实 HTTP，不进 CI；旧脚本 `accept_d2.py` 已随 #443 退役）。
 - `scripts/worktree.sh` 修两处并行实施缺陷：建树不再产生 `docs/docs/` 嵌套副本；
   删树不再刷新已入库的 `tests/`（#157）。
 - `tests/`、`docs/`、`scripts/`、`AGENTS.md` 重新入库，加 GitHub Actions CI
