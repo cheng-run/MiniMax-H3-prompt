@@ -1,6 +1,6 @@
 # 导演台图生视频（director + i2v）
 
-导演台（`director`）路线的图生视频（`i2v`）模式：两张主流审查卡通过后，会话先挂「开场首帧」卡（`director_start_image`），由用户上传一张真实图作为全片开场首帧；提交后进入阶段 2 规划。单段计划直接写段、打包、挂段视频卡；多段计划（如 opening + 硬切段）会先批量写出后续段的首帧词并挂「第 N 段的段首帧词」审批卡（`director_firstframe_review`），批准后挂「第 N 段的段首帧」交图卡（`director_segment_image`），交回该段首帧图后才写这一段并打包。然后逐段交视频、全段通过后交付归档，同 t2v。
+导演台（`director`）路线的图生视频（`i2v`）模式：两张主流审查卡通过后，后端**立刻**跑阶段 2 规划（写 `director/plan.json`；多段则批量生成第 2..N 段 `hard_cut` 的段首帧词 `director/firstframe-NN.md`、先写第 1 段词），随后才挂「开场首帧」卡（`director_start_image`），由用户上传一张真实图作为全片开场首帧。提交后：单段计划直接打包、挂段视频卡；多段计划先逐段过「段首帧词审批卡」（`director_firstframe_review`）→「段首帧图卡」（`director_segment_image`），**全部硬切段都批词+交图齐了**才一次性补写第 2..N 段运动词、打包并进入段循环。然后逐段交视频、全段通过后交付归档，同 t2v。**i2v 不是每段都有段首帧提示词**：第 1 段 `opening` 没有 `director/firstframe-NN.md`（起点是用户交的 `director/assets/01/start.*`，由根 `first-frame-prompt.md` 生成）；只有 `index>1` 的 `hard_cut` 段有段首帧词；无 `last-frame-prompt.md`、无尾帧词。
 
 ## Sub-features
 
@@ -53,7 +53,7 @@ Preconditions:
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$OPENING_PNG"
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_start_image --decision submit_start_image --start-asset-id "$OPENING"
   ```
-  `$OPENING` 是 `upload-asset` PASS 行的 `asset_id`（不带 `--name`）。期望 `[resolve] PASS`。若服务端回 `409 aspect_mismatch_unconfirmed`，在 `resolve` 末尾加 `--confirm-aspect-mismatch` 重发（等价界面勾「确认画幅」）；有全片尾帧才加 `--end-asset-id <素材 id>`，没有就不传。提交后阶段 2 起跑：
+  `$OPENING` 是 `upload-asset` PASS 行的 `asset_id`（不带 `--name`）。期望 `[resolve] PASS`。若服务端回 `409 aspect_mismatch_unconfirmed`，在 `resolve` 末尾加 `--confirm-aspect-mismatch` 重发（等价界面勾「确认画幅」）；有全片尾帧才加 `--end-asset-id <素材 id>`，没有就不传。**开场首帧提交前阶段 2 已跑完**（`plan.json` 与本段词已在盘上）；提交后单段直接打包进段循环，多段先进入段首帧双门，不重跑规划。起跑回执后看停点：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --timeout 1800
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
@@ -66,7 +66,7 @@ Preconditions:
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$SEG_PNG"
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_segment_image --decision submit_segment_image --asset-id "$SEG_IMG"
   ```
-  期望每条 `[review] PASS kind=director_firstframe_review action=approve`、`[wait] PASS ... pending=['director_segment_image']`、`[resolve] PASS`。要改段首帧词用 `--action revise --text "……"`（对应界面 `#firstframe-revision-text` +「提交意见并重出本段」）。`$SEG_IMG` 是该次 `upload-asset` 的 `asset_id`。该段提交后会写段并打包；还有切镜段就再 `wait --kind director_firstframe_review` 重复；全部段首帧图交完即停到第 1 段的 `segment_video`。
+  期望每条 `[review] PASS kind=director_firstframe_review action=approve`、`[wait] PASS ... pending=['director_segment_image']`、`[resolve] PASS`。要改段首帧词用 `--action revise --text "……"`（对应界面 `#firstframe-revision-text` +「提交意见并重出本段」，只收画面级 `layer=frame` 意见，重出本段词后重挂同一审批卡，不级联、不删已交图、不改段词）。`$SEG_IMG` 是该次 `upload-asset` 的 `asset_id`。**该段交图后不立刻写出该段运动词**：必须所有硬切段都批词+交图齐了，系统才一次性补写第 2..N 段 `director/segment-NN.md`、打包并进入段循环；还有切镜段就再 `wait --kind director_firstframe_review` 重复；全部段首帧图交完即停到第 1 段的 `segment_video`。
 - **逐段交视频**：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
@@ -94,10 +94,11 @@ Preconditions:
 ## Gotchas
 
 - 开场首帧待办 `director_start_image` 只收 `decision=submit_start_image` + `start_asset_id`（必填）；`end_asset_id` 可选；用 `asset_id` 提交会被拒（会提示用 `start_asset_id`）。helper 的 `--start-asset-id` 对应它。画幅超差时没带 `confirm_aspect_mismatch` 会回 409 `aspect_mismatch_unconfirmed`，要显式 `--confirm-aspect-mismatch` 重发。
-- 多段的顺序是「先审批段首帧词 → 再交该段首帧图 → 才写该段与打包」，不是直接出段视频；`director_firstframe_review` 的 approve 在界面有卡（`section[data-director-firstframe-review]`），helper `review` 支持它。多段时先处理完全部 `director_firstframe_review` / `director_segment_image`，再去等 `segment_video`。
+- 多段的顺序：阶段 2（终审 approve 时）已预生成全部硬切段首帧词与第 1 段词；开场首帧提交后进入「逐段审批段首帧词（`director_firstframe_review`）→ 交该段首帧图（`director_segment_image`）」双门；**全部硬切段都批词+交图齐了**才一次性补写第 2..N 段 `director/segment-NN.md`、打包、出段视频待办。不是「先审批 → 交图 → 马上写该段」，也不是先出段视频；`director_firstframe_review` 的 approve 在界面有卡（`section[data-director-firstframe-review]`），helper `review` 支持它。多段时先处理完全部 `director_firstframe_review` / `director_segment_image`，再去等 `segment_video`。
+- **Q1 每段首帧词**：第 1 段 `opening` 无 `director/firstframe-NN.md`（开场起点图由根 `first-frame-prompt.md` 生成并交 `director_start_image`）；第 2..N 段 `hard_cut` 有 `director/firstframe-NN.md`；i2v 没有尾帧词、没有 `last-frame-prompt.md`。**Q4 段词**：`director/segment-NN.md` 只对已通过段走 `reopen --segment N --feedback`（空 feedback 只作废本段重跑；带 feedback 走 `director_rewrite` 改词再打包），非 passed 409 `SegmentNotPassed`。
 - `director_segment_image` 的决议是 `--decision submit_segment_image --asset-id`（不是 `--start-asset-id`）；交的图不带语义名。段首帧图在盘上落到 `director/assets/NN/start.*` 的证据从 `evidence` 的 `manifest.json` 看。
 - `director_delivery` 必须同时带 `--video-asset-id`（成片）与 `--pack-asset-id`（最终包）；成片宽高、最终包 `timeline.json` 段数都有真实核对，随便造的媒体过不了。交付入口界面在「交付」tab（`#delivery-film-upload` / `#delivery-pack-upload` /「提交成片与最终包并归档」），`resolve` 走同一生产端点。
 - 没有 `director_tailframe_review`（i2v 不要求段尾帧词审批）；`stage1_review` 也不出现在导演台路线（导演台用两张主流卡）。
 - 真实规划决定段数；`--duration 14` 只是更容易出现多段，不保证。段数/时长/导出帧数以 `detail.segments` 与 `director/plan.json` 为准。
 
-实跑记录（2026-12-17，run `20261217-director-i2v-r3`）：虚构科技公司 CEO 情节，真实服务/模型，两张主流卡走界面，单段 `opening`（export 107 帧）交真实视频并走 `director_delivery` 到 `completed`；证据 43 个文件，cleanup PASS。同日先前 run `20261217-director-i2v-r2` 因语义自评 `identity_break`（真实人物/品牌情节另两次返工仍 0.78→0.62→0.50）放弃，证据留在 `output/verify-workbench/20261217-director-i2v-r2/evidence/`。未覆盖分支：多段的 `director_firstframe_review` / `director_segment_image`（本轮 `duration 4.5` 只规划出单段）。
+旧验收 skill 流程的实跑记录（2026-12-17，run `20261217-director-i2v-r3`，**仅历史现场，不作现行正确流程物证**）：当时只走了单段 `opening`（export 107 帧）到 `completed`（43 文件，cleanup PASS）；多段 `director_firstframe_review` / `director_segment_image` **未覆盖**，仅桩用例覆盖。同日 `-r2` 因语义自评阻断留证，同样是旧流程现场。用户 2026-12-18 更正旧 run 是旧流程产物；本配方已按阶段 2 时序与 Q1 对齐，**按现行流程重验待做**（尤其多段双门）。

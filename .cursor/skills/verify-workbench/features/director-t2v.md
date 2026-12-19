@@ -89,11 +89,13 @@ Preconditions:
 
 ## Gotchas
 
-- 导演台创建时 `--director-mode` 必填且只能给 director 路线（helper 对两者都校验）；`director_node_id` helper 默认填 `verify-$RUN`，在界面上必须非空。画布可省略但缺了会在交付核对处停（界面 `[data-notice="canvas-missing"]` 警告）：验收一律给出画布；`720x1280` 与 `736x1280` 的档差会触发对齐提示 `canvas-snapped`，以实际听 `detail` 计划里的宽高为准。
+- 导演台创建时 `--director-mode` 必填且只能给 director 路线（helper 对两者都校验）；`director_node_id` helper 默认填 `verify-$RUN`，在界面上必须非空。**画布校验只对 r2v 强拦**：t2v 前端缺画布会显示 `[data-notice="canvas-missing"]` 警告，但后端 `_validate_final_film`/`film_size_verdict` 只对 `DIRECTOR_ASSET_MODES=("r2v",)` 生效，t2v 交付核对直接放行（旧文案「缺了会在交付停」对 t2v 不准确）；验收仍一律给出画布。`720x1280` 与 `736x1280` 的档差会触发对齐提示 `canvas-snapped`，以实际 `detail` 计划里的宽高为准。
+- **Q1**：t2v 没有任何首帧/尾帧提示词，也没有帧槽或帧审批卡（`give_images_for(..., "t2v")==()`）。
+- **Q4 段词**：没有独立改词卡；已通过段的「换一段」带 `--feedback` 走 `JOB_KIND_DIRECTOR_REWRITE` 改 `director/segment-NN.md`（空 feedback 只级联重跑并重交视频）；非通过段不可 reopen。
 - `segment_video` 收 `video_asset_id`（`--video-asset-id`），不是 `asset_id`；段视频必须按该段导出的帧数/时长准备，闸门看真实视频。全段通过后才挂 `director_delivery`。
 - `director_delivery` 必须带 `decision=submit_delivery` 且同时给 `video_asset_id`（成片）与 `pack_asset_id`（最终包 zip）；缺项会被拒。最终包要含 `timeline.json`、段数与计划一致、可安全解；成片宽高要与计划画幅一致、且是真实可解码的视频。随便造的 mp4/zip 过不了这道核对——成片、段视频由用户侧 ComfyUI/导演台导出，验收如实上传。
 - 交付前界面「交付」tab 的入口是 `#delivery-film-upload` / `#delivery-pack-upload` /「提交成片与最终包并归档」；本路线在 `resolve` 走同一生产端点后界面会显示已交付。helper 没有单独的「下载产物」命令，最终包取会话盘上真实产出文件（与产物页下载同字节）。
 - 阶段 2（规划 + 写段 + 打包）会真实调用模型并消耗时间；`wait` 超时给足。
 - 两审查卡与 base 同 selector、同轮按镜修订；t2v 没有 `director_start_image`，也没有 `director_firstframe_review` / `director_segment_image` / `director_tailframe_review`，别等错 kind。
 
-实跑记录（2026-12-17，run `20261217-director-t2v`）：真实服务/模型，两张主流审查卡走界面 `review`，阶段 2 规划/打包、单段 `opening`（export 107 帧）交真实视频、`director_delivery` 交付之路由走生产决议接口 `resolve`，到达 `completed`；证据 41 个文件，初始包 `director/initial.mmxpack.zip` 与 `final.mp4` 盘上存在，cleanup PASS。画布 `1280x720` 按 16:9 对齐到 `1280x736`，与 107 帧真实视频一致。未覆盖分支：多段、导演台交付 UI 上传（本轮用 `resolve` 见证）。
+旧验收 skill 流程的实跑记录（2026-12-17，run `20261217-director-t2v`，**仅历史现场，不作现行正确流程物证**）：当时真实服务/模型，两卡走界面、阶段 2 规划/打包、单段 `opening`（export 107 帧）交视频、`director_delivery` 走生产决议接口 `resolve`，到 `completed`；证据 41 个文件，cleanup PASS。用户 2026-12-18 更正该 run 是旧错误流程产物；本配方已按源码（阶段 2 时序、画布校验只对 r2v）对齐，**按现行流程重验待做**。画布 `1280x720` 对齐到 `1280x736` 与 107 帧视频一致。未覆盖：多段、导演台交付 UI 上传（当时用 `resolve` 见证）。

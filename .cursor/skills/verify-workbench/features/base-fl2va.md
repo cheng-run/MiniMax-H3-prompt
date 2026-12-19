@@ -1,11 +1,11 @@
 # base 首尾帧（base + FL2VA）
 
-base 路线的 FL2VA（首尾帧）变体同样是提示词产出，不调 ComfyUI 出图：阶段 1 生成整片的两份帧词——首帧提示词 `first-frame-prompt.md` 与尾帧提示词 `last-frame-prompt.md`。用户过两张主流审查卡；在「终审逐镜词（语义项由你裁定）」卡上，除了按镜修订逐镜词，还能要求只重出首帧词或只重出尾帧词（意见写「首帧重出：…」或「尾帧重出：…」，一轮只许一帧）。通过后 `completed`。
+base 路线的 FL2VA（首尾帧）变体同样是提示词产出，不调 ComfyUI 出图：阶段 1 生成**整片**的两份帧词——首帧提示词 `first-frame-prompt.md` 与尾帧提示词 `last-frame-prompt.md`；**没有逐镜或逐段首帧词**（逐回产物是 `shots/shot-NN.md` 逐镜全量描述词）。用户过两张主流审查卡；在「终审逐镜词（语义项由你裁定）」卡上，除了按镜修订逐镜词，还能要求只重出首帧词或只重出尾帧词（意见写「首帧重出：…」或「尾帧重出：…」，一轮只许一帧）。通过后 `completed`。`20261217-base-fl2va` 旧 run 是旧验收 skill 流程驱动的历史现场（修前阻断），不作现行正确流程物证；用户未把它列为实跑基线。
 
 ## Sub-features
 
 - `BF-1` 创建 base FL2VA 会话并起跑（起步澄清可跳过）。
-- `BF-2` 镜头表审 `mainstream_shot_review`：通过或按镜改词。
+- `BF-2` 镜头表审 `mainstream_shot_review`：通过或按镜提修订意见（普通意见进入逐镜写词返工、不改 `shot-table.md`）。
 - `BF-3` 终审卡单帧重出：`首帧重出：…` 或 `尾帧重出：…` 只重出对应那一帧的词（同轮只许一帧）。
 - `BF-4` 终审 `mainstream_prompt_review` 通过、QC 阻断项按镜修订，及完成态产物 `first-frame-prompt.md` / `last-frame-prompt.md`。
 
@@ -13,7 +13,7 @@ base 路线的 FL2VA（首尾帧）变体同样是提示词产出，不调 Comfy
 
 1. 工作台首页点「新建会话」，填「剧情」。
 2. 路线选「首尾帧（base）」；「生成方式」选「FL2VA（首尾帧）」（表单默认值也是它，仍请显式选）；时长 5；点「创建并开始」；起步澄清出现点「跳过」。
-3. 「审查与待办」tab 的「审查镜头表（逐镜写词前）」卡：点「通过，开始逐镜写词」（或写「第 N 镜：……」后点「提交意见并重写被点名镜」）。
+3. 「审查与待办」tab 的「审查镜头表（逐镜写词前）」卡：点「通过，开始逐镜写词」，或写「第 N 镜：……」提交意见（注意：该 revise 不改写 `shot-table.md`，会直接写点名镜的逐镜词并改挂终审卡）。
 4. 随后「终审逐镜词（语义项由你裁定）」卡：可见 QC 阻断项；想换掉首帧或尾帧提示词时，在意见框写「首帧重出：……」或「尾帧重出：……」，点「提交意见并重写被点名镜」；否则直接点「通过，交付」。
 5. 状态变已完成，在「产物」tab 看 `first-frame-prompt.md` 与 `last-frame-prompt.md`。
 
@@ -70,11 +70,12 @@ Preconditions:
 
 - 单帧重出只在 `mainstream_prompt_review` 卡上做（不是镜头表审阶段），意见文本要写「首帧重出：…」或「尾帧重出：…」；同一轮只允许重出一帧，一轮里同时要首帧和尾帧会被拒。
 - 写了「尾帧」的请求不会被识别成首帧重出；要换哪一帧就在那一条意见里写清「首帧」或「尾帧」。
-- FL2VA 的产物在**根目录**：`first-frame-prompt.md` / `last-frame-prompt.md`，不是 I2VA 的逐镜 `shots/firstframe-NN.md`；别按错产物名抓 `artifact`。
+- FL2VA 的产物在**根目录**：`first-frame-prompt.md` / `last-frame-prompt.md`，不是 I2VA 的逐镜 `shots/firstframe-NN.md`；别按错产物名抓 `artifact`。**没有逐段/逐镜首帧词**：FL2VA 的帧词只有整片这两份；也没有阶段 2 或段循环。
+- 镜头表审阶段的普通「第 N 镜：…」意见与终审共用逐镜返工支路，不改写 `shot-table.md`、并直接改挂 `mainstream_prompt_review`（其余未点名镜此时可能未写词，已知代码落差，见研究文档 Q3 末条）。
 - 统一链里旧 `frame_submission` 卡已退役，不再出现在新主流 FL2VA 会话的待办里；看不到它是对的。
 - QC 阻断项、按镜修订意见（「第 N 镜：……」，不是「首帧/尾帧重出」句式）与单帧重出是不同的修订类型：写混了会被拒绝或不起作用。
 - 和 base 其它变体一样，通过终审后直接 `completed`，没有段循环、没有导演台交付卡。
 - **2026-12-17 实跑阻断（run `20261217-base-fl2va`，已修）**：QC POST 在第 1 镜报 `rendered_text`（「第 1 镜的词要求画面里出现可读文字」），但第 1 镜正文并没有要求渲染文字——触发器是全片锁定句 `No other animal, no human and no visible text appears anywhere in the film.`（在 `session-state.json` 的 `stage_state.film_lock.appearance[14]`）。旧 `_asks_for_rendered_text()` 用子串 `text appears` 命中 `visible text appears`，而旧否定词表匹配不到 `no visible text`。现已改为逐处命中、按命中词所在分句的前文判断否定（`src/minimax_h3_prompt/qc_gates.py:151-167, 577-599` 的 `_negated_rendered_text` / `_asks_for_rendered_text`），同一镜里否定锁句不再吞掉别处的正向要求；回归用例在 `tests/test_qc_gates_407.py`，两条守卫变异 `qc_rendered_text_negation_matches_whole_text` 与 `qc_rendered_text_negation_disabled` 均能杀死。旧阻断证据仍保留：`output/verify-workbench/20261217-base-fl2va/evidence/shot-final-prompt-review-blocked.png` 与同目录 `session-fac44328-*.json`（那是修前现场）。
 - 同一次实跑验证了单帧重出（BF-3）：`review --kind mainstream_prompt_review --action revise --text "首帧重出：……"` 通过卡片生效，`first-frame-prompt.md` 的 sha256 `d4c1b635…` → `bb083cd5…`，`last-frame-prompt.md` 仍是 `2df75a76…`（只重出了首帧）。helper 的 `wait` / `review` / `artifact` 证据同名时现在自动换 `-r2`、`-r3` 轮次后缀（`wb_verify.py` 的 `_free_stem`），不再覆盖前一轮 before/after 截图与 JSON。
 
-未验证标注：本路线配方按当前代码（`classify_frame_redo` 与 `mainstream_prompt_review` 决议支）与测试写成。2026-12-17 已实跑 run `20261217-base-fl2va`：launch/doctor/两审查卡/镜头表 approve/终审按镜修订/单帧重出/证据/cleanup 都通，**但那次终审被 QC `rendered_text` 假阳性阻断，没能到 `completed`**（见上条 Gotchas）。QC 误判已修并过定向用例与变异；修后到 `completed` 的端到端复跑尚未做，重跑后把新 run-id 补到这里。
+旧验收 skill 流程的实跑记录（run `20261217-base-fl2va`，**仅历史现场，不作现行正确流程物证**）：launch/doctor/两审查卡/镜头表 approve/终审按镜修订/单帧重出（BF-3；`first-frame-prompt.md` sha256 `d4c1b635…` → `bb083cd5…`，`last-frame-prompt.md` 仍是 `2df75a76…`）/证据/cleanup 都通，但那次终审被 QC `rendered_text` 假阳性阻断，没能到 `completed`（见上条 Gotchas）。QC 误判已修并过定向用例与变异；按用户 2026-12-18 更正，旧 run 是旧流程产物；**按现行正确流程重跑到 `completed` 的端到端验收尚待做**，做后把新 run-id 补到这里。

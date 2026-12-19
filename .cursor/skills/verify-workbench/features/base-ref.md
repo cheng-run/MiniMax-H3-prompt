@@ -17,7 +17,7 @@ base 路线的多参参考素材（`ref`）会话不需要预传参考素材就�
 2. 「审查与待办」tab 的「阶段 1 审查」卡：点「通过」；要改就选修订层、写意见，点「提交意见」。
 3. 随后在「审查与待办」里逐件出现「第 N 件素材图 · <语义名>」卡：上传图片文件，点「提交并校对」。校对不通过会显示「校对结论：不通过」与出路按钮（「改词强化原意再掷（默认）」「原词再掷」「按图改文案（只改描述）」「明知故犯保留原描述」「放弃这一件」，放弃时再「确认放弃」）；改词后同一件重开再交图，直到通过。
 4. 素材全定稿后出现补交卡片：没有补充就选「没有，就这样」。
-5. 「审查与待办」（或「分段」tab）的段视频卡：每段上传一个视频文件并点「提交视频」；若想重来可点「换一段」。全段通过后会话自动拼出 `final.mp4` 并变已完成。
+5. 「审查与待办」（或「分段」tab）的段视频卡：每段上传一个视频文件并点「提交视频」；**已通过段**可点「换一段」：意见留空＝原段词不动、只重交本段视频；填意见＝按意见改段词（只替换 `detailed_description`，其余定义块/摘要/音轨/锁死声明逐字保留）后重交本段。全段通过后会话自动拼出 `final.mp4` 并变已完成。
 6. 「产物」tab 查看产物。
 
 ## Driving it with wb_verify.py
@@ -83,8 +83,9 @@ Preconditions:
 - `asset_image` 待办只收 `asset_id`（或 `decision` 为 `abandon_asset` / `reword_reroll` / `reroll` / `accept_image_facts` / `keep_description` / `restore_prompt` 等）；它不接受 `revisions` / `frames` / `video_asset_id`。交给它的图是不带语义名的「生成结果」；带语义名上传的是参考素材台账行，不是这里的交图。
 - 校对不通过只重开同一件的待办、不改词；下一轮要用新的真实图再交。`abandon_asset` 是放弃出口（会再确认）。
 - 段视频待办收的是 `video_asset_id`（helper `--video-asset-id`），不是 `asset_id`；每段视频要有真实可播放时长，时长与段表不符会被技术闸门拒（`segment_video_invalid`）。段的时长/数量以 `detail.segments` 为准，不是常数。
+- 换一段只对**已通过**段开放：`reopen --segment N` 不带 `--feedback` 只重置回交视频（段词不动）；带 `--feedback "……"` 走 `JOB_KIND_REF_REWRITE` 改词（#425），只换 `detailed_description` 并逐字保留其它节，成功后才只废本段；未通过段 409 `segment_not_passed`。base 主流三档不是段循环路线，调该端点 409 `segment_resubmit_unsupported`。
 - `asset_extra` 只在 ref 路线出现；导演台 r2v 不会挂它。
 - 全部段通过后自动拼 `final.mp4` 并转 `completed`，没有 `director_delivery` 卡；ref 也没有 `mainstream_shot_review` / `mainstream_prompt_review`（审的是 `stage1_review`），别等错待办 kind。
 - 真实素材图和段视频由用户在 ComfyUI/剪辑侧产出；验收不得用桩管线生成数充作真实证据。
 
-实跑记录（2026-12-17，run `20261217-base-ref`）：真实服务/模型 + 界面卡片一路到 `completed`；证据 49 个文件在 `output/verify-workbench/20261217-base-ref/evidence/`，cleanup PASS。素材 1/2 用旧会话真实图校对不通过，走合法出口 `keep_description` 定稿；素材 3 校对通过；全部段视频交回后自动拼接 `final.mp4`（盘上存在）。未覆盖分支：真实 ComfyUI 出图/出片（按验收边界归用户）。
+旧验收 skill 流程的实跑记录（2026-12-17，run `20261217-base-ref`，**仅历史现场，不作现行正确流程物证**）：当时走到 `completed`、证据 49 个文件、cleanup PASS（素材 1/2 用旧会话真实图校对不通过，走 `keep_description` 定稿；素材 3 通过；全部段视频交回后自动拼接 `final.mp4`）。用户 2026-12-18 更正该 run 是旧错误流程产物；路线配方已按现行零素材口径与 #425 改词分支对齐，**按现行流程重验待做**。未覆盖分支：真实 ComfyUI 出图/出片（按验收边界归用户）、带 feedback 改段词（仅代码/测试）。

@@ -1,181 +1,179 @@
 # MiniMax-H3 Prompt
 
-生成 MiniMax H3 视频生成提示词并把长视频拆成可逐段执行的工具。用户从简短的创意出发，经分镜与关键帧生图提示词，得到最终**英文** H3 提示词（官方 base-en.txt 格式；字段名仍为英文：integrated_multimodal_description / overall_soundscape / non_diegetic_music；对白、歌词、画面可见文字按原文语言保留），并附**中文摘要**供用户核对视频走向；长视频按镜头拆成多个执行段（Segment），每段在 ComfyUI 手动跑通后剥尾帧作为下一段首帧参考，逐段串成长视频。另有一条**并存**的多参（ref2va）路线：以参考素材（图为主）+ 文本直接驱动各段，不经首尾帧桥接（见「多参生成路线」节）。第三条并存的**导演台（director）路线**：项目产出导演包 `.mmxpack.zip`，由 `ComfyUI_MiniMaxH3_Director` 执行，跨段连续靠**段间引导**而非剥帧接力（见「导演台生成路线」节）。
+生成 MiniMax H3 视频生成提示词并把长视频拆成可逐段执行的工作台工具。2026-12-18 现行口径：工作台入口共**八条路线**——base 四档（T2VA 文生 / I2VA 首帧 / FL2VA 首尾帧 / ref 多参）与导演台四模式（t2v / i2v / fl2v / r2v），共用统一阶段 1 链（见「项目流程总览」节与 `docs/research/2026-12-18-工作台八条验收路线流程.md`）。提示词正文为最终**英文** H3 提示词（官方 base-en.txt 格式；字段名仍为英文：integrated_multimodal_description / overall_soundscape / non_diegetic_music；对白、歌词、画面可见文字按原文语言保留）。旧终端向导的三条路线、尾帧 L2VA、剥尾帧桥接与 `video-prompt.md` 只作历史，不再代表现行流程。
 
 **读取口径（retro 2026-12-10）**：本文是领域术语与流程的唯一真源，但不是「每轮整读」的基线。动手前先读「项目流程总览」一节（流程索引＋影响面清单）；其余词条按任务需要用 `##` 节名定位后只读命中节，不要为了找一条术语整读全文——实测 agent 整读只占 1/23，其余全是按节名 grep（`tests/test_context_glossary.py` 第 5 条不变式）。节名本身是检索键：改名、删除、新增都要同步那份清单。
 
 ## 项目流程总览（先读这一节）
 
-三条生成路线**并存**：首尾帧链（`base`）、多参（`ref`）、导演台（`director`）。三条路线共用**同一条阶段 1 主管线**，在阶段 2、长片拆段与逐段验收处分叉。本节是流程索引，回答「一个功能落在哪、改一处还要动哪里」；术语定义见下文各词条，实现细节以代码为准。
+**2026-12-18 现状（用户更正后的唯一现行口径）**：工作台（`scripts/start_web.py` 或根目录
+`start_web.cmd`）是默认入口，旧终端向导 `uv run launch.py` 的流程只作历史，旧单链
+`_STAGE1_CHAIN` 已在 #435 删除。现行共**八条路线**：base 四档（T2VA 文生 / I2VA 首帧 /
+FL2VA 首尾帧 / ref 多参）与导演台四模式（t2v / i2v / fl2v / r2v）。八条路线共用统一阶段 1
+链，分叉只在阶段 1 之后的收尾与段循环。完整逐步流程、四问核实（首帧词有无、开场首帧闸、
+`identity_break` 重复重出、改词入口）与验收配方见
+`docs/research/2026-12-18-工作台八条验收路线流程.md` 与 `.cursor/skills/verify-workbench/`；
+本节只是索引。
 
-> **管线重构进行中（2026-12-13 grill 定版；2026-12-14 最终口径）**：新主干为「起步澄清＋主题 → 制片 → 导演 → 编剧 → 全片锁定 → 镜头表 → 模式步 → 逐镜写词 → QC 三门 → 确定性拼装交付」；设计拆为**全局身份设计**与**逐镜设计**两层（见「设计产物与素材库」节）；读图回写关闭（读图只供执行侧人判）；**尾帧路线（L2VA）去除**。第一步（base 文生 T2VA，#405）已落地：选链判据 `is_mainstream_brief` 只认该组合，其余模式仍走旧链。剩余七模式（base 首帧/首尾帧、多参、导演台四模式）实现七路并行、问 spec 串行：先落一张共享先行票（选链扩全模式、进度事件补节点序号/总数/状态、节点清单进契约、产物登记预留新形态），再各模式独立分支并行开发、共享主干文件串行合入；全部模式迁完后统一收口章删除旧链与第一步保留的兼容尾巴，前后端每章同步。下方阶段 1 主链图为现行代码现状，逐步被重构替换。
+路线判据的唯一真源在 `brief_parser`：`is_mainstream_brief = not is_ref_mode`（ref 进入多参
+素材循环，其余走主流链）；`route_emits_asset_prompts`（产资产图词的路线）；`route_emits_frame_prompts`
+（director i2v/fl2v 或 base 帧链）；`route_emits_per_shot_first_frames` 只指 base I2VA；
+`route_uses_asset_ledger` = ref 或 director r2v；`director_frame_variant`：i2v→I2VA、fl2v→FL2VA。
+别在别处写裸 `mode` 比较。
 
-### 0. 起步（三条路线共用；这里按终端上的实际问答顺序写）
-
-1. 运行 `uv run launch.py`。
-2. 若有未完成会话，先问「发现 N 个未完成的两阶段任务，是否继续其中一个？」→ 列出会话 → `选择序号（回车=1）：`；选中的会话按状态直接回到对应续跑入口（见文末状态表），不再重问起步问题。
-3. 新开一份生成：`请输入视频主题（必填）：`
-4. 起步澄清**总是问**：`开始前先问 N 个问题，把主题钉具体（输入「跳过」可随时结束澄清）：`；每题形如 `[澄清 1/3] <问题>（回车=不回答这条，输入 跳过=结束澄清直接开始）：`。
-5. `视频时长秒数（回车默认 5）：`（普通问答；导演台 i2v 不再因超过 15 秒重问——ADR 0043 起整片总时长不限，15 秒只约束单段）。
-6. `视觉风格（回车=AI 根据主题自行确定）：`
-7. 路线菜单：`请选择视频生成方式：` 1 首帧 I2VA / 2 尾帧 L2VA / 3 首尾帧 FL2VA（默认）/ 4 多参 ref2va / 5 导演台 director；`输入 1/2/3/4/5（回车=3 首尾帧）：`
-8. 选 5 时再问 `请选择导演台生成模式：` 1 t2v / 2 i2v / 3 fl2v / 4 r2v；`输入 1–4（必选）：`。i2v 会当场说明「多段硬切：按分镜切点拆段，每段一张首帧图，段间直接切」（ADR 0043）。
-9. 画布**只问一次**：走**导演台路线**时问的是**成片画幅**（`请选择 成片画幅（视频输出尺寸；关键帧画布按同一尺寸派生）——第 1 步：比例` → 选择尺寸 → 按 32 网格对齐并当场说破实际尺寸；关键帧画布由它派生，#161／ADR 0028）；其他路线问 Z-Image 画布（`请选择 Z-Image 画布——第 1 步：比例` → `[Z-Image] 第 1 步·比例，输入 1-N：` → `请选择 Z-Image 画布尺寸——第 2 步（比例 X）：` → `[Z-Image] 第 2 步·尺寸（比例 X），输入 1-N：`；自定义比例/尺寸走菜单最后一项，结束时回显 `[已选] Z-Image 画布：…`，键位 `z_image`，旧 `zimage` 可读；其他生图档没有选定值时用各自 profile 默认画布）。
-10. 进入阶段 1，屏幕打 `[阶段 1] 正在生成剧本、设计与首尾帧生图提示词……`（多参标题是「剧本、设计与资产图生图提示词」，导演台是「剧本与设计产物」），逐角色报进度；这一段**没有任何输入**，跑完才按路线分叉。
-
-阶段 1 主管线（`graph/pipeline.py` 的 `_STAGE1_CHAIN`，三条路线共用；**节点在链上是一回事，产不产是另一回事**）：
+阶段 1 统一主管线（`graph/pipeline.py` 的 `_MAIN_STREAM_STAGE1_CHAIN`）：
 
 ```text
-制片 → 导演 → 创意圆桌（制片‖导演‖编剧）→ 编剧
-→ 设计三并行（人物‖背景‖道具）→ 美术统筹
-→ 资产图提示词三并行（人物‖道具‖场景）   ← 仅产资产图的路线
-→ 分镜 → [镜头评审会 ‖ 身份一致性会]
-→ [摄影指导 ‖ 参考一致性]                 ← 参考一致性仅产资产图的路线
-→ 关键帧生图提示词（首/尾帧）             ← 仅要关键帧的路线
-→ [声音设计 ‖ 配乐] → 阶段 1 生图常识 QA（有界）
+producer → director → screenwriter → parallel_designers → art_director
+→ parallel_image_prompts → mainstream_shots → parallel_visual
+→ fl2va_frame_prompts（base FL2VA 整片首尾帧词；base I2VA 逐镜首帧词）
+→ qc_pre → per_shot_prompts → qc_post → qc_sequence
 ```
 
-- 路线能力判据的**唯一真源**是 `brief_parser` 的 `route_emits_asset_prompts` / `route_emits_frame_prompts` / `director_frame_variant`；节点早退、会话过滤与产物出站都从这三处派生，别在别处写裸 `mode` 比较。
-- 阶段 1 每节点产物落 `output/stages/<节点>.txt`，向导另把 state 增量写进 `session-state.json`（`on_step_done`），中断可续。
-- **链定义真源指针**：阶段 1 两条链（旧 `_STAGE1_CHAIN` 与新主干 `_MAIN_STREAM_STAGE1_CHAIN`）定义在 `graph/pipeline.py` 的链常量区，选链判据只有 `brief_parser.is_mainstream_brief` 一处（开关＋`base`＋`T2VA`）——问「现在管线怎么走」先读那两处常量，不必重扫全图。
-- **用户修订**与**修订台账**只属于首尾帧链的人机修改循环（`frame-rounds.jsonl`）：多参的设计改走**素材循环**，导演台只有画面级修改。
+- 跑完 `qc_pre` 停 `mainstream_shot_review`（镜头表审）；通过后跑逐镜写词与后置 QC，停
+  `mainstream_prompt_review`（逐镜词终审）；终审 approve 后按路线分流（base 主流直接
+  `completed`，ref 进入素材循环，导演台经图外阶段 2 规划/写词再按待办推进）。
+- 逐镜产物：`shots/shot-NN.md`（base 三档都有）；base I2VA 另有逐镜 `shots/firstframe-NN.md`
+  （无尾帧词）；base FL2VA 只有整片根 `first-frame-prompt.md` / `last-frame-prompt.md`
+  （无逐镜或逐段首帧词）。导演台根帧词与逐段帧词见路线 C。
+- QC 阻断项只认 `identity_break` / `missing_action` / `wrong_final_state` / `rendered_text` /
+  `frame_anchor` 与 `sequence_drift`；`low_semantic_score` 不阻断。**当前未修缺陷（只报告，未改代码）**：
+  `tools/h3_validator._find_sections` 只认行首裸 `integrated_multimodal_description:`，markdown
+  装饰节头会让 `film_lock` 确定性注入与 `identity_break` 判据失效；`evaluate_post` 要求每镜
+  逐字含全量锁定句、重复锁定句未逐条去重；镜头表审普通 revise 不改 `shot-table.md` 等，
+  详见研究文档 Q3/Q4。
+- 设计分层、读图回写关闭、尾帧 L2VA 去除等定版口径见后续各节；旧向导问答流程保留在历史
+  文档，不再作为现行流程依据。
 
-### 1. 路线 A：首尾帧链（base）终端流程
+### 1. 路线 A：base 四档（工作台现行）
 
-1. 阶段 1 结束后，屏幕先打首帧/尾帧生图提示词，然后问 `对生图提示词有修改意见？`（默认**否**）。
-   - 选「是」后输入 `1` 提意见 → `请输入修改意见：` → `这条意见属于哪一层？`（`1` 只改画面，回车默认；`2` 人物设定；`3` 美术场景道具；`4` 剧情分镜）。设定级会先念「将重跑几步、哪些已看过的产物会被替换」再确认，默认**不跑**。
-   - 输入 `2` 整个流程重来（清空累积修订）；输入 `3` 撤销：打当前清单 → `要撤销的编号（回车=撤完）：`，可连撤，撤完按当前清单重出。
-   - 没有意见：回车结束，屏幕提示 `阶段 1 完成。请复制上面的生图提示词到 ComfyUI 对应生图节点生成图片。`
-2. 阶段 2：`[阶段 2] 请提交生成好的关键帧图片（回车=跳过该项）。`
-   - 依次问 `首帧图片路径（回车=跳过）：`、`尾帧图片路径（回车=跳过）：`；空输入会警告并二次确认 `确认跳过首帧？`（默认否）。跳过会降级变体，并打 `[提示] 未提供完整首尾帧，已切换为…`。
-   - 交图后读图（画面事实源）→ 组装 base 三段式 → 质检精修；写完 `video-prompt.md` 与中文摘要。
-3. ≤10 秒：屏幕直接打印整条 `video-prompt.md`，结束（没有可拼的成片）。
-4. \>10 秒：先规划分段（4–10s 整秒），然后逐段：
-   - 打 `✓ 第 N/M 段提示词已生成，可立即复制到 H3 生成视频。`（未过校验则打 `⚠ 第 N/M 段未通过校验…`）、段头、`[本段中文摘要]`、本段正文、`提示词文件：…`、`本段末态（段尾钩子，桥接帧验收对照）：…`。
-   - 问 `本段已在 ComfyUI 生成好后回车；输入 r 重显提示词：`
-   - 非末段：问 `本段输出视频路径（必填，用于剥尾帧作下一段首帧）：` → 可证层（4–15 整数档、H3 尺寸）→ 剥本段**末帧** → 并排打「末态声明 / 尾帧实际画面 / 帧图路径」→ `选择出路（回车=1 停下）：` `1` 停下 / `2` 重跑本段 / `3` 手工换帧 / `4` 改用关键帧图另起 / `5` 接受并继续。放行才落 `shot-ledger.jsonl` 并进入下一段。
-   - 末段：问 `末段输出视频路径（必填，用于拼成片）：`；有尾帧承诺时再做一次末段尾帧核验，出路 `1` 停下 / `2` 重跑末段 / `3` 接受并继续。
-   - 全部通过后打 `✓ 全部 N 段已人工确认完成。`，系统按 `plan.json` 接成 `final.mp4`（裁第 2..N 段首帧、CRF 16）。
-5. 任一步 Ctrl-C 或闸门停下：会话停在 `segmented_running`；重跑 `uv run launch.py` 会问是否续接，续接从最后一个已通过段之后继续。
+- **T2VA**：阶段 1 统一链；无阶段 2、无逐段段循环、无帧词；`mainstream_shot_review` →
+  `mainstream_prompt_review` 终审 approve 即 `completed`（不调模型）。产物 `script.md` /
+  `shot-table.md` / `shots/shot-NN.md`（另有 `film_lock` / `qc_reports`）。
+- **I2VA**：同 T2VA，另有逐镜首帧词 `shots/firstframe-NN.md`（阶段 1 `fl2va_frame_prompts`
+  逐镜支路生成，不写根 `first-frame-prompt.md`，无尾帧词）。不满意：只能在
+  `mainstream_shot_review` 上写「第 N 镜首帧重出：…」重出该镜首帧图（一轮一镜、不可混写；
+  不重写逐镜词、不复算 QC）；终审阶段写该句式 422。
+- **FL2VA**：同样两张主流卡终审 `completed`；帧词只有整片根 `first-frame-prompt.md` 与
+  `last-frame-prompt.md`，**没有逐镜或逐段首帧词**；不满意只能在
+  `mainstream_prompt_review` 写「首帧重出：…」或「尾帧重出：…」（`classify_frame_redo`，一轮
+  一帧、不可点名镜号，`frame-rounds.jsonl` 记账；不改逐镜词、不复算 QC）。
+- **ref**：见路线 B。代码：统一链节点在 `graph/nodes.py`（`per_shot_prompts` /
+  `rewrite_one_shot_prompt` / 帧词分支）；QC 在 `qc_gates.py`；改词句式在 `user_revisions.py`；
+  待办分派在 `api/jobs.py` 的 `_decide` / `_execute_mainstream_continue`。
 
-| 产物 | 落点 |
-|---|---|
-| 整片提示词 / 中文摘要 | `video-prompt.md` / `summary-zh.md` |
-| 关键帧图与读图 | `frames/`（含 `source.json`）；读图结果进 `frame_images` / `fl2va_frame_descriptions`（state） |
-| 段表 / 段提示词 | `segments/plan.json` / `segments/shot-NN.md` |
-| 桥接帧 | CLI 历史布局：会话根 `bridge_frames/`（段间 `-start`，末段核验 `shot-NN-end`；**不登记为产物**）；工作台：`segments/bridge_frames/shot-NN-start.png`（登记为产物，kind `bridge_frame`，段卡片按段号取图） |
-| 段产出账 / 闸门遭遇 | `segments/shot-ledger.jsonl` / `segments/gate-log.jsonl` |
-| 成片 | `final.mp4` |
+### 2. 路线 B：多参（ref，工作台现行）
 
-代码入口：`ui/wizard._phase2_collect_and_finish` → `_run_long_form` → `_run_segmented_flow`（v2 或回退）→ `_assemble_film_and_complete`；拆段与写段在 `segment_planner` / `segment_prompts`，段账在 `shot_ledger`，成片在 `final_film`。
+1. 阶段 1 统一链结束（ref 的 `stage1_review` 仍用于审查与设计级修订；资产图词
+   `assets/picture-NN.md` 由阶段 1 产出）。`video-prompt.md` 已退役，仅旧会话有。
+2. 素材循环逐件（按 Picture 号升序、一次一件）：`asset_image` 待办支持 `reword_reroll`
+   （改词重出，`asset-rounds.jsonl` 记账）、`restore_prompt`、`accept_image_facts` /
+   `keep_description`、`abandon_asset`、`reroll`；台账住 `SessionState.asset_ledger`
+   （会话文件唯一真源）。素材循环定稿后自动写 `injection-card.md`（只读，不进模型载荷）。
+3. 阶段 2 前写整片注入卡；分段规划 `segments/plan.json`（非产物）+ 顺序卡与四列分镜表
+   （产物）；≤ 单次生成上限 = 1 段直出，> 上限按镜头切点拆 4–15s 段，段内参考图 ≤9、
+   只重编号 Picture，段内素材只读回显。
+4. 段循环：`segments/segment-NN.md`（`_write_ref_segment` 从 `plan.json` + `_ref_material_text`
+   现拼，不重新规划）；每段挂 `segment_video` 待办，resolve 只收 `video_asset_id` 并同步判
+   技术档；**不建桥接帧、不剥尾帧、不调 `describe_image`、不判 `end_hook`**；全部 passed 后
+   自动 `assemble_film`（`STREAM_COPY_FIRST`）拼 `final.mp4` → `completed`。
+5. 换一段 `POST /sessions/{id}/segments/{index}/reopen`：**空 feedback** = 只换视频（清
+   `video_asset_id`、重建 `segment_video` 待办、段词与子集不动）；**带 feedback**（#425）=
+   `JOB_KIND_REF_REWRITE` 只换段词 `detailed_description`（`assert_ref_rewrite_preserved`
+   逐字保留其余节），成功后才作废本段（失败保持 passed）。未通过 409 `SegmentNotPassed`；
+   base 主流 409 `segment_resubmit_unsupported`。
+6. 段级注入卡 `segments/injection-card-NN.md` 随段产物同屏；注入卡容量超限点名素材但无
+   编辑入口（重跑重算）。代码：`ref_segments.py`、`segment_refs.py`、`asset_ledger.py`、
+   `injection_card.py`、`api/jobs.py`（`_execute_ref_rewrite` 等）。
 
-### 2. 路线 B：多参（ref）终端流程
+### 3. 路线 C：导演台（director，工作台四模式现行）
 
-1. 阶段 1 结束：`阶段 1 完成。下一步进入素材循环：逐张出词→生成→审查→交回→校对→裁决。`
-2. 素材循环（一次一张，按 Picture 号升序）：
-   - 打这一张的生图提示词与模型横幅，问 `[审查·<名>] 这张图满意吗？`，菜单：`1=满意，交回这张（下一步填路径） 2=打回：外部重掷（不登记被拒图） 3=打回：改写提示词（留痕一轮修订） 4=显式放弃这张资产 5=登记外部生成成本（耗时/次数） 6=改这张的生图模型（换档重出词） q=先到这里（回车=1）`。
-   - 选 `1`：问 `<名> 素材图路径（回车=回审查菜单）：`（续跑时回车=沿用上次，输 `-` 改填）→ 入库/台账 → 读图校对。有偏差时逐条打 `[偏差 i/N] …`，问 `裁决：1=按图改文案 / 2=重生成这张素材图 / 3=明知故犯保留原描述（回车=1）：`。
-   - 裁「重生成」后进 `[重生成·<名>] 图要重画：1=原词再掷（默认） 2=改词再掷（留痕一轮修订） 3=AI 按偏差改词 4=显式放弃这张资产 q=先到这里（回车=1）：`。
-   - 选 `6`：问 `[模型·<名>] 当前 <档>；改成哪个？1=… 2=… 3=…（回车=不改）：`。
-   - 一张落账或显式放弃才出下一张；`q` 先到这里（进度已逐张落盘）。
-3. 素材循环结束后问 `还要交回素材视频/音频吗？`（默认否）；要就 `类型（1=素材视频 2=素材音频，回车=取消）：` → `语义名（如「运镜参考」「红裙女孩音色」）：` → `文件路径：`。
-4. 屏幕打 `[视频输出] …`（声明优先，否则由画布推导），写 `injection-card.md` 并打印 `✓ 注入卡已写入：…`；容量超限**点名**超出的素材并停。
-5. 组装 ref 六段式：≤15 秒整片即唯一执行段；>15 秒按镜头切点拆 4–15s 段、段内参考图 ≤9、**只重编号 Picture**。
-6. 逐段陪跑（轮到哪段才写哪段）：
-   - 打 `第 N/M 段 · 起止 …s-…s（本段时长 …s）· 覆盖 Shot …`、`提示词文件：…`、本段注入卡，以及复制边界 `──────── 复制以下内容到 ComfyUI 提示词框（整份六节正文）────────` 之间的正文。
-   - 问 `第 N/M 段输出视频路径（必填；回车=停下）：` → 可证层 → 剥本段首/末帧读图 → 打 `[本段语义核验]`（声明 ↔ 实际画面并排）。未达到时 `选择出路（回车=1 停下）：` `1` 停下（默认）/ `2` 修改提示词 / `3` 重跑本段 / `4` 继续（改判达到）/ `5` 显式接受。
-   - 通过后落 `segments/segment-ledger.jsonl`（`event=output`），打 `[完成] 第 N/M 段已交回并通过…`。
-   - 全部通过：`✓ 全部 N 段已交回并通过可证层与语义层校验。` → 系统拼接 `final.mp4`。
-7. 重跑某段后用 `uv run launch.py ref-concat <生成目录> --replace N <路径>` 换段重拼；Ctrl-C 停在 `ref_segments_running`，重跑向导从最后一个已通过段之后继续。
+- 阶段 1 同样走统一链与两张主流卡；逐镜词终审 approve 后先走**图外阶段 2**（`_execute_director_stage2`）：
+  规划 `director/plan.json`（非产物）、写第 1 段运动词 `director/segment-NN.md`，并为
+  i2v/fl2v 的 `index>1` 首帧槽段批量产 `director/firstframe-NN.md`（按盘跳过已有）。
+- **开场首帧闸**：仅 i2v/fl2v。终审后 `_finish_mainstream_continue` 查
+  `opening_start_still_missing`，缺 `director/assets/01/start.*` 即挂 `director_start_image`
+  待办停 `awaiting_human`；resolve `decision=submit_start_image` + 必填 `start_asset_id`
+  （fl2v 可带 `end_asset_id` 全片尾帧），拒 `revisions`；画幅超差 409
+  `aspect_mismatch_unconfirmed`（可 `confirm_aspect_mismatch`）。**不是阶段 1 起跑门槛**；
+  t2v/r2v 无此闸；r2v 零素材起跑（`96981ed`）不走预上传。
+- **帧词矩阵（题目 Q1）**：t2v/r2v 无任何帧词；i2v 只有整片根 `first-frame-prompt.md` +
+  `index>1 hard_cut` 的 `director/firstframe-NN.md`（无尾帧词）；fl2v 有整片根
+  `first-frame-prompt.md` + `last-frame-prompt.md`、`index>1 camera_cut` 的
+  `director/firstframe-NN.md`，以及有尾帧槽段的 `director/tailframe-NN.md`（opening /
+  continue / camera_same / ending 无首帧词；ending 若已有全片尾帧则跳过尾词）。
+- **双门与段循环**：i2v 多段先图后词（第 2..N 段词等各自图交回读图后写）；首帧词有
+  `director_firstframe_review`（approve→`director_segment_image`；revise 只收 `layer=frame`，
+  重出本段词后重挂同卡，不级联、不删已交图、不重写段词）；尾帧词有
+  `director_tailframe_review`（**前端暂无卡**，只能生产 API resolve；revise 只收
+  `layer=frame`）；段视频回交 `segment_video` 同步 `companion.judge_video_evidence`；段转
+  `passed` 接下一段，全部 passed 停 `director_delivery`（交成片+最终包并同步校验后才归档
+  `completed`）。
+- **改词入口（题目 Q4）**：段首帧词走 `director_firstframe_review` revise；段尾帧词走
+  `director_tailframe_review` revise；段运动词只对已通过段 `POST .../segments/{index}/reopen`
+  （空 feedback 级联重跑；带 feedback 走 `JOB_KIND_DIRECTOR_REWRITE` 改词并强制重打导演包，
+  成功后才作废通过行/删缓存，失败回滚保持 passed；i2v 只废本段，fl2v/r2v 第 N..末段）；整片
+  根帧词当前工作台**无改词入口**（静态读码，未实跑）。规则不在 base 的 `classify_frame_redo`。
+- 产物落点：`director/plan.json`（非产物）、`director/segment-NN.md`、
+  `director/briefing-NN.md`、`director/firstframe-NN.md`、`director/tailframe-NN.md`、
+  `director/assets/NN/start.*` 与 `film-end.*`、`director/initial.mmxpack.zip`、
+  `director/final.mmxpack.zip`、`director/final-film.json`、`director/final.sha256`、
+  `segments/segment-ledger.jsonl`。
+- 代码入口：`api/jobs.py` 的 `_execute_director_stage2` / `_finish_mainstream_continue` /
+  `_decide`；导演台模块 `director/planning`、`prompts`、`frames.py`、`firstframe.py`、
+  `tailframe.py`、`pack.py`、`cascade.py`、`delivery.py`、`aspect_flow.py`。旧终端向导
+  `ui/wizard._run_director_flow` 只作历史。
 
-| 产物 | 落点 |
-|---|---|
-| 素材台账 / 改写轮次 | `asset-ledger.json` / `asset-rounds.jsonl`（图在素材库根目录） |
-| 注入卡 | `injection-card.md` |
-| 段表 / 段提示词 | `segments/plan.json` / `segments/segment-NN.md` |
-| 段接线卡 / 顺序卡 / 分镜表 | `segments/injection-card-NN.md` / `order-card.md` / `ref-shot-table.md` |
-| 段产出账 | `segments/segment-ledger.jsonl` |
-| 成片 | `final.mp4` |
+### 八条路线对照（2026-12-18 现状）
 
-代码入口：`ui/wizard._phase2_ref_finish` → `_run_ref_segment_handoff` → `_finish_ref_handoff`；编排在 `ref_segments`，段内素材子集在 `segment_refs`，素材循环在 `asset_loop` / `asset_ledger` / `asset_proofread`，注入卡在 `injection_card`。
+| 路线 | 阶段 1 帧词（Q1） | 开场首帧闸（Q2） | 阶段 1 后 | 段循环与成片 | 改词入口（Q4） |
+|---|---|---|---|---|---|
+| base T2VA | 无 | 无 | 两张主流卡终审即 `completed` | 无 | 逐镜词在终审卡 revise |
+| base I2VA | 逐镜首帧词 `shots/firstframe-NN.md`（无尾帧词） | 无 | 同上 | 无 | 镜头表审写「第 N 镜首帧重出：…」；逐镜词终审 revise |
+| base FL2VA | 仅整片根 `first-frame-prompt.md` + `last-frame-prompt.md` | 无 | 同上 | 无 | 终审写「首帧重出：…」/「尾帧重出：…」（一轮一帧） |
+| base ref | 无（资产图词 `assets/picture-NN.md`） | 无 | 素材循环→注入卡→段循环 | 全段 passed 自动拼 `final.mp4` | 资产图 `asset_image` 待办；段词 reopen 带 feedback（#425 只改 `detailed_description`） |
+| director t2v | 无 | 无 | 图外阶段 2 规划/写词→打包→段循环 | 全部 passed 停 `director_delivery`→`completed` | 段词 reopen（空反馈级联；带 feedback 改词并重打导演包） |
+| director i2v | 整片根 `first-frame-prompt.md` + `index>1 hard_cut` 的 `director/firstframe-NN.md`（无尾帧词） | **有**（终审后挂 `director_start_image`） | 阶段 2 批产首帧词→双门→打包→段循环 | 同上 | 首帧词卡 revise（`layer=frame`，不级联）；段词 reopen（只废本段）；根词无入口 |
+| director fl2v | 整片根 `first-frame-prompt.md` + `last-frame-prompt.md` + `index>1 camera_cut` 的 `firstframe-NN.md` + 尾帧槽段 `tailframe-NN.md` | **有**（同上，可带全片尾帧 `end_asset_id`） | 同上，尾帧词审批在段循环 | 同上 | 首帧词卡 revise；尾帧词走 `director_tailframe_review`（无前端卡，API resolve）；段词 reopen（级联第 N..末）；根词无入口 |
+| director r2v | 无 | 无（零素材起跑，台账派生） | 阶段 2 规划/写词→打包→段循环 | 同上 | 同 t2v + 资产图词；根词无入口 |
 
-### 3. 路线 C：导演台（director）终端流程
-
-> ADR 0043（2026-12-09 决定，2026-12-10 落地）放开 i2v 多段：每执行段一张段首帧图、段间硬切、无引导、换段不级联；逐段首帧词/修订/交图步骤见本节第 5a 步与「i2v 多段」词条。
-
-1. 阶段 1 结束后，先打关键帧提示词并进修改循环（导演台**只开放画面级**）：`对生图提示词有修改意见？` → `1` 提意见 / `2` 整个流程重来 / `3` 撤销；提意见后只问 `请输入修改意见：`，**不出现设定级层次选择**。
-2. 收开场首帧：`首帧图片路径（资源管理器里复制，粘贴后回车）：`（必填，空输入重问）；fl2v 再问 `尾帧图片路径（资源管理器里复制，粘贴后回车；直接回车=跳过）：`，空输入先警告「不交尾帧：最后一段就没有终点锚…」再 `确认跳过尾帧？`（默认否）。首帧复制到 `director/assets/01/start.*`，全片尾帧落 `director/assets/film-end.*`。
-3. 打包参数：`导演台节点的 unique_id（ComfyUI 里选中导演台节点后显示的 id，必填）：` → `段缓存名（导演台性能组的 cache_name；回车=空，缓存目录只用节点 id）：` → `段间引导模式（…；回车=默认）：`。
-4. 选 r2v 时先走素材循环（终端步骤与多参第 2 步完全相同）；t2v/i2v/fl2v 跳过。
-5. `正在按导演台帧网格规划分段` → 打段表 `段表已写入：…` 与逐段类型/给图/声明帧/导出帧；fl2v 多段还会点名 `[尾帧] 全片终点画面：… 请在导演台把它挂到第 N 段（收尾定格）的尾帧槽`。
-5a. i2v 多段（N≥2）先图后词：分段规划后段 2..N 的段首帧词一次批量产出（`director/firstframe-NN.md`）；逐段可提意见/撤销/重出（只开画面级，台账 `director/firstframe-revisions.json`）；按段交回首帧图时复制到 `director/assets/NN/start.*` 并**当场读图**，读图结果作为本段画面事实；段词在该段图读完**之后**才写。
-6. `正在逐段写导演台提示词` → 打 `导演台段提示词（…）：段N <类型> 给图：… → director/segment-NN.md`；随后打导演包报告与 `director/initial.mmxpack.zip` 路径。
-7. 用户在导演台导入包后逐段陪跑：
-   - 已通过的段：`[续接] 第 N/M 段已通过验收，跳过（不重跑：…）`
-   - 有首帧槽的段（`needs_first_frame_image`：fl2v 的 `camera_cut`）：轮到它时**先**打 `[首帧] 第 N 段可直接复制给生图模型（director/firstframe-NN.md）：` 与正文；用户拿它生成首帧、挂到该段首帧槽。**这段首帧词不在初始包里**——打包时它还不存在，只有轮到时才产（`director/firstframe.py`）。r2v 没有首/尾帧槽，它的 `camera_cut` **不产首帧词**、简报也不提示挂首帧。i2v 多段是例外：每段首帧词在写段前已批量产出、图已收齐并读图（第 5a 步），陪跑轮到时不再产词、不再要图。
-   - 需要终点画面的段（`camera_same` / `camera_cut` / `ending`）：`[进度] … 正在取上一段起点画面并写终点画面提示词…`；`camera_cut` 会问 `第 N 段（运镜·切镜）的首帧路径（本段起点画面；尾帧词以它为参考图；q＝停下）：`——**必填**，空输入讲清后果后重问、没有「回车＝兜底」的出口；引导段则取上一段终点图/视频末帧。`ending` 若盘上有**全片尾帧**（`director/assets/film-end.*`）就直接用它、跳过尾帧词（盘上的旧词注明不采用），没有才写 `tailframe-NN.md`；然后打印三段式。
-   - 按需词 provenance：续跑时若同名 sidecar（`firstframe-NN.meta.json` / `tailframe-NN.meta.json`）记的模型档与当前 `config/image.yaml` 的 `frame:` 不一致，先打 `[警告] …是按 X（x）写的，当前 frame: 是 Y（y）…`，再问 `重写…？`（默认 **N**：旧词可能已经拿去生过图，沿用不重付）。
-   - 打简报：段号/类型/声明与导出帧/给图、本段正文；切镜段另打 `本段是切镜段：挂**首帧**（本段起点画面），并把「引用上段」**关掉**…`；然后 `→ 在导演台里用 runSelection 只勾第 N 段，然后点运行。`
-   - 问 `第 N/M 段跑完后贴本段成片视频路径（我按这条视频数帧判定；输入 e 改本段提示词，q 停下）：`
-   - 通过后可选问 `第 N 段的终点图路径（下一段拿它当参考…回车=没有，改用本段视频末帧）：`，再落 `segments/segment-ledger.jsonl`（`event=output`），打 `[完成] 第 N/M 段已记入段产出账…`。
-   - 全部通过：`✓ 全部 N 段已通过可证层并记入段产出账。` 然后问 `有要改哪一段重来吗？（段号，回车=不用，q=停下）：`；答段号会作废该段及其后的通过行、删缓存与派生件；**i2v 多段只作废本段**——段间零依赖（ADR 0043），其余段保持通过、缓存不删。
-8. 交付：`成片 mp4 路径（导演台合并导出的文件；输入 q 停下）：` → `导演台导出的最终包 zip 路径（输入 q 停下）：` → 校验段数、归档 `director/final.mmxpack.zip`、写 `final.sha256` 与 `final-film.json`、按最终包补记 UI 内改写行 → `本次导演台生成已完成。`
-9. Ctrl-C 停在 `director_segments_running`；重跑向导回到同一个 GEN，从没通过的段继续（不重规划、不重打包）。
-
-> **已收口（2026-11-03，spec #144）**：①尾帧词的参考图按**段型分流**——引导段＝上一段终点图（缺失回退视频末帧）、切镜段＝本段首帧；②写段指令的 fl2v 小节按 `【本段给图】` 的**四条分支**（首＋尾 / 仅首 / 仅尾 / 无图）落笔，`camera_cut` 写明硬切、不承接；③首帧槽由 `director/frames.needs_first_frame_image` 派生，首帧词生产与切镜简报共用它（r2v 的 `camera_cut` 因此不产首帧词、不提示挂首帧）。落地细节、测试缝与未验证项见 `docs/design/2026-11-03-导演台fl2v-r2v适配落地.md`。
-
-| 产物 | 落点 |
-|---|---|
-| 段表 / 段提示词 | `director/plan.json` / `director/segment-NN.md` |
-| 切镜段首帧词 / 尾帧变换词 | `director/firstframe-NN.md` / `director/tailframe-NN.md`（**按需**：轮到时才产，初始包里没有）；同名 `.meta.json` 记模型档、段号、`segment_prompt` / 起点图的 sha256（provenance，不进可复制正文） |
-| r2v 定义块 / 段内素材预算 / 段内素材子集 | `director/ref-sections.json` / `director/asset-budget.json` / `director/assets-in-segment.json`（预算与 `plan.json` 同目录、按段号对齐；前者是**写段输入**，后者是**写段产出**） |
-| 关键帧与全片尾帧 | `director/assets/NN/`、`director/assets/film-end.*` |
-| 初始导演包 | `director/initial.mmxpack.zip`（解包目录 `director/pack/`） |
-| 段产出账 | `segments/segment-ledger.jsonl`（`output` / `invalidate`） |
-| 交付 | `director/final.mmxpack.zip`、`director/final.sha256`、`director/final-film.json` |
-
-代码入口：`ui/wizard._run_director_flow` → `_run_director_segment_handoff` → `_finish_director_delivery`；规划在 `director/planning`，写段与尾帧词在 `director/prompts` / `director/tailframe`，打包在 `director/pack`，判定在 `director/companion`，级联在 `director/cascade`，交付在 `director/delivery`。
-
-### 三路线对照表
-
-| 维度 | 首尾帧链（base） | 多参（ref） | 导演台（director） |
-|---|---|---|---|
-| 向导入口 | 1/2/3（I2VA/L2VA/FL2VA） | 4 | 5 + 四模式之一 |
-| 画面锚定 | 关键帧图（首/尾） | 参考素材（图/视频/音频） | 开场首帧、参考素材或纯文本；切镜段另给本段首帧 |
-| 跨段连续 | 尾帧桥接（剥末帧） | 段内参考素材 + 起止状态声明 | 段间引导（AV latent 尾部） |
-| 段时长口径 | 4–10s 整秒；≤10s 不分段 | 4–15s 整秒、边界落镜头切点；≤15s 单段 | 按帧：声明帧 `17k+5`，有引导段导出 +12 |
-| 阶段 2 主产物 | base 三段式 | ref 六段式 | 每段提示词 + 初始导演包 |
-| 逐段证据 | 段视频 + 剥尾帧 | 段视频 + 首末帧读图 | 用户贴回的成片视频（数帧） |
-| 语义验收 | 项目内人判（锚帧 vs 钩子） | 项目内人判（首末帧 vs 声明） | 留在导演台 UI |
-| 段产出账 | `shot-ledger.jsonl`（只有通过行） | `segment-ledger.jsonl`（按 `event`） | 同一本 `segment-ledger.jsonl`（`output` / `invalidate`） |
-| 成片 | 系统拼、裁首帧、CRF 16；≤10s 无 | 系统拼、优先 stream-copy、CRF 18 | 导演台合并导出，项目只归档 |
-| 换段 | 重跑本段并重新验收 | `ref-concat --replace` | 级联作废后续段 + 删缓存；i2v 多段只作废本段（段间零依赖） |
-| 续跑状态 | `segmented_running` | `ref_segments_running` | `director_segments_running` |
-
-> ADR 0043（2026-12-10 已落地）在导演台行新增 i2v 多段形态：每执行段一张段首帧图、段间硬切、无引导、换段不级联；上表导演台行按此读。
+> 「无」= 该路线当前工作台没有对应产物或入口；「未实跑」= 静态读码结论（见研究文档
+> `docs/research/2026-12-18-工作台八条验收路线流程.md` 的 Q1–Q4 与「当前未修的代码缺陷」）。
+> 旧表里的 L2VA（尾帧路线）、`video-prompt.md`、>10s 长片分段、桥接帧属已删旧链/旧会话，不再列。
 
 ### 改动前的影响面清单
 
 改任何一步之前，按这张清单反查——本仓的「功能缺失」绝大多数不是写错，而是**只改了一条路径、漏了另一条**。
 
-1. **路线能力**：只在 `brief_parser` 的 `route_emits_asset_prompts` / `route_emits_frame_prompts` / `director_frame_variant` 里改；`nodes`、`session_store._route_filtered_state` 与出站渲染都从这里派生，别新增裸 `mode` 判断。
-2. **阶段 1 节点增删**：三条路线共用同一条链。要连带检查：节点早退条件、`pipeline._NODE_ARTIFACTS` 与设定级重跑清单、`session_store` 的路线过滤、向导出站展示、以及三条路线各自的消费方。
-3. **拆段 / 写段**：首尾帧链有**两条产出路径**（v2 规划式、规划失败回退按 Shot 拆），另加**第三处消费者**分段规划；多参用 `segment_planner_ref` + `ref_segments`；导演台用 `segment_planner_director` + `director/prompts`。共享锚定走 `_frame_anchor_note`，共享修订块走 `render_revision_context`，改一处要三处同测。导演台另有两条**按需**产物：切镜段首帧词 `director/firstframe-NN.md` 与终点画面词 `director/tailframe-NN.md`——初始包里没有，只在该段轮到时生成，改这两条要跑 `tests/test_director_cut_firstframe.py` 与 `tests/test_director_cut_start_image.py`。
-4. **新增段级产物 / 步骤**：反查五个下游——续跑入口、段账读口、成片拼接、交付归档、屏幕与菜单；新增续跑状态要加进 `session_store` 的 resumable 清单。
-5. **新增用户问答**：既有测试按问答**位置**喂答案，新问句会吃掉后面的答案并把流程挪一步；按问题文本匹配的 `fake_prompt` 也要同步。加完按符号 grep 全部驱动点，并看总耗时（全绿但真发了 LLM 是本仓见过多次的形态）。
-6. **同一语义只许一处口径**：9 图上限（请求契约）≠ 图槽数（工作流端口）；段表覆盖判据是「末段 `end ≥ 总时长`」而不是「各段之和 ＝ 总时长」；三本进度账（阶段 2 断点 / 续跑点 / 段产出账）各防各的；成本表的边界是一份生成、不是阶段。
-7. **路线专属产物不许串线**：base 不产资产图提示词、不产 `ref` 的段语义层；ref 不产关键帧词与桥接帧；director 的语义验收不在项目内。出站按路线判，别用「有就打印」的通用出口。
+1. **路线判据**：只在 `brief_parser` 的 `is_mainstream_brief` /
+   `route_emits_asset_prompts` / `route_emits_frame_prompts` /
+   `route_emits_per_shot_first_frames` / `route_uses_asset_ledger` / `director_frame_variant`
+   里改；节点早退、产物出站、前端能力判据都从这些派生，别新增裸 `mode` 比较。
+2. **统一阶段 1 链增删**：`graph/pipeline.py` 的 `_MAIN_STREAM_STAGE1_CHAIN` 与
+   `api/jobs.py` 的续段收尾/停点（`mainstream_shot_review` / `mainstream_prompt_review`）
+   必须同改；检查节点产物导出、节点清单 `node_manifest`、`session-state.json` 登记表、
+   `workbench_store.artifact_spec` 的产物形态与前端分区。
+3. **逐镜/逐段写词与改词**：base 逐镜写词 `per_shot_prompts` / `rewrite_one_shot_prompt`、
+   改词识别 `user_revisions.py`、分派 `api/jobs.py` `_decide` 同步；base ref 段词
+   `_write_ref_segment` / `_execute_ref_rewrite`；导演台 `_execute_director_stage2` /
+   `director/firstframe.py` / `director/tailframe.py` / `_run_director_rewrite` /
+   `director/cascade.py` 同步；改一处要跑对应定向用例与 `scripts/check.sh fast`。
+4. **新增人工待办**：同票接前端卡（`SessionDetailView` + 组件 + `progress.ts` + vitest）；
+   现行唯一无卡的是 `director_tailframe_review`（生产 API resolve），别把其它新卡留成死端。
+5. **产物登记**：新的文本/媒体产物要进 `workbench_store` 的固定表或模式表（`artifact_spec`
+   是唯一入口）；逐镜词 `shots/shot-NN.md`、逐镜首帧词 `shots/firstframe-NN.md`、导演台
+   `director/firstframe-NN.md` / `tailframe-NN.md` 等模式都要能解析到正确 kind。
+6. **同一语义只许一处口径**：9 图上限 ≠ 图槽数；段表覆盖判据是「末段 `end ≥ 总时长`」；
+   注入卡、锁定句 `film_lock`、QC 阻断项各自只有一份真源；成本表边界是一份生成、不是阶段。
 
 ### 会话状态与续跑入口
 
-| 状态 | 含义 | 向导续跑入口 |
-|---|---|---|
-| `stage1_running` | 阶段 1 中途中断 | `_resume_stage1` |
-| `awaiting_frames` | 阶段 1 完成，等人交帧图/素材 | `_resume_awaiting_frames` |
-| `segmented_running` | 首尾帧链逐段陪跑中 | `_resume_segmented` |
-| `ref_segments_running` | 多参逐段陪跑中 | `_resume_ref_handoff` |
-| `director_segments_running` | 导演台逐段陪跑中 | `_resume_director_handoff` |
-| `completed` | 已交付 | 不再出现在续接清单 |
+现行工作台会话七态（`step_machine.STATUSES`）：`created`（建会话）、`running`（job 在跑）、
+`awaiting_human`（停人工待办，如两张主流卡、`director_start_image`、`director_firstframe_review`、
+`segment_video`、`director_delivery` 等）、`completed`（终态）、`failed`、`cancelled`、
+`interrupted`（启动对账把 running 收成此态，不自动续跑）。续跑走 `advance` / resolve /
+生产 API；旧终端状态（`stage1_running` / `awaiting_frames` / `segmented_running` /
+`ref_segments_running` / `director_segments_running`）只属于历史向导，不再解释现行流程。
 
 ## 进度口径（汇报用）
 
@@ -197,7 +195,7 @@ _Avoid_: 与「spec 收口」混用；用清零去背书本该列缺口的调研
 _Avoid_: 镜头片段、分镜块
 
 **Segment（执行段）**:
-实际运行单元。ComfyUI 里的单次 H3/FL2VA 生成，时长必须是**整数秒**。**校验档 4–15 秒**（执行段/交接校验的时长校验口径，issue #46 扩档；依据 59- 工作流时长节点 min=4 / max=15 实测，旧说法「时长下拉只有 4-10」已过时）；**规划档分路线**：首尾帧链按 **4–10 秒**保守档出段（工作流 62 的节点档未复核），多参路线按**镜头边界**在 4–15 秒内取整；导演台每段 4–15 秒（ADR 0043 起 i2v 多段同此，段边界落切点）。一个长于执行窗口的 Shot 会被拆成多个 Segment；段时长为整数秒，**末段吸收余数**（误差集中在最后一小段）。
+实际运行单元。ComfyUI 里的单次 H3/FL2VA 生成，时长必须是**整数秒**。**校验档 4–15 秒**（执行段/交接校验的时长校验口径，issue #46 扩档；依据 59- 工作流时长节点 min=4 / max=15 实测，旧说法「时长下拉只有 4-10」已过时）；**规划档分路线**：旧首尾帧链按 **4–10 秒**保守档出段（只属旧链/旧会话；**2026-12-18 现行 base 主流三档 T2VA/I2VA/FL2VA 不进段循环**），多参路线按**镜头边界**在 4–15 秒内取整；导演台每段 4–15 秒（ADR 0043 起 i2v 多段同此，段边界落切点）。一个长于执行窗口的 Shot 会被拆成多个 Segment；段时长为整数秒，**末段吸收余数**（误差集中在最后一小段）。
 _Avoid_: 段、Segment 片段、执行块
 
 **分析表（timeline table）**:
@@ -205,6 +203,8 @@ _Avoid_: 段、Segment 片段、执行块
 _Avoid_: 镜头表；把它与**多参分镜表**当成同一件产物（后者按执行段出表、只服务多参路线）
 
 ## 桥接机制
+
+> **2026-12-18 现状**：本节「尾帧桥接 / 尾帧剥离 / 锚帧校验 / 交接校验 / 末段尾帧核验」等术语描述的是**已删旧 base 长片链**与旧会话盘面（桥接帧、`segments/shot-NN.md`）；现行 base 主流三档（T2VA/I2VA/FL2VA）不进段循环、不产桥接帧；ref 与导演台见「多参生成路线」与「导演台生成路线」。
 
 **尾帧桥接（bridge frame）**:
 把上一执行段的输出视频剥出尾帧图片，作为下一段 H3 的 `first_frame` 参考输入，保证两段画面连续。参考帧**不进成片时间线**——成片用各段视频自身的帧拼接，剥帧选第几帧不影响成片是否跳接。首尾帧链自 #98 起恒取末帧，所以这句只在多参侧成立（多参没有接缝帧）。
@@ -307,6 +307,8 @@ _Avoid_: 复用同名子目录（旧素材冒充新交回）、把重跑的 `-2`
 
 ## 多参生成路线（ref2va）
 
+> **2026-12-18 现状**：工作台 ref 现行流程见「项目流程总览」节路线 B；本节的素材循环、台账、校对、注入卡、段内子集等术语仍适用，涉及旧终端问答、`video-prompt.md`、`ref-concat` 或旧段账的表述只属历史。
+
 **多参（ref2va）**:
 与首尾帧**并存**的生成路线（2026-10-16 裁定，非替换）：以多份参考素材（图为主、视频/音频按需）+ 文本共同驱动各段视频，不经首尾帧桥接。提示词用官方 `ref-en.txt` 六段式，由 `validate_ref` 校验；登记工作流为「59-(多Lora改)MiniMax-H3 ref2va 多参生视频 V2」。
 _Avoid_: 多参考图（会漏视频/音频素材）、把它当首尾帧的替换版（两路线并存）
@@ -363,7 +365,7 @@ _Avoid_: 把「放弃」或「恢复原文」当第五、第六选（它们与�
 _Avoid_: 把整篇提示词当判据（差异爆炸）、把理想描述的出入当偏差、把清单条目当可删的润色对象（删掉它等于抽掉判偏差的锚点）
 
 **视频提示词（video prompt）**:
-喂给 H3 的最终生成提示词（整片 `video-prompt.md` 与多参的逐段产物）。编写在剧本与资产图提示词**之后**，结合既定设计落笔。
+喂给 H3 的最终生成提示词。**2026-12-18 现状**：base 主流三档是逐镜 `shots/shot-NN.md`（base I2VA 另有逐镜首帧词 `shots/firstframe-NN.md`），ref 是 `segments/segment-NN.md`，导演台是 `director/segment-NN.md`；旧整片 `video-prompt.md` 已退役，只对旧会话仍可读。编写在剧本与资产图提示词**之后**，结合既定设计落笔。
 _Avoid_: 剧本提示词（剧本专指故事文本，两者不混）
 
 **时间轴注记（timeline note）**:
@@ -670,7 +672,7 @@ _Avoid_: 地点约束（那是规则本身，不是装规则的块）、把它�
 _Avoid_: 逐帧严格（旧的单组口径，已废）、把「覆盖」读成「每帧至少含一个地点词」（主题里不在词表上的那一帧——如天宫的露台——会被判死）
 
 **变体自有帧（variant's own frames）**:
-由 `brief.variant` 决定这次生成有哪些关键帧：I2VA 只有首帧、L2VA 只有尾帧、FL2VA 首尾两帧。**模型多返回的那张不是产物**——它既不被校验（判据只遍历自有帧），也不该进任何出口：解析处按变体剥离（`generation.strip_foreign_frames`，剥在原始 dict 上，好让 profile 默认值也按该变体推），帧节点在剥离处打告警（真实运行都经过它，所以「绝不静默失败」落地成看得见）。不剥的话它有三条去处：落成一份用户拿不到的提示词文件、被当成整片正文的**帧锚定**（`_fl2va_frame_context` 对 I2VA 照样读 `last`）、被人机修改循环当成「上一版产物」保住（`render_baseline_block`），见 `docs/adr/0010`。
+由 `brief.variant` 决定这次生成有哪些关键帧：I2VA 只有首帧、L2VA 只有尾帧、FL2VA 首尾两帧（**2026-12-18 现状：尾帧路线 L2VA 已去除，现行 base 变体只余 T2VA / I2VA / FL2VA；本词条描述兼容代码与旧会话**）。**模型多返回的那张不是产物**——它既不被校验（判据只遍历自有帧），也不该进任何出口：解析处按变体剥离（`generation.strip_foreign_frames`，剥在原始 dict 上，好让 profile 默认值也按该变体推），帧节点在剥离处打告警（真实运行都经过它，所以「绝不静默失败」落地成看得见）。不剥的话它有三条去处：落成一份用户拿不到的提示词文件、被当成整片正文的**帧锚定**（`_fl2va_frame_context` 对 I2VA 照样读 `last`）、被人机修改循环当成「上一版产物」保住（`render_baseline_block`），见 `docs/adr/0010`。
 _Avoid_: 把多返回的那张当产物（它是**非产物**：不进 bundle、不进产物文件、不参与校验）、按「模型交了几张」判变体（`_infer_frame_variant` 仍在，但它的输入已先被剥离规整，推出来的与 `brief.variant` 一致）
 
 ## 导演台生成路线（director）
@@ -732,7 +734,7 @@ _Avoid_: 把它当文生图提示词（输入是一张图，不是从零描述�
 _Avoid_: 把它当成 `<Picture N>` 的参考图槽位（段类型是叙事/连续性坐标，与任务模式 t2v/i2v/…是两套坐标）、让模型直接输出 `guided` 或给图清单（派生值，写了也会被丢弃）、把「起点在别处」读成「一定给首帧」（那是 fl2v 的分支；r2v 没有帧槽）、以为 t2v 也要按段类型备图（它六种段类型都无图，要终点锚点请选 fl2v）
 
 **给图清单（give-image list）**:
-出站清单里逐段列出的「这一段执行前必须准备什么图」，唯一判据是 `director/frames.give_images_for`，**先按模式分派**：`t2v` 在全部段类型下都是「无」——它的语义就是纯文字、没有任何图槽，需要终点画面锚点应选 `fl2v`；**`r2v` 每一段只给参考素材**（没有首/尾帧槽，段类型只决定起点与是否引导、不决定给图）；`i2v`/`fl2v` 再按段类型分：续接段无；运镜·同场景段只给尾帧（终点画面）；运镜·切镜段给首帧＋尾帧；开场段给首帧（`i2v`/`fl2v`；单段 fl2v 且有全片尾帧时尾帧另算**可选**）。**首帧槽谓词** `needs_first_frame_image` ＝ `IMAGE_FIRST in give_images_for(...)`：首帧词生产与切镜简报共用它，照类型名写 `camera_cut` 会让 r2v 产出一份没有槽位可挂的首帧词。可选项另走 `optional_images_for`：只有 **fl2v 开场**的尾帧可选，且**单段**片子里盘上真有 `film-end` 时才成立（多段开场只有首帧——全片尾帧属于最后一段）。它是**执行期清单**，不是打包清单：尾帧依赖上一段产出，打包时还不存在，只能在导演台 UI 里逐段挂。读回旧段表时，**无图槽模式**（`t2v`）的给图清单与派生值不符会按派生值归一且**不回写**盘上文件——它是派生字段、不决定执行帧数；**帧数与段类型仍是硬契约**，旧 i2v 五段表照旧硬拒（那种表会让插件抛 `Segment #2 has no source image`）。「该模式有没有任何图槽」由派生谓词 `mode_has_image_slots` 现算，写段守卫与读回归一共用，别再各写一份 `mode == "t2v"`。 **ADR 0043 起，i2v 多段的 `hard_cut` 段给首帧（只给首帧，不给尾帧）。**
+出站清单里逐段列出的「这一段执行前必须准备什么图」，唯一判据是 `director/frames.give_images_for`，**先按模式分派**：`t2v` 在全部段类型下都是「无」——它的语义就是纯文字、没有任何图槽，需要终点画面锚点应选 `fl2v`；**`r2v` 每一段只给参考素材**（没有首/尾帧槽，段类型只决定起点与是否引导、不决定给图）；`i2v`/`fl2v` 再按段类型分：续接段无；运镜·同场景段只给尾帧（终点画面）；运镜·切镜段给首帧＋尾帧；开场段给首帧（`i2v`/`fl2v`；单段 fl2v 且有全片尾帧时尾帧另算**可选**）。**首帧槽谓词** `needs_first_frame_image` ＝ `IMAGE_FIRST in give_images_for(...)`：首帧词生产与切镜简报共用它，照类型名写 `camera_cut` 会让 r2v 产出一份没有槽位可挂的首帧词。可选项另走 `optional_images_for`：只有 **fl2v 开场**的尾帧可选，且**单段**片子里盘上真有 `film-end` 时才成立（多段开场只有首帧——全片尾帧属于最后一段）。它是**执行期清单**：**尾帧**依赖上一段产出、打包时还不存在，只能在导演台 UI 里逐段挂；**当前主流路线的首帧槽图**改由阶段 2 出口的 `director_start_image`（开场）与 `director_firstframe_review` → `director_segment_image`（段 2..N / fl2v 有槽段）在打包前收齐。读回旧段表时，**无图槽模式**（`t2v`）的给图清单与派生值不符会按派生值归一且**不回写**盘上文件——它是派生字段、不决定执行帧数；**帧数与段类型仍是硬契约**，旧 i2v 五段表照旧硬拒（那种表会让插件抛 `Segment #2 has no source image`）。「该模式有没有任何图槽」由派生谓词 `mode_has_image_slots` 现算，写段守卫与读回归一共用，别再各写一份 `mode == "t2v"`。 **ADR 0043 起，i2v 多段的 `hard_cut` 段给首帧（只给首帧，不给尾帧）。**
 _Avoid_: 把它与导演包里的媒体文件混为一谈（包里只有开场首帧与参考素材）、把它当成可选提示（清单里的图缺失会让段静默降级）、按段类型名直接推首帧（模式差异住 `give_images_for`，两处例外是它的派生谓词 `mode_has_image_slots`——写段守卫、读回归一）、以为 t2v 的运镜／收尾段要备尾帧（它没有图槽，也不产尾帧变换提示词）
 
 **画面决策块（visual decision block）**:
@@ -748,12 +750,12 @@ _Avoid_: 把它当「只导出勾选段」（那是 `exportMode="segments"`）�
 _Avoid_: 把它放进 `assets/01/end`（那是第 1 段的终点画面）、把它当成每段都要交的图（中间段的终点画面由尾帧变换提示词从上一段末帧产出）
 
 **开场首帧图（opening still）**:
-导演台里用户按项目产出的首帧生图词去生成、再交回来的那张**全片第一帧**，落在导演包的开场段落点 `assets/01/start.<ext>`。**收取时机**是阶段 1 审查通过之后、段规划之前——这是全片唯一一次「图先于段」的时刻，也是它**不在**段循环里的原因。所属段是**开场段**：`i2v` 与 `fl2v` 有这张图，`t2v` 与 `r2v` 没有首帧槽。它是**事实**而非计划：写段模型关于「本段第一帧长什么样」应以它为准，分镜表与剧情概述只是意图。
+导演台里用户按项目产出的首帧生图词生成、再交回来的那张**全片第一帧**，落在导演包的开场段落点 `director/assets/01/start.<ext>`。**2026-12-18 现状**：阶段 1 逐镜词终审 approve 后先走图外阶段 2（规划 `director/plan.json`、写第 1 段词与批产首帧词），随后 `_finish_mainstream_continue` 判 `opening_start_still_missing`——缺这张图即挂 `director_start_image` 待办停 `awaiting_human`；resolve 只收 `decision=submit_start_image` + 必填 `start_asset_id`（fl2v 可带 `end_asset_id` 全片尾帧），拒 `revisions`，画幅超差 409 `aspect_mismatch_unconfirmed`；打包侧 `_require_start_still` 硬拒。**它不是阶段 1 起跑门槛**，且只在 i2v/fl2v 有闸（t2v/r2v 没有首帧槽；r2v 零素材起跑，不走预上传）。所属段是**开场段**。它是**事实**而非计划：写段模型关于「本段第一帧长什么样」应以它为准，分镜表与剧情概述只是意图。
 _Avoid_: 与**段首帧图**混用（两张图名字都带「首帧」，但收取时机、所属段、读它的环节都不同；混用会推出「切镜段的首帧也要在写段时读」这种做不到的方案）、把它当**全片尾帧**（那是整片终点、属于最后一段）、把它当**段首帧图**的任务（它只服务开场段，不管任何切镜段的起点）
 
 **段首帧图（segment first frame）**:
-**切镜段**（运镜·切镜）逐段挂的那张「本段起点画面」：轮到该段时项目产出这一段的**首帧词**，用户拿它去生成、再把图挂进导演台该段的首帧槽——图本身留在用户手里，项目**只登记路径**，落在这一段的**首帧词**的同名 sidecar 上（它属于那份词，不另立清单）。**收取时机**是段循环之内、该段执行之前——**写第 N 段时它还不存在**：整批写段发生在段循环之前，这是时序事实，不是遗漏。所属段就是**它自己那一段**，不跨段、也不进导演包（初始包里没有它）。**ADR 0043 起，i2v 多段的每一段也各有一张段首帧图**（段 1 是阶段 1 收集的开场首帧图；段 2..N 在分段规划后批量出词、先图后词、修订按段隔离、只开画面级；图直接挂 i2v 的 `genImage`，不是切镜段的尾帧参考）——已实现（#380–#387）。
-_Avoid_: 与**开场首帧图**混用（那张收在阶段 1 之后、属于开场段）、以为写段时能读它（要读它只能把首帧环节前移到写段之前，等于推翻「逐段挂图」的设计）、把它当**给图清单**里的条目（清单说「这段要准备几张图」，词条说的是那张图本身、以及它登记在哪）、把 i2v 多段的段首帧图当切镜段的任务（产出时机、修订台账与挂图位置都不同）
+**切镜段**（fl2v `camera_cut`，以及 i2v 多段的 `hard_cut`）逐段挂的那张「本段起点画面」：**2026-12-18 现状**——首帧词 `director/firstframe-NN.md` 对 i2v/fl2v 的 `index>1` 首帧槽段在阶段 2 一次批量产出（不是轮到该段才产）；先过 `director_firstframe_review` 审批（approve→挂 `director_segment_image`；revise 只收 `layer=frame`、重出本段词后重挂同卡，不级联），再交图落 `director/assets/NN/start.*` 并记进本段首帧词 sidecar。i2v 多段是**先图后词**（全部图交回读图后才写第 2..N 段运动词）；fl2v 有首帧槽段也要等首帧词获批后才写本段运动词。`opening` / `continue` / `camera_same` / `ending` 没有首帧词；r2v 没有帧槽，不产首帧词。
+_Avoid_: 与**开场首帧图**混用（那张由 `director_start_image` 收、属于开场段）、以为开场/续接/同场景/收尾段也要产首帧词、把 i2v 多段的段首帧图当切镜段的任务（产出时机、修订台账与挂图位置都不同）
 
 **关键帧生图模型（frame image model）**:
 首帧/尾帧提示词按哪一档生图模型的写词纪律与画布出——住 `config/image.yaml` 的 `frame:`（可选 `z_image` / `qwen` / `moss` / `krea2`，默认 `qwen`，2026-10-30 用户裁定；旧键位 `zimage` 只在**读入**时归一，见 `image_config.canonical_image_model`）。它**不是第四档资产**：四档资产分配管人物/道具/场景参考图，这一档只管关键帧；写词纪律从 `prompts/image_prompt_disciplines/<档>.md` 现取，随请求下发（角色系统提示词逐字节不变）。四档的 ComfyUI 工作流、节点与默认画布（`generation.IMAGE_PROFILE_DEFAULTS`）：`z_image`＝`zimage_t2i_v1` / 节点 10 / 640×1280；`qwen`＝`Qwen-image2.1+空间折叠流之万法编辑` / 节点 605 / 1920×1088；`moss`＝`【WorkFisher】全能生图王 _ 适配所有类型` / 节点 29 / 1920×1088；`krea2`＝`Krea2-Afterlight` / 节点 4 / 1024×1536（issue #375）。**正文语言按档**：Qwen／MOSS／Krea 2 英文、Z-Image 中文（#148；不再跟随对白语言 `brief.language`）。尾帧变换提示词（#107）默认也跟它同档，但取的是该档的**图生图编辑**纪律（`<档>_edit.md`），不是文生图那份；`krea2` 没有编辑通路，尾帧会显式拒绝它（见「生图档位」条）。
@@ -764,11 +766,11 @@ _Avoid_: 把它并进 `IMAGE_KINDS`（会让素材循环凭空多一档）、把
 _Avoid_: 拿 `Σ 声明帧` 去对 `总时长×24`（漏了每段 12 帧的保完整余量）、以为「差几帧」是实现 bug（这是帧网格的算术后果，ADR 0025）
 
 **i2v 单段（single-segment i2v）**:
-导演台路线里 `i2v` 模式的**单段形态**（ADR 0043 起 i2v 放开为多段，单段保留为 N=1 特例，见「i2v 多段」）：**整片只有一段**，一张首帧图 → 一段 ≤15 秒视频，段类型只能是 `opening`。这是**插件执行分支**决定的，不是产品取舍：i2v 的每一段都必须自带源图（`gen_timeline.py:304-310`，且包写 `prompt_batch` 时全局图分支不可达），而只要该段有首帧图，插件就跳过段间引导（`executor_core.py:851-856`）——于是 i2v 在插件里没有「续接」，多段只会得到互不相接的片段。要长片、运镜、切镜请用 `fl2v`（ADR 0043 起切镜式长片也可用 i2v 多段，见该词条）。
+导演台路线里 `i2v` 模式的**单段形态**（ADR 0043 起 i2v 放开为多段，单段保留为 N=1 特例，见「i2v 多段」）：**整片只有一段**，一张首帧图 → 一段 ≤15 秒视频，段类型只能是 `opening`。这是**插件执行分支**决定的，不是产品取舍：i2v 的每一段都必须自带源图（`gen_timeline.py:304-310`，且包写 `prompt_batch` 时全局图分支不可达），而只要该段有首帧图，插件就跳过段间引导（`executor_core.py:851-856`）——于是 i2v 在插件里没有「续接」；多段硬切见「i2v 多段」，要运镜/切镜请用 `fl2v`。
 _Avoid_: 按「只给开场首帧、其余段靠引导衔接」规划 i2v 多段（插件会抛 `Segment #N has no source image`，2026-10-30 真实跑现场）、把 i2v 的多段叫「续接段」（ADR 0043 已把多段合法化，但每段必须自带首帧图）
 
 **i2v 多段（multi-segment i2v）**:
-（ADR 0043，2026-12-09 决定，2026-12-10 已实现）`i2v` 放开后的执行形态：整片按分镜切点拆成多个**执行段**（每段 4–15 秒；总时长不限），**每个执行段一张自己的段首帧图**，段间硬切、互不衔接、无段间引导；段 1 类型 `opening`、段 2..N 类型 `hard_cut`。单段（N=1）与原「i2v 单段」一致。段间零依赖：重跑一段不作废其他段。首帧词按段批量产出、先图后词、修订按段隔离；段 1 用阶段 1 的开场首帧图。一致性只靠会话内的文字设计（人物/道具/背景设计、画面细化、身份一致性锁定），**不用参考图**——这是与多参路线的分界，也是已知的换脸风险来源。连续超过 15 秒的一镜到底本形态无解，规划器警告并建议改 `fl2v`。
+（ADR 0043，2026-12-09 决定，2026-12-10 已实现）`i2v` 放开后的执行形态：整片按分镜切点拆成多个**执行段**（每段 4–15 秒；总时长不限），**每个执行段一张自己的段首帧图**，段间硬切、互不衔接、无段间引导；段 1 类型 `opening`、段 2..N 类型 `hard_cut`。单段（N=1）与原「i2v 单段」一致。段间零依赖：重跑一段不作废其他段。首帧词按段批量产出、先图后词、修订按段隔离；段 1 的开场首帧图由阶段 2 后的 `director_start_image` 待办收（不是阶段 1 门槛），段 2..N 由 `director_firstframe_review` + `director_segment_image` 双门在打包前收。一致性只靠会话内的文字设计（人物/道具/背景设计、画面细化、身份一致性锁定），**不用参考图**——这是与多参路线的分界，也是已知的换脸风险来源。连续超过 15 秒的一镜到底本形态无解，规划器警告并建议改 `fl2v`。
 _Avoid_: 把它当「i2v 单段」的别名（单段是 N=1 特例）、以为段间还有引导（i2v 带首帧图时插件强制关引导）、以为每 Shot 一张图（按**执行段**一张，短镜并入相邻段）、拿参考图/人物综合板做首帧（那是多参路线，本条明确不采用）、拿 15 秒约束整片总时长（它只约束单段）
 
 **硬切段（hard_cut）**:
@@ -793,7 +795,7 @@ base 侧实际迁了哪三条、用的是强化版还是弱化版，见 `writing
 
 - **N6：读图结果与分镜表冲突时不改优先级、也不回写设定**（2026-11-18 验货发现，2026-11-19 裁定，spec #332）。现象：分镜表写「屈膝侧坐于旧木**地板**」、读图结果写「她侧坐在木质**门槛**上」，段词正文照读图写成 `sits sideways on a worn wooden threshold`。**裁定：维持现状**——`state["fl2va_frame_descriptions"]` 仍是**唯一画面事实源**，「以画面为准」的优先级一字不动（见**关键帧实际画面**）。理由：一次读偏之所以能一路进正文，根子在**首帧图生成那一步**已经把错误画进了图——读图只是忠实地读出图上有的东西；改优先级等于让下游拿猜测去覆盖一张用户真的交回来的图，会把「图是事实」这条根基抽掉。它也不是 #317 的实现缺陷（那条按设计工作）。**延后方向**：解的是「空间事实从哪来」，与「朝向该在澄清里问」（#332 的 E1／E2 主线，见**起步澄清**）同批；**归 N6 自己的批次**，**不**并入共享编剧层那批（本 spec #349 只做动机，不碰 N6），也不在单条路线的写段请求里打补丁。分不清动的是哪一类关系时先看**朝向关系**与**接触关系**。
 
-- **C3：i2v 单段出片后不建「提交修订」能力**（2026-11-20 裁定，spec #356）。现象：阶段 1 的 `stage1_review` 一旦 approve 就转 `resolved`，此后任何提交都落在两条 409 上——`api.jobs.JobRunner.resolve` 先判会话不在 `awaiting_human` 上（`workbench_store.ActionItemPending`），再判待办不是 `pending`（`workbench_store.ActionItemResolved`）。工作台唯一可用的是导演台的「换一段」（`api.routes.sessions.reopen_segment` → `api.jobs.JobRunner.reopen_segment`），而它只重建按需词（首帧词／尾帧词）与等视频，**不重写段词文件**——`api.jobs.JobRunner._write_director_project` 只写盘上缺的那几段 `director/segment-NN.md`，已有的段词一段都不碰；`--replace` 只属多参拼接（`main` 的 `ref-concat` 子命令参数表）、`resume_from` 是管线内部参数（`graph.pipeline.run_stage1` 的 `resume_from_node`），两者都没有 HTTP 入口。**裁定：不做**。理由：出片后改一句词，现有没有任何一条路可走，只能新建会话重跑；会话的 `brief`（含补充说明）建后也没有用户可改的入口——`workbench_store.WorkbenchSessionStore.update` 只收 status／stage_state／jobs／action_items，`mutate` 虽列了 `brief`，但唯一写它的是阶段收尾把管线产出写回，没有任何端点接受用户改词。建这个能力要新增一条存储路径，而 i2v 单段 ≤15 秒（`director.frames.SINGLE_SEGMENT_MAX_S`），改词的代价≈重跑一段。**这条结论已由只读核实证实，不是待验证假设**。**延后方向**：单段时长或改词成本真的变了再重议；在那之前遇到「出片后改词」，先答「新建会话」。 **ADR 0043 后补充（2026-12-09）**：i2v 已放开为多段，本条依据里的「i2v 单段 ≤15 秒」不再成立（重跑一段是内置流程、成本低）；「出片后改词」本 spec（#379）未重开，是否重开另立票评估。
+- **C3：i2v 单段出片后不建「提交修订」能力**（2026-11-20 裁定，spec #356）。现象：阶段 1 的 `stage1_review` 一旦 approve 就转 `resolved`，此后任何提交都落在两条 409 上——`api.jobs.JobRunner.resolve` 先判会话不在 `awaiting_human` 上（`workbench_store.ActionItemPending`），再判待办不是 `pending`（`workbench_store.ActionItemResolved`）。工作台唯一可用的是导演台的「换一段」（`api.routes.sessions.reopen_segment` → `api.jobs.JobRunner.reopen_segment`），而它只重建按需词（首帧词／尾帧词）与等视频，**不重写段词文件**——`api.jobs.JobRunner._write_director_project` 只写盘上缺的那几段 `director/segment-NN.md`，已有的段词一段都不碰；`--replace` 只属多参拼接（`main` 的 `ref-concat` 子命令参数表）、`resume_from` 是管线内部参数（`graph.pipeline.run_stage1` 的 `resume_from_node`），两者都没有 HTTP 入口。**裁定：不做**。理由：出片后改一句词，现有没有任何一条路可走，只能新建会话重跑；会话的 `brief`（含补充说明）建后也没有用户可改的入口——`workbench_store.WorkbenchSessionStore.update` 只收 status／stage_state／jobs／action_items，`mutate` 虽列了 `brief`，但唯一写它的是阶段收尾把管线产出写回，没有任何端点接受用户改词。建这个能力要新增一条存储路径，而 i2v 单段 ≤15 秒（`director.frames.SINGLE_SEGMENT_MAX_S`），改词的代价≈重跑一段。**这条结论已由只读核实证实，不是待验证假设**。**延后方向**：单段时长或改词成本真的变了再重议；在那之前遇到「出片后改词」，先答「新建会话」。 **ADR 0043 后补充（2026-12-09）**：i2v 已放开为多段，本条依据里的「i2v 单段 ≤15 秒」不再成立（重跑一段是内置流程、成本低）；「出片后改词」本 spec（#379）未重开，是否重开另立票评估。 **2026-12-18 现状补充**：#397/#425 已落地已通过段 `reopen` 带 feedback 改词（`JOB_KIND_DIRECTOR_REWRITE`，成功后才作废段行/删缓存，失败回滚保持 passed；base ref 同类走 `JOB_KIND_REF_REWRITE` 只改 `detailed_description`）；本条原文「只重建按需词、不重写段词文件」已不成立，仅保留「会话 brief 建后不可改」的原始裁定留痕。段首帧词/尾帧词可在各自审批卡 revise（`layer=frame`）；整片根帧词仍无改动入口。
 - **C6：不做「主题关系判定」**（2026-11-20 裁定，spec #356）。现象：主题守卫只做地点词的**字面子串**判定——`tools.theme_guard.scene_requirement_groups` 用 `_SCENE_REQUIREMENT_MAP` 从主题原文里按子串命中抽地点组，`theme_fidelity_issues` 只在描述正文里找同组任一词、再查 `_CONFLICTING_OUTDOOR_TERMS`；它判不了因果关系、人物关系、动作是否服务主题。**裁定：不做**。理由：判关系先要独立设计「谁来抽关系句」——那是一条新链路（抽取器、判据、谁来复核），而本仓对相邻的语义类判据已有两轮实测（C2 的 #350／#355，见 `docs/adr/0042`）：往请求里加语义要求成本高、可观察到的产量低。**两条禁令**：①**`_CONFLICTING_OUTDOOR_TERMS` 的英文冲突词表是对的，不要把它当缺陷去双语化**——提示词正文按设计全英文（见**integrated_multimodal_description** 词条与 `prompts/segment_writer_director.md` 的「其余正文全英文」），英文词表正好匹配它要匹配的那份文本；②**`_SCENE_REQUIREMENT_MAP` 要求侧那组中文项不要删**——它在英文**视频**正文里**永不命中**（被 `any()` 兜住、不报错）看着像死词，但同一张表还被另外两处消费方用着：`theme_requirements_text` 把整组词（含中文项）渲染进帧请求的【场景词】块（见**场景词块**），而**关键帧**按档可能用中文写正文（Z-Image 档，见**关键帧生图模型**），那里正是靠要求侧中文项命中；`generation.validate_fl2va_bundle` 也拿同一组词查帧正文的覆盖。删掉中文项会让这一侧失去命中面。**延后方向**：真要做就从「抽取器」单独开票，与地点词守卫分开设计，不要在现有守卫里加启发式。
 - **E4：CLI 不补 fake 桩（延后）**（2026-11-20 记下，spec #356）。现象：`MINIMAX_FAKE_PIPELINE` 桩是**执行器的方法级分支**——`api.jobs.JobRunner` 按 `self.fake_pipeline` 分流到 `_execute_stage1_fake` 等方法，开关只从环境变量读（`api.fake_pipeline.fake_pipeline_enabled`）、由 `api.app.create_app` 接线；CLI 向导直接调管线函数（`graph.pipeline.run_stage1` / `run_stage2`），没有开关。**裁定：延后，不补**。理由：补齐要改两个阶段入口，产出物只是「CI 更快」；端到端早已有桩可用（Playwright 的 `frontend/scripts/serve-e2e.mjs` 注入该环境变量，`selfcheck` 也自设它），对看片毫无影响。**延后方向**：只在「CLI 成为验收主入口」或「E2E 时长成为瓶颈」时再议。
 
@@ -802,11 +804,11 @@ Web 工作台与桌面工作台共用同一套业务语义，也共用同一份�
 
 **工作台（workbench）**:
 浏览器里的图形界面（**Web 工作台**），由 FastAPI 同源托管构建产物；桌面 EXE 加载同一套页面，不是第二套产品。它把生成会话的推进过程显性化：列表页回答「哪些会话等我动手」，详情页回答「这一步该做什么」，产物在本页就能读、复制、下载。**业务状态全在服务端**——前端只持有服务端视图、流上进度与局部 UI 状态，不复制状态机。
-_Avoid_: 前端 / UI / 界面（太泛，说的是实现层不是这个入口）、把它当**终端向导**的替代（两者并存、共用同一套语义与产物）
+_Avoid_: 前端 / UI / 界面（太泛，说的是实现层不是这个入口）、把它当**终端向导**的替代（工作台是 2026-12-18 起的默认与验收入口；旧终端向导只作历史入口，不再作为流程口径）
 
 **终端向导（terminal wizard）**:
-`uv run launch.py` 起的问答式入口，与**工作台**并存、共用同一条管线与同一套产物落点。文档里说「向导入口」「续跑入口」「向导状态」而不加限定时，指的**都是它**——那些状态名与续跑函数是 CLI 侧的，工作台用自己的会话七态与段状态。
-_Avoid_: 把「向导」当成唯一入口（工作台也能跑完三条路线）、把 CLI 的续跑状态（`segmented_running` 等）当成工作台的状态
+`uv run launch.py` 起的旧问答式入口；**2026-12-18 起只作历史**（默认与验收入口是工作台，旧链 `_STAGE1_CHAIN` 已删 #435；`ui/wizard.py` 的残余入口不再代表现行流程）。文档里说「向导入口」「续跑入口」「向导状态」而不加限定时，**都是它**——那些状态名与续跑函数是 CLI 侧的，工作台用自己的会话七态与段状态。
+_Avoid_: 把「向导」当成现行入口、把 CLI 的续跑状态（`segmented_running` 等）当成工作台的状态、拿终端向导冒充验收
 
 **生成会话（generation session）**:
 一次视频生成从输入进入系统到交付完成或明确终止的持久业务生命周期。**七个状态**：`created` / `running` / `awaiting_human` / `completed` / `failed` / `cancelled` / `interrupted`；**「等待人工」是常态而非异常**——会话本来就会停在多处等人交帧图、交素材、做修订决定。阶段标签（`stage1` / `asset_loop` / `stage2` / `segmenting` 等）是**进度**，不是会话状态，状态徽章不因它长分支。
@@ -817,7 +819,7 @@ _Avoid_: 生成任务、运行、Session
 _Avoid_: 生成会话、运行日志、会话状态
 
 **人工待办（human action item）**:
-生成会话继续推进前必须由用户提交判断或素材的业务节点。它按 `kind` 分类（阶段 1 审查、帧提交、素材交图、补交口、段视频、导演台开场首帧与段首帧、导演台交付……），**每一种 kind 都必须同时在界面上有卡片与入口**——后端验收全绿而页面无处交东西，等于一个没有出口的死端。
+生成会话继续推进前必须由用户提交判断或素材的业务节点。它按 `kind` 分类（阶段 1 审查、帧提交、素材交图、补交口、段视频、导演台开场首帧与段首帧、导演台交付……），**每一种 kind 都必须同时在界面上有卡片与入口**——后端验收全绿而页面无处交东西，等于一个没有出口的死端。**现行唯一例外**是 `director_tailframe_review`：前端尚无卡，只能走生产 API resolve（已知缺口，已在研究文档与 `docs/agents/workbench.md` 登记，别当作新需求设计）。
 _Avoid_: 人工闸门、输入框、审批单
 
 **等待你操作（pending hint）**:
@@ -825,11 +827,11 @@ _Avoid_: 人工闸门、输入框、审批单
 _Avoid_: 把它当**人工待办**（那是业务事实，这是它的一句人读翻译）、错误提示
 
 **步骤带（step band）**:
-详情页顶部的流程指示：本路线一共要经过哪几步、现在在第几步、当前节点与已耗时。它是**推导结果**——输入只有快照事实（状态、待办、产物、段列表）与流上进度（`job.progress` 的 stage/node），不新造业务状态；步骤集合按**路线与时长**派生（导演台恒有「交付」，base 只有长片才有「分段」）。
+详情页顶部的流程指示：本路线一共要经过哪几步、现在在第几步、当前节点与已耗时。它是**推导结果**——输入只有快照事实（状态、待办、产物、段列表）与流上进度（`job.progress` 的 stage/node），不新造业务状态；步骤集合由服务端节点清单（`GET /api/v1/pipeline-nodes`，`node_manifest` 从 `graph.pipeline` 链常量与 `api.jobs` 节点常量现推）按**路线**派生（2026-12-18 现状：base 主流三档无分段步，ref 与 director 有段循环，导演台恒有「交付」）。
 _Avoid_: 进度条（没有可测总量）、把它当业务状态（它不落盘、不进快照）
 
 **分区（workbench tab）**:
-详情页内的页内导航：概览与进度／审查与待办／素材／产物，长片与 `ref`/`director` 多一格「分段」，导演台再加「交付」。集合按**路线与时长**派生，不是固定五格；分区**不进 URL**，刷新回到概览，深链只到会话。
+详情页内的页内导航：概览与进度／审查与待办／素材／产物，`ref`/`director` 多一格「分段」，导演台再加「交付」（**base 主流三档不再有分段分区**；旧「长片才有分段」属旧 base 链）。集合按**路线**派生，不是固定五格；分区**不进 URL**，刷新回到概览，深链只到会话。
 _Avoid_: 标签页 / tab（口语可用，文档写「分区」以免与浏览器标签混）、把分区当会话状态
 
 **会话快照（session snapshot）**:

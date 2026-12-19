@@ -1,12 +1,12 @@
 # base 图生视频（base + I2VA）
 
-base 路线的 I2VA（首帧）变体不走 ComfyUI 出图：它的产出是**逐镜首帧提示词**，供用户后续拿去生成各镜首帧。阶段 1 在镜头表审之前就生成逐镜首帧词 `shots/firstframe-NN.md`（同时写入 `session-state.json` 的 `stage_state.shot_first_frame_bundles`）。镜头表审卡支持按镜改词，也支持单独把某一镜的首帧词重出一遍（意见写「第 N 镜首帧重出：…」，只重出这一镜，其余镜不动）；通过后进入逐镜词终审，再通过即 `completed`。
+base 路线的 I2VA（首帧）变体不走 ComfyUI 出图：它的产出是**逐镜首帧提示词**，供用户后续拿去生成各镜首帧。阶段 1 在镜头表审之前就生成逐镜首帧词 `shots/firstframe-NN.md`（同时写入 `session-state.json` 的 `stage_state.shot_first_frame_bundles`）。镜头表审卡（PRE 报告）通过后进入逐镜词终审，再通过即 `completed`。镜头表审阶段可写「第 N 镜首帧重出：…」只重出该镜首帧词；**普通按镜意见（「第 N 镜：…」）会进入逐镜写词返工并改挂终审卡，不改写 `shot-table.md`**（与 base T2VA 同支路）。
 
 ## Sub-features
 
 - `BI-1` 创建 base I2VA 会话并起跑（起步澄清可跳过）。
 - `BI-2` 阶段 1 逐镜首帧词：`shots/firstframe-NN.md` 与 `stage_state.shot_first_frame_bundles`。
-- `BI-3` 镜头表审 `mainstream_shot_review`：通过，或按镜改镜头表，或「第 N 镜首帧重出：…」只重出该镜首帧词。
+- `BI-3` 镜头表审 `mainstream_shot_review`：通过，或「第 N 镜首帧重出：…」只重出该镜首帧词（普通按镜意见走逐镜写词返工、不改 `shot-table.md`）。
 - `BI-4` 逐镜词终审 `mainstream_prompt_review` 与完成态（QC 阻断时按镜修订）。
 
 ## How to get to it (user POV)
@@ -14,7 +14,7 @@ base 路线的 I2VA（首帧）变体不走 ComfyUI 出图：它的产出是**�
 1. 工作台首页点「新建会话」。
 2. 填「剧情」；路线选「首尾帧（base）」；「生成方式」下拉选「I2VA（首帧）」；时长填 5；点「创建并开始」。
 3. 出现「起步澄清」面板时点「跳过」→ 跳到 `/sessions/<会话 id>`。
-4. 「审查与待办」tab 的「审查镜头表（逐镜写词前）」卡：直接「通过，开始逐镜写词」，或写「第 N 镜：……」改镜头表，或写「第 N 镜首帧重出：把俯拍改成平视……」让这一镜的首帧词重新出一份（一轮只重出一镜，不与该轮逐镜写词意见混写）。
+4. 「审查与待办」tab 的「审查镜头表（逐镜写词前）」卡：直接「通过，开始逐镜写词」（PRE 有阻断时 approve 会 422「QC 阻断项未清」）；或写「第 N 镜首帧重出：把俯拍改成平视……」让这一镜的首帧词重新出一份（一轮只重出一镜，不与该轮其他意见混写）。**普通按镜意见（「第 N 镜：……」）不会改镜头表**，而是走逐镜写词返工并直接挂终审卡；镜头表审阶段若只需改逐镜词，正常路径是先 approve 到终审卡再按镜修订。
 5. 下一张「终审逐镜词（语义项由你裁定）」卡：有 QC 阻断项就按镜修订，没有就点「通过，交付」。
 6. 状态变已完成，在「产物」tab 看 `shots/shot-NN.md` 与逐镜首帧词 `shots/firstframe-NN.md`；也可以看会话状态里的 `shot_first_frame_bundles`。
 
@@ -81,7 +81,6 @@ Preconditions:
 - 同一轮意见里不能把「第 N 镜：……」的逐镜写词重写和「第 N 镜首帧重出：……」混在一起，接口会回 422 要你拆轮提交。
 - 逐镜首帧词是提示词文本，不是图片；本路线不调 ComfyUI、不上传图片素材。
 - 会话状态里没有 `shot_first_frame_bundles` 的旧会话（修复前的已完成会话）会回退读根目录 `first-frame-prompt.md`，没有逐镜首帧词，也没有单镜重出入口——别拿旧会话当 `BI-3` 的证明。
-- 镜头表审卡的说明与输入框占位没提「首帧重出」写法（前端未露出该提示），但后端识别这个句式；「看不到提示」不等于功能没有。
+- 镜头表审卡的说明与输入框占位没提「首帧重出」写法（前端未露出该提示），但后端识别这个句式；「看不到提示」不等于功能没有。镜头表审卡上的普通「第 N 镜：…」意见**不会改写 `shot-table.md`**，而是直接进入逐镜写词支路并改挂 `mainstream_prompt_review`；若该轮只点名了部分镜，其余镜此时可能尚未写词（已知代码落差，待修，见研究文档 Q3 末条）。
 - 达标判据以 `evidence/session-*-detail.json`、`session-state.json` 与 `artifact` 的 sha256 为准，别只看截图上的文字。
-
-未验证标注：本路线配方按当前代码（`jobs.py` 的 `mainstream_shot_review` 决议支与 `user_revisions.py` 的帧重出分类器）与测试写成，本轮（2026-12-17）**未实跑**这条路线；第一次真跑后把 run-id 与实测差异补到这里。
+- **用户实跑基线**：用户本人实跑过本路线，主树真实会话 `output/sessions/卜算子-我住长江头-李之仪李之仪-宋代-f24befff/GEN001`：`status=completed`、`brief mode=base, variant=I2VA, duration=60.0`、11 镜 `per_shot_prompts` 与 11 份 `shot_first_frame_bundles`、`film_lock.appearance=0`、post `blocked=False`，前 3 镜词首行为 I2VA 首行锚 `For the target video, at 0.00 seconds into the target video,`；用户确认该路线问题已解决。该次证据在主树 `output/sessions/`，不在 `output/verify-workbench/`（无 `20261217-base-i2va` 目录）。
