@@ -111,6 +111,23 @@ describe('MainstreamShotReviewCard', () => {
     expect(buttonByText(wrapper, '通过，开始逐镜写词').exists()).toBe(true)
   })
 
+  // #450：普通 revise 只改镜头表条目、重算预检并仍停在这张卡；逐镜词等通过后才写。
+  // 旧文案「只重写被点名的镜」虽字面不假，却把「改镜头表」与「写逐镜词」混为一谈，
+  // 用户会以为提交意见就写完词并跳终审。逐个钉住会误导的句子与按钮原文。
+  it('卡面文案讲清 revise 只改镜头表并留在本卡，按钮标明重写镜头表条目', async () => {
+    const wrapper = mount(MainstreamShotReviewCard, {
+      props: { sessionId: 'sess-1', item: shotItem, artifact: tableArtifact },
+    })
+    await settle()
+
+    const copy = wrapper.find('[data-shot-review-copy]').text()
+    expect(copy).toContain('通过后系统才开始逐镜写全量描述词')
+    expect(copy).toContain('只重写被点名镜的镜头表条目')
+    expect(copy).toContain('仍停在这张卡')
+    expect(copy).not.toContain('系统只重写被点名的镜。')
+    expect(buttonByText(wrapper, '提交意见并重写镜头表条目').exists()).toBe(true)
+  })
+
   it('通过只发 decision=approve；revision 点名镜号原样提交', async () => {
     const bodies: unknown[] = []
     server.use(

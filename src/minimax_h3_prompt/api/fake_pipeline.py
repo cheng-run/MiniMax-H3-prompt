@@ -408,11 +408,61 @@ def mainstream_rewrite_shot_first_frames(
     return out
 
 
-def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+def mainstream_rewrite_shot_table(
+    table: str, targets: list[int], feedback_by_shot: dict[int, str],
+    fallback_feedback: str = "",
+) -> str:
+    """桩镜头表定向改写（#450）：只给被点名镜追加确定返工标记，其余块原样。
+
+    与 ``mainstream_rewrite_shots`` 同形：标记是 API/E2E 断言「第 2 镜改了、
+    第 1 镜一个字节没动」的物证；用共享的 ``shot_block_line_spans`` 切块，
+    与真实路径 ``splice_shot_table_row`` 同一口径，不另写一份切法。
+    """
+    from ..text_patterns import shot_block_line_spans
+
+    wanted = {int(number) for number in targets or []}
+    raw = str(table or "")
+    spans = shot_block_line_spans(raw)
+    if not spans:
+        raise RuntimeError("镜头表为空或没有 [Shot N] 标记，无法按镜重写。")
+    missing = sorted(wanted - {number for number, _start, _end in spans})
+    if missing:
+        raise RuntimeError(f"镜头表里找不到被点名的镜：{missing}")
+    pieces: list[str] = []
+    cursor = 0
+    replaced = 0
+    for number, start, end in spans:
+        pieces.append(raw[cursor:start])
+        block = raw[start:end]
+        if number in wanted:
+            feedback = str(feedback_by_shot.get(number) or "").strip()
+            if not feedback and fallback_feedback.strip():
+                feedback = fallback_feedback.strip()
+            marker = f"\n（返工：{feedback}）" if feedback else "\n（返工：按意见重掷）"
+            body = block.rstrip()
+            trailing = block[len(body):]
+            block = body + marker + trailing
+            replaced += 1
+        pieces.append(block)
+        cursor = end
+    pieces.append(raw[cursor:])
+    if replaced == 0:
+        raise RuntimeError(f"镜头表里找不到被点名的镜：{sorted(wanted)}")
+    return "".join(pieces)
+
+
+def stage1_state(
+    brief: Any, previous: dict[str, Any] | None = None, *,
+    shot_table_override: str = "",
+) -> dict[str, Any]:
     """固定阶段 1 的 state；轮次与用户意见从 ``previous`` 里现读。
 
     轮次取「累积修订条数 + 1」而不是 ``_progress``：后者是续跑书签、不保证存在，
     而修订清单是 ``record_user_revision`` 真写进 state 的事实。
+
+    ``shot_table_override``（#450）：镜头表审普通 revise 改过的镜头表在续段
+    批准写词时不能被本函数按原稿重出覆盖——覆盖进 ``update["shot_table"]``
+    之后，逐镜首帧词、PRE/POST 报告都在同一份修订后的表上重算。
     """
     state = dict(previous or {})
     revisions = [
@@ -471,6 +521,9 @@ def stage1_state(brief: Any, previous: dict[str, Any] | None = None) -> dict[str
         "shot_table": "\n".join(shot_lines),
         "visual_design": "画面细化：手持跟随，冷蓝侧逆光，浅景深（桩管线）。",
     }
+    if str(shot_table_override or "").strip():
+        # #450：镜头表审普通 revise 后的表要在批准写词时原样带过去（见 docstring）。
+        update["shot_table"] = str(shot_table_override).strip()
     if route_emits_asset_prompts(brief):
         # 资产图词一件一份，语义名是台账与阶段 1 之间的唯一对号键（D7 §7）：出词
         # job 用真实的 ``asset_prompt_for`` 按名字取，取不到就硬失败而不是拿邻件顶替。

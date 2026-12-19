@@ -254,13 +254,13 @@ test('I2VA 现行改词：镜头审第 2 镜首帧重出只换该镜，词终审
   expect(readSessionText(decoded, 'first-frame-prompt.md')).toBeNull()
 
   // 空意见即时拦下：不发请求，仍停镜头审、首帧词原样。
-  await shotCard.getByRole('button', { name: '提交意见并重写被点名镜' }).click()
+  await shotCard.getByRole('button', { name: '提交意见并重写镜头表条目' }).click()
   await expect(shotCard.getByText('修订内容不能为空。')).toBeVisible()
   expect(readSessionText(decoded, 'shots/firstframe-02.md')).toBe(ff2Before)
 
   const shotPendingBefore = await waitForPendingItem(page, raw, 'mainstream_shot_review')
   await shotCard.locator('#mainstream-shot-revision-text').fill('第 2 镜首帧重出：把光调暖')
-  await shotCard.getByRole('button', { name: '提交意见并重写被点名镜' }).click()
+  await shotCard.getByRole('button', { name: '提交意见并重写镜头表条目' }).click()
   const shotPendingAfter = await waitForNewPendingItem(
     page,
     raw,

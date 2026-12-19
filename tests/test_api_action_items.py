@@ -367,11 +367,12 @@ def test_resolve_revise_creates_a_new_pending_item(workbench):
                    if entry["status"] == "pending"]
         assert len(pending) == 1
         assert pending[0]["item_id"] != item["item_id"]
-        # #435 翻面：镜头审 revise 定向返工后落词终审卡（统一链两卡序），旧
-        # 「回同一单卡」断言翻面；修订累积量改从决议事件载荷读（现行面：统一
-        # 链 revise 走定向台账不写整片 ``user_revisions`` 清单，见 ``jobs.py``
-        # 3396-3404 排除款），语义强度不变（仍钉归一后的层名与文本）。
-        assert pending[0]["kind"] == "mainstream_prompt_review"
+        # #450 翻面：镜头审普通 revise 只改镜头表条目并复算 PRE 门，仍挂回
+        # 镜头表审卡——逐镜写词与词终审卡不得提前发生（#435 曾把这里翻成
+        # 词终审卡，但那样会跳过「改完镜头表再看一眼」）；修订累积量仍从
+        # 决议事件载荷读（统一链 revise 走定向台账不写整片 ``user_revisions``
+        # 清单，见 ``jobs.py`` 排除款），语义强度不变（仍钉归一后的层名与文本）。
+        assert pending[0]["kind"] == "mainstream_shot_review"
 
         events = _events(root, session_id)
         created = [event["payload"]["item_id"] for event in events
@@ -478,20 +479,22 @@ def test_resolve_revise_setting_layer_reruns_that_layer_and_marks_applied(workbe
         assert started.status_code == 202, started.text
         _wait_job(client, session_id, started.json()["job_id"])
 
-        # #435 翻面：统一链镜头审 revise 无镜号点名时整表逐镜重写
-        # （``_execute_mainstream_continue``），不再按设定层截断重跑——人物
-        # 设计师计数不变（设定层截断是旧单卡 revise 的形态）。本条钉现行面：
-        # 逐镜写词被重新调用（整表重写）且会话回到词终审卡；旧「applied」
-        # 标记面随整片清单退役（统一链意见走定向台账，见 jobs.py 排除款）。
+        # #450 翻面：镜头表审普通 revise 只重写镜头表条目（走 ``storyboard``
+        # 角色，未点名镜号时整表逐镜重写），不提前写逐镜词（那是词终审
+        # revise 的语义），也不按设定层截断重跑——人物设计师计数不变。
+        # 本条钉现行面：镜头表重写被实际调用、``per_shot_writer`` 不触发，
+        # 会话仍回到镜头表审卡；旧「applied」标记面随整片清单退役（统一链
+        # 意见走定向台账，见 jobs.py 排除款）。
         assert model.calls.count("character_designer") == before
-        assert model.calls.count("per_shot_writer") >= 1
+        assert model.calls.count("storyboard") >= 1
+        assert model.calls.count("per_shot_writer") == 0
         final = client.get(
             f"/api/v1/sessions/{session_id}").json()
         assert final["status"] == "awaiting_human"
         pending = [entry for entry in final["action_items"]
                    if entry["status"] == "pending"]
         assert len(pending) == 1
-        assert pending[0]["kind"] == "mainstream_prompt_review"
+        assert pending[0]["kind"] == "mainstream_shot_review"
 
 
 def test_revisions_accumulate_across_rounds(workbench):

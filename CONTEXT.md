@@ -36,6 +36,8 @@ producer → director → screenwriter → parallel_designers → art_director
 - 跑完 `qc_pre` 停 `mainstream_shot_review`（镜头表审）；通过后跑逐镜写词与后置 QC，停
   `mainstream_prompt_review`（逐镜词终审）；终审 approve 后按路线分流（base 主流直接
   `completed`，ref 进入素材循环，导演台经图外阶段 2 规划/写词再按待办推进）。
+  镜头表审普通 revise（#450）只重写被点名镜的 `shot-table.md` 条目、复算 PRE 预检后仍挂回
+  `mainstream_shot_review`；逐镜词与 `mainstream_prompt_review` 等通过后才出现。
 - 逐镜产物：`shots/shot-NN.md`（base 三档都有）；base I2VA 另有逐镜 `shots/firstframe-NN.md`
   （无尾帧词）；base FL2VA 只有整片根 `first-frame-prompt.md` / `last-frame-prompt.md`
   （无逐镜或逐段首帧词）。导演台根帧词与逐段帧词见路线 C。
@@ -143,7 +145,7 @@ producer → director → screenwriter → parallel_designers → art_director
 | director r2v | 无 | 无（零素材起跑，台账派生） | 阶段 2 规划/写词→打包→段循环 | 同上 | 同 t2v + 资产图词；根词无入口 |
 
 > 「无」= 该路线当前工作台没有对应产物或入口；「未实跑」= 静态读码结论（见研究文档
-> `docs/research/2026-12-18-工作台八条验收路线流程.md` 的 Q1–Q4 与「代码缺陷与状态（#449 已修；#450/#452 仍未修）」）。
+> `docs/research/2026-12-18-工作台八条验收路线流程.md` 的 Q1–Q4 与代码缺陷状态（#449、#450 已修；#452 仍未修；该研究文档原文标题未随修复回改））。
 > 旧表里的 L2VA（尾帧路线）、`video-prompt.md`、>10s 长片分段、桥接帧属已删旧链/旧会话，不再列。
 
 ### 改动前的影响面清单

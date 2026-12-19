@@ -3229,7 +3229,10 @@ class JobRunner:
                     # 裁定是事实的门卫，两件事一个字节都不共用）。
                     # revise 只重写被点名的镜：意见文本里点名镜号（第N镜），写入
                     # holder 交续段 job 按镜重写；没有点名则整表重写时须逐镜点名
-                    # （空意见不许静默变成「全改」，那等于没返工）。
+                    # （空意见不许静默变成「全改」，那等于没返工）。镜头审
+                    # （#450）与词终审共用这套点名解析，但执行面分两岔：镜头审
+                    # 改 shot_table 行并复算 PRE、仍挂镜头表审；词终审才重写
+                    # per_shot_prompts，两岔在续段线程体按 gate 分流。
                     kind_name = target.kind
                     if decision not in step_machine.MAINSTREAM_CHECKPOINT_DECISIONS:
                         raise FrameInvalid(
@@ -8766,13 +8769,17 @@ class JobRunner:
         frame_redo: str = "",
         shot_frame_redos: list[int] | None = None,
     ) -> dict[str, Any]:
-        """续段线程体（#407）：四种去向只有两类动作——写镜、收尾。
+        """续段线程体（#407）：按 gate 与 decision 分流到各自的执行面。
 
         - 镜头审 approve：从 逐镜词条目表 为空的断点续跑写词段
           （``resume_from_node=per_shot_prompts``），跑完 POST/SEQUENCE；
-        - 词终审 revise（或镜头审 revise 点了名）：只重写被点名镜（意见文本
+        - 镜头审普通 revise（``gate=pre``，#450）：只重写被点名镜的镜头表
+          条目（未点名则整表逐镜重写），其余镜字节原样，重算 PRE 门后仍挂回
+          镜头表审——逐镜写词与终审卡不得提前发生，等 approve 后才写词；
+        - 镜头审「第 N 镜首帧重出」（#422）与 FL2VA 单帧重出各有专用执行面，
+          不属于普通 revise；
+        - 词终审 revise（单帧重出之外）：只重写被点名镜的逐镜词（意见文本
           互指），其余镜原样不动，再重跑 POST/SEQUENCE；
-        - 镜头审 revise 未点名任何镜：整表逐镜重写（等价于续段重跑写词节点）。
         - 词终审 approve：无模型调用；base 直接收尾 ``completed``，导演台 t2v
           （#426）转图外阶段 2（规划＋逐段写词）——终审在导演台只是阶段 1 的
           检查点，不是交付终点（导演包尚未生成，落 completed 等于拿没有包的
@@ -8828,16 +8835,50 @@ class JobRunner:
 
             for hit in _re_ms.finditer(r"第\s*(\d+)\s*镜", text):
                 feedback_by_shot.setdefault(int(hit.group(1)), text)
+        feedback_text_all = "；".join(
+            str(revision.get("text") or "").strip()
+            for revision in (revisions or [])
+            if str(revision.get("text") or "").strip())
+        # 镜头表审普通 revise（#450）：只改 shot-table.md 并重算 PRE 门，仍挂回
+        # 镜头表审——不得落进下面逐镜写词支路（那是终审 revise 的语义，会把
+        # 逐镜词提前写出并直接挂终审卡）。首帧重出/单帧重出各有专用执行面，
+        # 不属于普通 revise；按旗标分流，不重判文本（判据在 _decide 一处）。
+        shot_table_revise = bool(
+            gate == "pre" and decision == step_machine.DECISION_REVISE
+            and not shot_frame_redos and not frame_redo)
+        table_targets: list[int] = []
+        if shot_table_revise:
+            from ..segment_prompts import _shot_blocks
+
+            table_targets = list(shots) or [
+                number for number, _start, _text in _shot_blocks(
+                    str(state.get("shot_table") or ""))]
+            if not table_targets:
+                raise RuntimeError(
+                    "镜头表审修订找不到可改的镜头：镜头表为空或没有 [Shot N] 标记。")
 
         if self.fake_pipeline:
             from .fake_pipeline import (
                 mainstream_rewrite_shot_first_frames,
+                mainstream_rewrite_shot_table,
                 mainstream_rewrite_shots,
                 stage1_state as _fake_stage1_state,
             )
 
             if gate == "pre" and decision == step_machine.DECISION_APPROVE:
                 state = self._execute_stage1_fake_continue(session, shots)
+            elif shot_table_revise:
+                # 桩镜头表审修订（#450）：只动被点名镜并复算 PRE 一门；
+                # 不碰 per_shot_prompts，收尾按缺少逐镜词的事实挂回镜头表审。
+                from ..qc_gates import evaluate_pre
+
+                state["shot_table"] = mainstream_rewrite_shot_table(
+                    str(state.get("shot_table") or ""), table_targets,
+                    feedback_by_shot, "" if shots else feedback_text_all)
+                reports = dict(state.get("qc_reports") or {})
+                reports["pre"] = evaluate_pre(
+                    str(state["shot_table"])).to_dict()
+                state["qc_reports"] = reports
             elif shot_frame_redos:
                 # 桩逐镜首帧重出：只改目标镜首帧词，其余镜原对象不动，不写 root
                 # 帧包；产物重写走尾部同一出口（shots/firstframe-NN.md 只换目标）。
@@ -8972,6 +9013,33 @@ class JobRunner:
                     if node_name == "qc_sequence":
                         break
             state = dict(graph_state)
+        elif shot_table_revise:
+            # 镜头表审普通 revise（#450）：逐镜改写 shot-table 被点名镜，其余镜
+            # 字节不变；复算 PRE 一门后 complete=False → 收尾按 per_shot_prompts
+            # 仍空挂回镜头表审。不碰 per_shot_prompts、也不发逐镜写词请求——
+            # 逐镜写词仍等 approve 后的 ``per_shot_prompts`` 续跑支路。
+            from ..graph.nodes import (
+                rewrite_one_shot_table_row,
+                splice_shot_table_row,
+            )
+            from ..qc_gates import evaluate_pre
+
+            table_text = str(state.get("shot_table") or "")
+            for _number in table_targets:
+                if cancel_event.is_set():
+                    raise JobCancelled(node)
+                _feedback = feedback_by_shot.get(int(_number), "")
+                if not _feedback and not shots:
+                    _feedback = feedback_text_all
+                _fresh_row = rewrite_one_shot_table_row(
+                    agents, graph_state, brief, shot_number=int(_number),
+                    table=table_text, feedback=_feedback)
+                table_text = splice_shot_table_row(
+                    table_text, int(_number), _fresh_row)
+            state["shot_table"] = table_text
+            reports = dict(state.get("qc_reports") or {})
+            reports["pre"] = evaluate_pre(table_text).to_dict()
+            state["qc_reports"] = reports
         elif shot_frame_redos:
             # 逐镜首帧重出（base I2VA）：只调目标镜这一条首帧请求，其他镜的
             # bundle 对象原样合并回去（合并口另断言逐字节未变）。不重写逐镜词、
@@ -9144,11 +9212,17 @@ class JobRunner:
     ) -> dict[str, Any]:
         """桩续段（#407）：镜头审通过后续写词——与 ``_execute_stage1_fake`` 同形，
         只从写词节点往后发进度并由 ``stage1_state`` 产出（此时已过停点，不截断）。
+
+        ``shot_table_override``（#450）：镜头表审普通 revise 改过的镜头表在批准
+        写词时带过去，否则 ``stage1_state`` 会按原稿重出，用户刚改的镜头表被
+        静默覆盖回去。
         """
         from .fake_pipeline import stage1_state
 
-        state = stage1_state(self._stage1_brief(session),
-                             dict(session.stage_state))
+        previous = dict(session.stage_state)
+        state = stage1_state(
+            self._stage1_brief(session), previous,
+            shot_table_override=str(previous.get("shot_table") or ""))
         return state
 
     def _finish_mainstream_continue(

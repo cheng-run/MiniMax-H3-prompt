@@ -764,7 +764,7 @@ _REVIEW_SELECTORS: dict[str, dict[str, str]] = {
         "section": "section[data-mainstream-shot-review]",
         "approve_button": "通过，开始逐镜写词",
         "textarea": "#mainstream-shot-revision-text",
-        "revise_submit": "提交意见并重写被点名镜",
+        "revise_submit": "提交意见并重写镜头表条目",
     },
     "mainstream_prompt_review": {
         "section": "section[data-mainstream-prompt-review]",

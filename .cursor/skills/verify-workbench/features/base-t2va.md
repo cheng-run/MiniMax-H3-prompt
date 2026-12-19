@@ -5,7 +5,7 @@
 ## Sub-features
 
 - `BT-1` 创建 base T2VA 会话并起跑（真实浏览器表单 + 起步澄清点「跳过」）。
-- `BT-2` 镜头表审查 `mainstream_shot_review`：通过，或写「第 N 镜：…」意见进入逐镜写词返工（注意：实际不改写 `shot-table.md`）。
+- `BT-2` 镜头表审查 `mainstream_shot_review`：通过，或写「第 N 镜：…」意见只重写被点名镜的 `shot-table.md` 条目并重算 PRE 预检，仍回到镜头表审卡（#450；逐镜词与终审卡等通过后才出现）。
 - `BT-3` 逐镜词终审 `mainstream_prompt_review`：QC 阻断项呈现、按镜修订、重审通过后「通过，交付」。
 - `BT-4` 完成态：`completed`、产物清单 `script.md` / `shot-table.md` / `shots/shot-NN.md` 与证据保全。
 - `BT-5` 清理本次实例并确认证据仍在。
@@ -15,7 +15,7 @@
 1. 打开工作台首页 `http://127.0.0.1:<port>/`，点「新建会话」。
 2. 填「剧情（必填）」文本域；路线单选选「首尾帧（base）」（base 三档变体共用这个入口）；「生成方式」下拉选「T2VA（纯文字）」；时长填 5；点「创建并开始」。
 3. 若出现「起步澄清」面板（真实模型出的问题），点「跳过」；页面跳转到 `/sessions/<会话 id>`。
-4. 在「审查与待办」tab 遇到「审查镜头表（逐镜写词前）」卡：直接点「通过，开始逐镜写词」；若提意见（「第 2 镜：……」）则会直接进入逐镜写词返工并改挂终审卡，**不会改写镜头表 `shot-table.md`**（当前卡面文案写「重写被点名镜」，与本条一致的是逐镜词重写）。
+4. 在「审查与待办」tab 遇到「审查镜头表（逐镜写词前）」卡：直接点「通过，开始逐镜写词」；若提意见（「第 2 镜：……」）再点「提交意见并重写镜头表条目」，系统只重写被点名镜的 `shot-table.md` 条目并重算 PRE 预检，**仍停在镜头表审卡**（不会提前写逐镜词或挂终审卡）；确认镜头表后再点「通过，开始逐镜写词」。
 5. 随后在「审查与待办」tab 遇到「终审逐镜词（语义项由你裁定）」卡：卡上 `[data-qc-report]` 列出 QC 结论与阻断项。需要修就在意见框写「第 N 镜：…」并提交；阻断清掉后再点「通过，交付」。
 6. 状态显示已完成（`completed`）后，切到「产物」tab 看 `script.md`、`shot-table.md`、`shots/shot-NN.md`。
 
@@ -49,7 +49,7 @@ Preconditions:
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py review --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --action approve
   ```
-  期望 `[review] PASS kind=mainstream_shot_review action=approve`；`evidence/review-mainstream_shot_review-approve-*-before/after.png` 与同名 `.json` 记 `resolved: true`。若要先按镜提修订意见，把 `--action approve` 换成 `--action revise --text "第 2 镜：……"`；注意该 revise 会直接走逐镜写词支路、**不改写 `shot-table.md`**（见 Gotchas）。
+  期望 `[review] PASS kind=mainstream_shot_review action=approve`；`evidence/review-mainstream_shot_review-approve-*-before/after.png` 与同名 `.json` 记 `resolved: true`。若要先按镜提修订意见（可选），把 `--action approve` 换成 `--action revise --text "第 2 镜：……"`：期望 `[review] PASS kind=mainstream_shot_review action=revise`，之后会再挂一张 `mainstream_shot_review` 待办，重跑 `wait --kind mainstream_shot_review`。要证明只改了被点名镜，用 `artifact` 再抓 `shot-table.md` 比较 sha256：该文件已变、其余镜条目逐字不变；此时 `shots/shot-NN.md` 尚未出现（逐镜词等 approve 后才写）。
 - **等逐镜词终审**：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_prompt_review --timeout 1800
@@ -86,7 +86,7 @@ Preconditions:
 
 - 路线单选的标签写的是「首尾帧（base）」，但它是 base 三档变体（T2VA / I2VA / FL2VA）的总入口；T2VA 一定要在「生成方式」下拉显式选 `T2VA（纯文字）`（前端表单默认值是 FL2VA）。
 - QC 报告在两张卡上都可见（镜头表审卡显示 PRE 报告；PRE 若有阻断同样会拦 approve 并 422）；终审卡显示 POST+SEQUENCE 报告。`approve` 前服务端按当前词面重算确定性项，POST 有**阻断项**（`blocking=true`，如 `identity_break`）或 SEQUENCE `sequence_drift` 时会被拒（`qc_blocked`）；`low_semantic_score` **不阻断** approve，只作待改项。先按镜修订、重等一张终审卡、确认阻断清空再通过。不要以为前面镜头审通过就代表终审能过。
-- 修订文本必须带「第 N 镜：…」句式和具体意见；一段意见只重写被点名镜，未点名镜保持不变。空 `--text` 直接 FAIL。镜头表审阶段的 revise 也走同一逐镜重写支路、**不会改写 `shot-table.md`**，重写后直接挂终审卡（而不是回镜头表审卡）——若只是想在镜头审阶段正常通过，点 approve 即可。
+- 修订文本必须带「第 N 镜：…」句式和具体意见；未点名镜保持不变。空 `--text` 直接 FAIL。两张卡的 revise 语义不同（#450）：镜头表审阶段的普通 revise **只重写被点名镜的 `shot-table.md` 条目并重算 PRE 预检**，仍挂回镜头表审卡，逐镜词与终审卡等 approve 后才出现；终审阶段的 revise 才重写被点名镜的逐镜词。I2VA 的「第 N 镜首帧重出」是镜头表审阶段另一条专用入口。
 - base 路线通过终审后直接 `completed`：没有段循环、没有 `director_delivery`、没有整片 `video-prompt.md`/summary；不要去找这些产物。
 - 起步澄清走真实模型，可能等几十秒；`create` 在面板出现后按用户路径点「跳过」，面板超时不来时会用主按钮再提交一次走「直接创建」出口。
 - 真实模型输出每次不同：锁定句、镜号、语义分都可能变；修订意见示例只是形态参考，以卡上实际阻断项为准。

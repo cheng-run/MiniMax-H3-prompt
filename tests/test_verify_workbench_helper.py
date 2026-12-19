@@ -78,7 +78,8 @@ REVIEW_CARD_SELECTORS = {
         "section": "section[data-mainstream-shot-review]",
         "approve_button": "通过，开始逐镜写词",
         "textarea": "#mainstream-shot-revision-text",
-        "revise_submit": "提交意见并重写被点名镜",
+        # #450：镜头表审 revise 只重写镜头表条目，按钮文案与终审卡区分开。
+        "revise_submit": "提交意见并重写镜头表条目",
     },
     "mainstream_prompt_review": {
         "section": "section[data-mainstream-prompt-review]",

@@ -1595,6 +1595,110 @@ def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
     return {"number": shot_number, "prompt": prompt}
 
 
+def rewrite_one_shot_table_row(
+    agents: dict, state: PipelineState, brief: Brief, *,
+    shot_number: int, table: str | None = None, feedback: str = "",
+) -> str:
+    """只重写镜头表里被点名的一镜（#450）：返回新条目块（带 ``[Shot N]`` 标记）。
+
+    为什么不重跑整表 ``mainstream_shots`` 节点（#450 根因）：普通 revise 在
+    镜头表审卡上的语义是「点名哪镜改哪镜」，整表重出会让模型顺带改动没点名
+    的镜头，用户的意见会被摊成整表漂移。这里每次只发被点名镜一条请求，
+    拼回原表交给 ``splice_shot_table_row``——未点名镜逐字节不动是结构保证，
+    不是口头承诺（与 ``rewrite_one_shot_prompt`` 的定向返工同一纪律）。
+    """
+    from ..film_lock import FilmLockCard, render_card_text
+    from ..text_patterns import shot_block_line_spans
+
+    table_text = str(state.get("shot_table") if table is None else table or "")
+    spans = shot_block_line_spans(table_text)
+    numbers = [number for number, _start, _end in spans]
+    if shot_number not in numbers:
+        raise ValueError(
+            f"镜头表里找不到第 {shot_number} 镜——返工无从谈起，先修镜头表。"
+            f"（现有镜号：{numbers}）")
+    position = numbers.index(shot_number)
+    row_start, row_end = spans[position][1], spans[position][2]
+    row_text = table_text[row_start:row_end].strip()
+    prev_row = (
+        table_text[spans[position - 1][1]:spans[position - 1][2]].strip()
+        if position > 0 else "")
+    next_row = (
+        table_text[spans[position + 1][1]:spans[position + 1][2]].strip()
+        if position + 1 < len(spans) else "")
+    msg = (
+        f"请只重写镜头表第 {shot_number} 镜的条目。\n"
+        f"保留 `[Shot {shot_number}]` 标记与该镜原有的 `At MM:SS.mmm` 切点时间戳"
+        "（原文有就原样保留）；只输出这一镜的镜头表条目，不要输出其他镜头，"
+        "不要解释，不要整张表。\n"
+        + _ctx(
+            原始剧情=brief.plot,
+            起步澄清=brief.clarifications,
+            分场剧本=state.get("script", ""),
+            美术设计=state.get("art_design", ""),
+            导演阐述=state.get("director_brief", ""),
+            全片锁定卡=render_card_text(FilmLockCard.from_state(state)),
+            人物设计=state.get("character_design", ""),
+            背景设计=state.get("background_design", ""),
+            道具设计=state.get("prop_design", ""),
+            本镜原文=row_text,
+            上一镜=prev_row,
+            下一镜=next_row,
+        )
+    )
+    if str(feedback or "").strip():
+        msg += f"\n\n【返工意见】{str(feedback).strip()}"
+    raw = run_agent(agents["storyboard"], msg).strip()
+    extracted = _extract_shot_table_row(raw, shot_number)
+    if not extracted:
+        raise ValueError(
+            f"第 {shot_number} 镜镜头表重写没有产出带 [Shot {shot_number}] 的条目，"
+            f"拒绝落盘：{raw[:160]!r}")
+    return extracted
+
+
+def _extract_shot_table_row(reply: str, shot_number: int) -> str:
+    """从镜头表重写回复里取目标镜块（#450）。
+
+    回复可能是整张表（桩模型/模型不听话）也可能只有一行：用共享块首判据只取
+    目标镜那一块，其余镜头即使出现在回复里也不会进替换面——「其余镜字节不变」
+    不能寄望模型自觉。
+    """
+    from ..text_patterns import shot_block_line_spans
+
+    raw = str(reply or "")
+    for number, start, end in shot_block_line_spans(raw):
+        if number == shot_number:
+            return raw[start:end].strip()
+    return ""
+
+
+def splice_shot_table_row(table: str, shot_number: int, new_row: str) -> str:
+    """把重写后的单镜条目拼回原表（#450）：只替换目标块，其余字节原样保留。"""
+    from ..text_patterns import shot_block_line_spans
+
+    raw_table = str(table or "")
+    block = str(new_row or "").strip()
+    if not block:
+        raise ValueError(f"第 {shot_number} 镜的新镜头表条目为空，拒绝落盘。")
+    # 校验走共享块首判据而不是子串匹配：块体里可能顺带提到「2」这类数字，
+    # 必须真有目标镜的 `[Shot N]` 块首才算数（#450）。
+    if shot_number not in [number for number, _s, _e in shot_block_line_spans(block)]:
+        raise ValueError(
+            f"第 {shot_number} 镜的新镜头表条目缺 [Shot {shot_number}] 标记，拒绝落盘："
+            f"{block[:120]!r}")
+    hits = [(start, end) for number, start, end in shot_block_line_spans(raw_table)
+            if number == shot_number]
+    if len(hits) != 1:
+        raise ValueError(
+            f"镜头表里第 {shot_number} 镜出现 {len(hits)} 次，无法定位唯一待改条目。")
+    start, end = hits[0]
+    original = raw_table[start:end]
+    # 块尾的换行（与下一镜/表尾的分隔）原样保留，只换条目正文。
+    trailing = original[len(original.rstrip()):]
+    return raw_table[:start] + block + trailing + raw_table[end:]
+
+
 def _make_cinematographer_node(agents: dict) -> Callable:
     def node(state: PipelineState) -> dict:
         brief: Brief = state["brief"]

@@ -4781,6 +4781,74 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「单帧经 holder 交续段」这条守卫必须咬住（#422）",
     ),
     # ------------------------------------------------------------------
+    # #450 镜头表审普通 revise：只改 shot-table.md、复算 PRE、仍挂镜头表审。
+    # ------------------------------------------------------------------
+    Mutation(
+        "shot_review_revise_falls_into_prompt_branch",
+        # 把分流旗标写死 false：镜头审普通 revise 落回旧 else（重写逐镜词、直接
+        # 挂终审卡）——三条真实路径用例当场红（逐镜词提前出现、停在终审卡）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        shot_table_revise = bool(",
+        "        shot_table_revise = False and bool(  # 变异：新分流旗标旁路（#450）",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_shot_review_revise_rewrites_shot_table_only_and_stays",
+         "tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_shot_review_revise_recomputes_pre_qc_and_blocks_approve",
+         "tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_fake_shot_review_revise_rewrites_shot_table_and_stays"),
+        "分流旗标旁路＝镜头表审 revise 又走逐镜写词并提前挂终审卡——"
+        "「只改镜头表且仍挂回本卡」这条守卫必须咬住（#450）",
+    ),
+    Mutation(
+        "shot_table_splice_replaces_whole_table",
+        # 单镜拼接改为整表只剩新条目：未点名镜被静默删掉/改写，真实路径用例
+        # 断言「第 1 镜逐字不变」与第 2 镜在表必红。
+        "src/minimax_h3_prompt/graph/nodes.py",
+        "    return raw_table[:start] + block + trailing + raw_table[end:]",
+        "    return block  # 变异：单镜拼接丢其余镜（#450）",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_shot_review_revise_rewrites_shot_table_only_and_stays",),
+        "单镜拼接不保留其余镜＝一次 revise 抹掉整张镜头表——"
+        "「未点名镜逐字节不变」这条守卫必须咬住（#450）",
+    ),
+    Mutation(
+        "shot_review_revise_skips_pre_qc_recompute",
+        # 重算 PRE 改为沿用旧报告：修订把镜头改成无动作词，approve 不被
+        # 422 qc_blocked 拦下——「复算 PRE 一门」这条守卫必须咬住（#450）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        '            reports["pre"] = evaluate_pre(table_text).to_dict()',
+        '            reports["pre"] = dict(reports.get("pre") or {})  # 变异：沿用旧 PRE（#450）',
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_shot_review_revise_recomputes_pre_qc_and_blocks_approve",),
+        "不重算 PRE＝修订后阻断项仍显示旧报告的通过，approve 被放行——"
+        "「重算 PRE 门」这条守卫必须咬住（#450）",
+    ),
+    Mutation(
+        "fake_stage1_approve_overwrites_revised_shot_table",
+        # 桩管线批准写词时丢掉 shot_table_override：stage1_state 按第 1 稿重出，
+        # 用户刚改的镜头表被静默覆盖——桩端到端用例断言两表相等必红。
+        "src/minimax_h3_prompt/api/jobs.py",
+        '            shot_table_override=str(previous.get("shot_table") or ""))',
+        '            shot_table_override="")  # 变异：桩批准丢修订镜头表（#450）',
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_fake_shot_review_revise_rewrites_shot_table_and_stays",),
+        "桩批准丢修订镜头表＝通过后写词读回旧表，修订白改——"
+        "「修订后的镜头表带进写词」这条守卫必须咬住（#450）",
+    ),
+    Mutation(
+        "frontend_shot_review_revise_copy_stale",
+        # 卡片文案退回「只重写被点名的镜」式含糊说法：前端行为用例断言新文案
+        # 关键句（只改镜头表条目、仍停在这张卡）当场红。
+        "frontend/src/features/sessions/MainstreamShotReviewCard.vue",
+        "系统只重写被点名镜的镜头表条目并重算预检，仍停在这张卡，直到你通过。",
+        "系统只重写被点名的镜，提交后直接进入终审。",
+        ("src/features/sessions/MainstreamReviewCards.spec.ts"
+         "::卡面文案讲清 revise 只改镜头表并留在本卡，按钮标明重写镜头表条目",),
+        "卡面文案说不清 revise 只改镜头表＝用户误以为提交意见即写好逐镜词——"
+        "「卡片文案与实际语义一致」这条守卫必须咬住（#450）",
+        runner="vitest",
+    ),
+    # ------------------------------------------------------------------
     # #435 收口：旧链整链/选链开关/旧状态镜像键/旧角色与配置/前端旧链展示面
     # 退役守卫的专属变异——每条只打新守卫对应的一条断言，复活形态必须当场红。
     # ------------------------------------------------------------------

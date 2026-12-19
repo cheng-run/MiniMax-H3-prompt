@@ -45,6 +45,29 @@ def shot_block_matches(text: str):
         if str(text)[match.end():match.end() + 1] == ")":
             continue  # (from [Shot N]) 交叉引用
         yield match
+
+
+def shot_block_line_spans(text: str) -> list[tuple[int, int, int]]:
+    """按镜返回原始行跨度的 ``[(镜号, 块行首, 块尾)]``（#450）。
+
+    与 ``shot_block_matches`` 同一份块首判据，区别只在返回**原始文本坐标**：
+    块行首含 markdown 行前缀（如 ``- **``），块尾对齐到下一镜行首/表尾。
+    镜头表按镜修订要「只替换被点名镜、其余镜逐字节不动」，切块必须保留
+    原始缩进与时间戳；``segment_prompts._shot_blocks`` 会剥时间戳、不够用，
+    另起一份行首正则又会与判据层口径分家，所以扩展在这里一处。
+    """
+    raw = str(text or "")
+    matches = list(shot_block_matches(raw))
+    spans: list[tuple[int, int, int]] = []
+    for index, match in enumerate(matches):
+        start = raw.rfind("\n", 0, match.start()) + 1
+        if index + 1 < len(matches):
+            next_start = raw.rfind("\n", 0, matches[index + 1].start()) + 1
+            end = next_start if next_start > start else matches[index + 1].start()
+        else:
+            end = len(raw)
+        spans.append((int(match.group(1)), start, end))
+    return spans
 PICTURE_TAG = re.compile(r"<Picture\s+(\d+)>")
 SUBJECT_TAG = re.compile(r"<Subject\s+(\d+)>")
 

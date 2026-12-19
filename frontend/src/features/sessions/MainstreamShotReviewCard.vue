@@ -19,7 +19,9 @@ import { FIRSTFRAME_REVISION_LAYER } from './reviewLayers'
 // 卡上先放 PRE 门报告（待办 reason：阻断项与镜头表风险列，含脸部风险只标
 // 不拦），再放镜头表正文。approve＝规划认可，续段写词；有阻断项时服务端
 // 以 qc_blocked 422 拦下——这里原样把 detail 摆出来，不吞成「提交失败」。
-// revise＝提意见点名要改的镜（如「第 2 镜：…」），服务端只重写被点名镜。
+// revise＝提意见点名要改的镜（如「第 2 镜：…」），服务端只重写被点名镜的镜头表
+// 条目并重算 PRE 门，仍停在这张卡（#450）——逐镜词与终审卡只在通过后才出现，
+// 文案必须按这个真实语义写，否则用户以为提交意见就等于写好词并跳终审。
 const props = defineProps<{
   sessionId: string
   item: ActionItemOut
@@ -124,9 +126,9 @@ async function submitRevision(): Promise<void> {
 <template>
   <section class="mainstream-shot-review-card" data-mainstream-shot-review>
     <h2>审查镜头表（逐镜写词前）</h2>
-    <p class="muted">
-      镜头表已定版、先审规划再写词。通过后系统逐镜写全量描述词； 要改就提意见并点名镜号（如「第 2
-      镜：…」），系统只重写被点名的镜。
+    <p class="muted" data-shot-review-copy>
+      镜头表已定版、先审规划再写词。通过后系统才开始逐镜写全量描述词；要改就提意见并点名镜号（如「第
+      2 镜：…」），系统只重写被点名镜的镜头表条目并重算预检，仍停在这张卡，直到你通过。
     </p>
 
     <pre v-if="item.reason" class="qc-report" data-qc-report>{{ item.reason }}</pre>
@@ -143,7 +145,7 @@ async function submitRevision(): Promise<void> {
       </Button>
 
       <form class="revision-form" novalidate @submit.prevent="submitRevision">
-        <label for="mainstream-shot-revision-text">修改意见（点名镜号）</label>
+        <label for="mainstream-shot-revision-text">修改意见（点名镜号，改镜头表条目）</label>
         <textarea
           id="mainstream-shot-revision-text"
           v-model="revisionText"
@@ -152,14 +154,14 @@ async function submitRevision(): Promise<void> {
           :disabled="revising"
           :aria-invalid="revisionError !== null"
           :aria-describedby="revisionError ? 'mainstream-shot-revision-error' : undefined"
-          placeholder="点名要改的镜，如：第 2 镜镜头太远，推近一点"
+          placeholder="点名要改的镜及改法，如：第 2 镜镜头太远，推近一点"
         />
         <p v-if="revisionError" id="mainstream-shot-revision-error" class="field-error">
           {{ revisionError }}
         </p>
         <div class="actions">
           <Button type="submit" variant="secondary" :disabled="revising">
-            {{ revising ? '正在提交…' : '提交意见并重写被点名镜' }}
+            {{ revising ? '正在提交…' : '提交意见并重写镜头表条目' }}
           </Button>
         </div>
       </form>

@@ -488,3 +488,181 @@ def test_single_segment_rerun_without_feedback_redraws_only_named(
     # 无具体意见时桩只落「返工：」点名标记（不带改词正文）——带意见档的
     # 「开场先给空镜」在此不存在，两档以意见文本是否进词面分界。
     assert "（返工：第 2 镜）" in after_two
+
+
+# ---------------------------------------------------------------------------
+# 镜头表审普通 revise（#450）：只改 shot-table.md、重算 PRE 门、仍挂镜头表审；
+# 逐镜词与终审卡不得提前出现，逐镜写词仍等 approve 后发生。
+# ---------------------------------------------------------------------------
+
+def test_shot_review_revise_rewrites_shot_table_only_and_stays(workbench):
+    """普通 revise 改镜头表而不是提前写逐镜词：只改被点名镜，仍挂镜头表审。
+
+    证据三层（与逐镜词定向返工 #394 同一条纪律）：盘面 shot-table.md 第 2 镜
+    真变、第 1 镜逐字不变；无 shots/shot-NN.md、无终审卡、状态里没有
+    per_shot_prompts；请求面只多一次镜头表请求（storyboard），没有逐镜写词
+    请求；approve 之后才写逐镜词，且逐镜请求读得到修订后的第 2 镜行。
+    """
+    root, model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        before_table = client.get(
+            f"/api/v1/artifacts/{session_id}/shot-table.md/content").text
+        before_item = next(
+            i["item_id"] for i in client.get(
+                f"/api/v1/sessions/{session_id}").json()["action_items"]
+            if i["kind"] == "mainstream_shot_review"
+            and i["status"] == "pending")
+        # 新稿只改第 2 镜的正文（带动作词，PRE 不拦）；第 1 镜原样保留。
+        model.replies["storyboard"] = (
+            "分镜镜头表：\n"
+            "[Shot 1] At 00:00.000, a close-up on her face as she walks through "
+            "the puddle with a black umbrella.\n"
+            "[Shot 2] At 00:02.000, a close-up as she slowly lifts her head and "
+            "looks up at the light."
+        )
+        calls_before = len(model.calls)
+        requests_before = len(model.requests)
+
+        revised = _resolve(
+            client, session_id, "mainstream_shot_review", decision="revise",
+            revisions=[{"layer": "frame",
+                        "text": "第 2 镜：推近一点，抬头看灯的动作再停留半秒"}])
+        assert revised.status_code == 202, revised.text
+        _wait_job(client, session_id, revised.json()["job_id"])
+
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        after_table = client.get(
+            f"/api/v1/artifacts/{session_id}/shot-table.md/content").text
+        names = {item["name"] for item in detail["artifacts"]}
+        disk = json.loads(
+            Path(root, session_id, SESSION_FILENAME).read_text(encoding="utf-8"))
+        kinds = [i["kind"] for i in detail["action_items"]
+                 if i["status"] == "pending"]
+        new_item = next(
+            i["item_id"] for i in detail["action_items"]
+            if i["kind"] == "mainstream_shot_review"
+            and i["status"] == "pending")
+        new_calls = model.calls[calls_before:]
+        new_requests = model.requests[requests_before:]
+
+        # 通过后才逐镜写词：此后每个逐镜请求都读得到修订后的镜头表行。
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        detail_prompt = client.get(f"/api/v1/sessions/{session_id}").json()
+        prompt_kinds = [i["kind"] for i in detail_prompt["action_items"]
+                        if i["status"] == "pending"]
+        request_after = model.requests[requests_before + len(new_requests):]
+
+    assert before_table != after_table
+    assert "slowly lifts her head" in after_table
+    assert before_table.splitlines()[0] == after_table.splitlines()[0]
+    assert (
+        "[Shot 1] At 00:00.000, a close-up on her face as she walks through "
+        "the puddle with a black umbrella." in after_table)
+    assert kinds == ["mainstream_shot_review"]
+    assert new_item != before_item  # 原地重写镜头表后重挂一张新待办
+    assert not any(name.startswith("shots/") for name in names)
+    assert "per_shot_prompts" not in disk["stage_state"]
+    # 复算的 PRE 报告在；POST/SEQUENCE 尚未发生。
+    assert "pre" in disk["stage_state"]["qc_reports"]
+    assert "post" not in disk["stage_state"]["qc_reports"]
+    assert "storyboard" in new_calls and "per_shot_writer" not in new_calls
+    assert not [r for r in new_requests
+                if "逐镜全量描述提示词" in r]
+    # approve 后才写逐镜词、挂终审卡；逐镜写词请求用的是修订后的第 2 镜行。
+    assert prompt_kinds == ["mainstream_prompt_review"]
+    assert "shots/shot-01.md" in {
+        item["name"] for item in detail_prompt["artifacts"]}
+    assert [r for r in request_after
+            if "slowly lifts her head" in r and "逐镜全量描述提示词" in r]
+
+
+def test_shot_review_revise_recomputes_pre_qc_and_blocks_approve(workbench):
+    """重算 PRE 门：修订把第 2 镜改成无动作词的静态描述 → 新卡 reason 点名
+    missing_action，立刻 approve 被 422 qc_blocked 拦下。
+
+    只改的若是旧报告（不复算），PRE 仍会是首轮「通过」的旧结论，approve
+    会被放行——这条直接钉住「重算」这一半。
+    """
+    root, model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        model.replies["storyboard"] = (
+            "分镜镜头表：\n"
+            "[Shot 1] At 00:00.000, a close-up on her face as she walks through "
+            "the puddle with a black umbrella.\n"
+            "[Shot 2] At 00:02.000, a medium shot of the woman under a black "
+            "umbrella."
+        )
+        revised = _resolve(
+            client, session_id, "mainstream_shot_review", decision="revise",
+            revisions=[{"layer": "frame", "text": "第 2 镜：改成静态肖像"}])
+        assert revised.status_code == 202, revised.text
+        _wait_job(client, session_id, revised.json()["job_id"])
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        reason = _pending_reasons(detail, "mainstream_shot_review")[0]
+        blocked = _resolve(client, session_id, "mainstream_shot_review",
+                           decision="approve")
+
+        assert "missing_action" in reason
+        assert "第 2 镜" in reason
+        assert blocked.status_code == 422, blocked.text
+        assert blocked.json()["code"] == "qc_blocked"
+
+
+def test_fake_shot_review_revise_rewrites_shot_table_and_stays(
+        workbench, monkeypatch):
+    """桩路径同形：镜头表审普通 revise 只改 shot-table.md（点名镜带返工标记、
+    其余镜不变）、仍挂镜头表审；approve 后修订结果不被原稿覆盖。"""
+    monkeypatch.setenv(ENV, "1")
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        before_table = client.get(
+            f"/api/v1/artifacts/{session_id}/shot-table.md/content").text
+        revised = _resolve(
+            client, session_id, "mainstream_shot_review", decision="revise",
+            revisions=[{"layer": "frame", "text": "第 2 镜：把收伞改成回头"}])
+        assert revised.status_code == 202, revised.text
+        _wait_job(client, session_id, revised.json()["job_id"])
+
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        after_table = client.get(
+            f"/api/v1/artifacts/{session_id}/shot-table.md/content").text
+        names = {item["name"] for item in detail["artifacts"]}
+        disk = json.loads(
+            Path(root, session_id, SESSION_FILENAME).read_text(encoding="utf-8"))
+        kinds = [i["kind"] for i in detail["action_items"]
+                 if i["status"] == "pending"]
+
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        detail_prompt = client.get(f"/api/v1/sessions/{session_id}").json()
+        table_after_approve = client.get(
+            f"/api/v1/artifacts/{session_id}/shot-table.md/content").text
+
+    before_shot1 = next(
+        line for line in before_table.splitlines() if line.startswith("[Shot 1]"))
+    assert before_table != after_table
+    assert before_shot1 in after_table
+    assert "（返工：第 2 镜：把收伞改成回头）" in after_table
+    assert kinds == ["mainstream_shot_review"]
+    assert not any(name.startswith("shots/") for name in names)
+    assert "per_shot_prompts" not in disk["stage_state"]
+    assert "pre" in disk["stage_state"]["qc_reports"]
+    assert any(i["kind"] == "mainstream_prompt_review"
+               and i["status"] == "pending"
+               for i in detail_prompt["action_items"])
+    # approve 后修订后的镜头表必须原样留在盘上与状态里，不得被桩重算覆盖回原稿。
+    assert table_after_approve == after_table
