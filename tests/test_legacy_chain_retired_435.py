@@ -106,6 +106,19 @@ def test_pipeline_config_has_no_roundtable_key() -> None:
     assert not re.search(r"self\.roundtable_", source), "旧圆桌配置属性回流"
 
 
+def test_shipped_config_has_no_roundtable_key() -> None:
+    """出货配置静态面不许写回旧圆桌键（#435；不经 Config 导入，收集期可测红）。
+
+    ``test_shipped_config_passes_validation`` 走 import 期 Config 构造，坏配置
+    会在 pytest 收集阶段抛 ConfigError（退出码 4），变异检验把它算作「无效」
+    而不是断言变红；这里直接只读 yaml 文本，让复活键在断言处稳定报红。
+    """
+    text = (ROOT / "config" / "agent.yaml").read_text(encoding="utf-8")
+    assert not re.search(
+        r"(?m)^\s*roundtable_(?:max_rounds|enabled)\s*:", text), \
+        "出货 config/agent.yaml 又写回了旧圆桌死键"
+
+
 def test_node_manifest_has_no_legacy_chain_or_storyboard() -> None:
     """节点清单只描述统一链与图外步，旧链 chain 名和 storyboard 条目都不存在。"""
     from minimax_h3_prompt.node_manifest import build_node_manifest

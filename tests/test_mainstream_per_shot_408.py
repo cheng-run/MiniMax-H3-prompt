@@ -164,10 +164,22 @@ def test_per_shot_prompts_carry_lock_sentence_verbatim(workbench):
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
     with workbench_client(app) as client:
         session_id = _run_mainstream_to_gate(client)
-        _approve(client, session_id)
-        by_name, final = _artifacts(client, session_id)
+        # 必须在词终审前查：#455 起词终审复算会自动补齐存量锁句，等两卡
+        # 批完再断言，节点跳过注入的变异会被终审自愈兜掉、守卫变摆设。
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+        item = [row for row in detail["action_items"]
+                if row["status"] == "pending"][0]
+        started = client.post(
+            f"/api/v1/sessions/{session_id}/action-items/{item['item_id']}/resolve",
+            json={"decision": "approve"})
+        assert started.status_code == 202, started.text
+        _wait_job(client, session_id, started.json()["job_id"])
         one = _content(client, session_id, "shots/shot-01.md")
         two = _content(client, session_id, "shots/shot-02.md")
+        assert _LOCK_SENTENCE in one
+        assert _LOCK_SENTENCE in two
+        _approve(client, session_id)
+        by_name, final = _artifacts(client, session_id)
 
     assert _LOCK_SENTENCE in one
     assert _LOCK_SENTENCE in two

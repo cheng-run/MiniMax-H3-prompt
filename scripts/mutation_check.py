@@ -526,8 +526,11 @@ MUTATIONS: tuple[Mutation, ...] = (
         # #374 复审（2026-12-01）：``label`` 是零读取点的死字段，删掉后守卫钉「不许
         # 加回来」——加回一个没人读的字段会让后来者以为改它能改呈现。
         "src/minimax_h3_prompt/image_routing.py",
-        "    key: str\n    model: str | None\n",
-        "    key: str\n    label: str\n    model: str | None\n",
+        "    keywords: tuple[str, ...]\n    evidence: str\n",
+        # 必须放在最后且带默认值：CapabilityDimension 四处用四位置参数构造，
+        # 插在中间或有默认后接无默认字段都会在 import 期 TypeError，变成收集
+        # 错而不是断言红（变异无效）。
+        "    keywords: tuple[str, ...]\n    evidence: str\n    label: str = \"\"\n",
         ("tests/test_image_model_routing.py::"
          "test_capability_dimension_has_no_dead_label_field",),
         "能力表行加回没人读的 label＝改了它呈现不变，误导读代码的人（#374 复审）",
@@ -5238,7 +5241,11 @@ MUTATIONS: tuple[Mutation, ...] = (
         "  max_clarification_rounds: 3  # 起步前置澄清最多问几个问题（0 = 关闭澄清）\n",
         "  max_clarification_rounds: 3  # 起步前置澄清最多问几个问题（0 = 关闭澄清）\n"
         "  roundtable_max_rounds: 2   # 变异：旧圆桌配置键回流出货配置（2026-12-16）\n",
-        ("tests/test_config_schema.py::test_shipped_config_passes_validation",),
+        # 不投 test_shipped_config_passes_validation：坏配置在 import 期就让
+        # pytest 收集失败（退出码 4），变异检查判「无效」；改由静态读 yaml 文本
+        # 的守卫断言报红，才是真正的「杀死」。
+        ("tests/test_legacy_chain_retired_435.py"
+         "::test_shipped_config_has_no_roundtable_key",),
         "出货 config 留旧圆桌死键＝start_web 启动 import 期就 ConfigError、"
         "工作台打不开（2026-12-16 实测）——出货配置漂移守卫必须咬住",
     ),
