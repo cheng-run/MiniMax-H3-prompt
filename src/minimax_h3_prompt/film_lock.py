@@ -35,9 +35,9 @@ from dataclasses import dataclass
 # 粗体/标题），``_find_sections`` 与这里的 ``_section_span`` 必须认出同一批行，
 # 否则「QC 认不出、注入也落空」或反过来只修一边，装饰节头仍会误报 identity_break。
 from .tools.h3_validator import (
-    _field_header_re,
-    _section_header_re,
-    _section_headers_re,
+    field_header_re,
+    section_header_re,
+    section_headers_re,
 )
 
 __all__ = [
@@ -71,7 +71,7 @@ _SECTION_HEADERS = (
     "non_diegetic_music",
 )
 # 下一节头的界标与单个节头定位共用校验器那份装饰容忍正则（#449）。
-_HEADER_RE = _section_headers_re(_SECTION_HEADERS)
+_HEADER_RE = section_headers_re(_SECTION_HEADERS)
 
 # 无配乐只认**显式**表达（Q4）：「不要/不用/无需/不加/没有/无 + 音乐/配乐」「只要/仅
 # 现场声/环境声/同期声」以及英文同义句。**刻意不匹配**「现场实录感」「DV 质感」这类
@@ -286,7 +286,7 @@ def _section_span(text: str, header: str) -> tuple[int, int] | None:
     #449：真实 r2v 会话第 7/10 镜的 ``integrated_multimodal_description`` 带反引号
     或前置说明句 + ``---``；旧正则只认裸节头，注入在这里直接返回 None（落空）。
     """
-    match = _section_header_re(header).search(text)
+    match = section_header_re(header).search(text)
     if match is None:
         return None
     nxt = _HEADER_RE.search(text, match.end())
@@ -304,7 +304,7 @@ def _ensure_sentence(text: str) -> str:
 # （如 ``continuity_and_negative:``）与自创尾段头（``NEGATIVE:``）。#400 复审实测：
 # 只认官方字段头时，非末位的 ``non_diegetic_music`` 连同其后正文被整段吞掉。
 # 蛇形/大写尾字段也走同一份装饰容忍正则（#449），不另抄一份包边规则。
-_MUSIC_NEXT_FIELD_RE = _field_header_re(
+_MUSIC_NEXT_FIELD_RE = field_header_re(
     r"[a-z][a-z0-9_]*_[a-z0-9_]*|[A-Z][A-Z0-9_]*")
 _MUSIC_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
@@ -344,7 +344,7 @@ def _force_music_na(text: str) -> str:
     ``continuity_and_negative:`` 整段吞掉（#400 复审实测）——值替换与段内插入
     是两种操作，不能共用一个段界。
     """
-    match = _section_header_re("non_diegetic_music").search(text)
+    match = section_header_re("non_diegetic_music").search(text)
     if match is None:
         return text
     start = match.end()

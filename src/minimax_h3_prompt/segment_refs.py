@@ -37,6 +37,7 @@ from .material_rules import (
     ASSET_PRIORITY_TEXT,
     SEGMENT_PICTURE_HARD_LIMIT,
     is_droppable_prop,
+    normalize_kind_map,
     select_within_limit,
 )
 from .ref_capacity import MAX_PICTURES
@@ -626,9 +627,9 @@ def compute_segment_scope(
     # ``rewrite_anchor_picture_labels``）。出镜的判定由闭包的边说话，本函数不另立判据。
     ordered, anchors = demote_consistency_anchors(closure, names=names)
 
-    # #448：类别来自资产图提示词（人物/场景/道具），空值保守不自动舍。
-    kind_map = {int(number): str(kind) for number, kind in (kinds or {}).items()
-                if kind}
+    # #448：类别来自资产图提示词（人物/场景/道具），空值保守不自动舍；
+    # 归一收在 material_rules.normalize_kind_map 一处（#437 复审）。
+    kind_map = normalize_kind_map(kinds)
     # 写段预算 ⊆ 校验（#188）：预算外的道具按共用规则先舍，不占槽也不报错；预算外的
     # 人物/场景保留在 ordered 里，由外层的 _budget_violation 点名回灌（不能替用户丢主体）。
     budget_dropped: list[int] = []

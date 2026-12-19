@@ -310,7 +310,7 @@ def _base_boundaries_off_cuts(plans: list[SegmentPlan],
 def shot_cut_starts(shot_table: str, total_s: float) -> list[int]:
     """从分镜表 ``[Shot N]`` 时间戳抽**镜头起点**（整数秒、钳在 ``[0, total)``）。
 
-    抽取复用 ``segment_prompts._shot_blocks``——base 的切点表与多参的机械窗口都由
+    抽取复用 ``segment_prompts.shot_blocks``——base 的切点表与多参的机械窗口都由
     这一份起点派生（spec #342：「切点抽取只有一处实现」）。两套路线的边界规则方向
     相反，但「切点在哪」必须是同一个答案，各写一份迟早改一处漏一处。
 
@@ -321,14 +321,14 @@ def shot_cut_starts(shot_table: str, total_s: float) -> list[int]:
     """
     # 延迟导入：本模块被 --brief 快路径直接 import，抽取器拉起的正则与提示词栈
     # 不该压在入口期（理由同 ``plan_segments`` 的延迟导入）。
-    from .segment_prompts import _shot_blocks  # noqa: PLC0415
+    from .segment_prompts import shot_blocks  # noqa: PLC0415
 
     total_int = int(round(total_s))
     if total_int <= 0:
         return []
-    blocks = _shot_blocks(shot_table)
-    # 钳进 [0, total)：时间戳已由 _shot_blocks 四舍五入，这里再 round 一次只为读起来
-    # 不像是截断（ComfyUI 只有整数时长档，与 _shot_blocks 同口径）。
+    blocks = shot_blocks(shot_table)
+    # 钳进 [0, total)：时间戳已由 shot_blocks 四舍五入，这里再 round 一次只为读起来
+    # 不像是截断（ComfyUI 只有整数时长档，与 shot_blocks 同口径）。
     starts = sorted({int(round(at)) for _n, at, _t in blocks if 0 <= int(round(at)) < total_int})
     if starts and starts[0] != 0:
         starts = [0, *starts]

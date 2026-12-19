@@ -434,7 +434,7 @@ def ref_material_text(state: dict, brief: Brief) -> str:
     改常量时两处一起动，不会静默漂移（本仓「同一契约两处口径」教训）。
 
     镜头行取 ``shot_table`` 原文：统一链前半程的分镜表本来就是 [Shot N] At 时间戳 形态
-    （``_shot_blocks`` 的解析对象），逐行搬运即保切点；shot_table 为空则抛错——
+    （``shot_blocks`` 的解析对象），逐行搬运即保切点；shot_table 为空则抛错——
     明确报错不静默降级成无切点规划（情况同已有 ``shot_table`` 为空的硬停在这里）。
     """
     shot_table = str(state.get("shot_table") or "").strip()

@@ -11,6 +11,7 @@ import {
   listPipelineNodes,
   listRefCapacity,
   startSessionJob,
+  type ActionItemOut,
   type ArtifactInfo,
 } from '@/api/client'
 import Button from '@/components/ui/Button.vue'
@@ -394,6 +395,15 @@ const pendingAssetExtraItem = computed(
 // 素材分区要指出「就是这一件在等你」（#283）：件号取待办本身，不从台账反推——
 // 审查还没通过、正在读图校对时台账里也有未定稿行，但那两种情况都没有卡片可指。
 const pendingAssetNumber = computed(() => pendingAssetItem.value?.asset_index ?? null)
+// 同 kind 的待办可能同时挂多条（#386 段首帧词、#452 尾帧词），必须全部取出逐条给
+// 入口；只取第一条会让后面的段停在无卡死端。抽成一处，两个同形过滤器不再各抄一份
+// （#437 复审）。
+function pendingActionItemsOfKind(kind: string): ActionItemOut[] {
+  return (
+    data.value?.action_items?.filter((item) => item.kind === kind && item.status === 'pending') ??
+    []
+  )
+}
 // 导演台开场首帧卡（D8 §4.4 / §7.1）：i2v / fl2v 审查通过后一个待办收两张图。
 // 它不是 base 的 frame_submission——两条路线各自一个 kind，界面也各一张卡。
 const pendingDirectorStartItem = computed(
@@ -404,19 +414,13 @@ const pendingDirectorStartItem = computed(
 )
 // i2v 多段的段首帧词审批（#386）：第 2..N 段的词一次挂出，因此**可能同时有多条**。
 // 只取第一条会让后面的段没有审批入口（服务端却允许逐段改），这里必须全部渲染。
-const pendingDirectorFirstframeReviews = computed(
-  () =>
-    data.value?.action_items?.filter(
-      (item) => item.kind === 'director_firstframe_review' && item.status === 'pending',
-    ) ?? [],
+const pendingDirectorFirstframeReviews = computed(() =>
+  pendingActionItemsOfKind('director_firstframe_review'),
 )
 // fl2v 有尾帧槽段的尾帧词审批（#452 / #430）：与段首帧词同形，可能同时挂多条；
 // 每段都要有独立审批入口，只取第一条会让后面的段停在无卡死端。
-const pendingDirectorTailframeReviews = computed(
-  () =>
-    data.value?.action_items?.filter(
-      (item) => item.kind === 'director_tailframe_review' && item.status === 'pending',
-    ) ?? [],
+const pendingDirectorTailframeReviews = computed(() =>
+  pendingActionItemsOfKind('director_tailframe_review'),
 )
 // 切镜段的段首图（D8 §5.6 / #264）：逐段出现，不是开场首帧的别名。
 // i2v 打包前允许任意待交段的段图交回（#386），所以同样可能同时挂多条。

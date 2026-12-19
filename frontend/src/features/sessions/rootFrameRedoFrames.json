@@ -1,0 +1,12 @@
+{
+  "director": {
+    "fl2v": ["first", "last"],
+    "i2v": ["first"],
+    "t2v": [],
+    "r2v": []
+  },
+  "base": {
+    "FL2VA": ["first", "last"],
+    "L2VA": ["last"]
+  }
+}

@@ -14,6 +14,7 @@ import MarkdownBlock from '@/components/ui/MarkdownBlock.vue'
 
 import { newIdempotencyKey } from './keys'
 import { FIRSTFRAME_REVISION_LAYER } from './reviewLayers'
+import rootFrameRedoFramesTable from './rootFrameRedoFrames.json'
 
 // 新主干逐镜词终审卡（#407 / ADR 0045）：逐镜词写完并过 POST/SEQUENCE 门
 // （确定性项）之后的语义终审——人是语义项的最后一道决定，分数与阻断项
@@ -36,32 +37,24 @@ const props = defineProps<{
 
 type RootFrameRedo = 'first' | 'last'
 
-// 与后端 ``brief_parser.root_frame_redo_frames`` 同一份矩阵（#452）：
-// 导演台 fl2v=首尾两帧、i2v=仅首帧，t2v/r2v 无根帧词；base 仅 FL2VA（双帧）与
-// L2VA（仅尾帧）有根帧词，I2VA/T2VA 与 ref 没有。这里返回提示用的帧列表，不另造
-// 第三套判定。
+// 提示矩阵的数据源是 `rootFrameRedoFrames.json`，不是这里手抄的字面量（#437 复审）：
+// 后端 `brief_parser.root_frame_redo_frames` 的路线矩阵由
+// `tests/test_root_frame_prompt_revision_452.py` 跨端 parity 守卫逐项比对，改任一端
+// 都会红。导演台 fl2v=首尾两帧、i2v=仅首帧，t2v/r2v 无根帧词；base 仅 FL2VA（双帧）
+// 与 L2VA（仅尾帧）有根帧词，I2VA/T2VA 与 ref 没有。
+const DIRECTOR_ROOT_FRAMES = rootFrameRedoFramesTable.director as Record<string, RootFrameRedo[]>
+const BASE_ROOT_FRAMES = rootFrameRedoFramesTable.base as Record<string, RootFrameRedo[]>
+
 function rootFrameRedoFrames(
   variant: string | undefined,
   directorMode: string | undefined,
 ): RootFrameRedo[] {
   const mode = (directorMode ?? '').trim().toLowerCase()
-  if (mode === 'fl2v') {
-    return ['first', 'last']
-  }
-  if (mode === 'i2v') {
-    return ['first']
-  }
-  if (mode === 't2v' || mode === 'r2v') {
-    return []
+  if (mode in DIRECTOR_ROOT_FRAMES) {
+    return DIRECTOR_ROOT_FRAMES[mode]
   }
   const normalized = (variant ?? '').trim().toUpperCase()
-  if (normalized === 'FL2VA') {
-    return ['first', 'last']
-  }
-  if (normalized === 'L2VA') {
-    return ['last']
-  }
-  return []
+  return BASE_ROOT_FRAMES[normalized] ?? []
 }
 
 const frameRedoHint = computed<string | null>(() => {

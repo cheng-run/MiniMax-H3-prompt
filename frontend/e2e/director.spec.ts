@@ -135,8 +135,9 @@ async function waitForPendingSegmentDirectorItem(
 }
 
 /**
- * 段尾帧词审批（主流 fl2v 双批准门的第二道）：前端当前只给段首帧词审批卡，段尾帧词
- * 审批卡没有界面入口，所以经生产 API 的同一 resolve 端点批准「文字裁定事实」。
+ * 段尾帧词审批（主流 fl2v 双批准门的第二道）：界面已有 DirectorTailframeReviewCard.vue
+ * 审批卡（#452）；这条 E2E 为了速度与隔离直接走生产 API 的同一 resolve 端点批准
+ * 「文字裁定事实」，界面卡本身由 DirectorTailframeReviewCard.spec.ts 覆盖。
  * 这里只做生产接口调用，不绕过任何门——待办必须真的 pending 才发请求。
  */
 async function approveDirectorSegmentReview(
@@ -317,7 +318,7 @@ test('导演台 fl2v 现行三段：两主流卡 → 开场首帧 → 双门段�
   expect(readSessionText(decoded, 'director/segment-02.md')).toBeNull()
   await firstframeCard.getByRole('button', { name: '通过', exact: true }).click()
 
-  // --- 第 2 段（切镜）：先交本段首帧图 → 段尾帧词写盘并挂审批（无界面卡） ---
+  // --- 第 2 段（切镜）：先交本段首帧图 → 段尾帧词写盘并挂审批（E2E 走生产 resolve；界面卡另有 spec 覆盖） ---
   await expect(page.getByRole('heading', { name: '第 2 段的段首帧', exact: true })).toBeVisible({
     timeout: 30_000,
   })
@@ -342,7 +343,7 @@ test('导演台 fl2v 现行三段：两主流卡 → 开场首帧 → 双门段�
   await submitSegmentVideo(page, 2, resolve(outDir, 'seg2.mp4'))
   await expect(page.getByText('已通过 2 / 总数 3')).toBeVisible({ timeout: 30_000 })
 
-  // --- 第 3 段（收尾）：尾帧词审批（无界面卡）→ 交单段导出 119 ---
+  // --- 第 3 段（收尾）：尾帧词审批（E2E 走生产 resolve；界面卡另有 spec 覆盖）→ 交单段导出 119 ---
   const tail3 = await waitForSessionFile(decoded, 'director/tailframe-03.md')
   expect(tail3).toContain('变换指令（第 3 段，桩管线）')
   await waitForPendingSegmentDirectorItem(page, raw, 'director_tailframe_review', 3)

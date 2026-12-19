@@ -4806,22 +4806,22 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 「首帧重出：…」revise 后根帧词与上一轮逐字节相同，帧节点请求里没有
         # 用户意见——真实触发语句回归用例在请求断言处当场红。
         "src/minimax_h3_prompt/api/jobs.py",
-        "            for _rev_ms in (revisions or []):\n"
-        "                _rev_text_ms = str(_rev_ms.get(\"text\") or \"\").strip()\n"
-        "                if not _rev_text_ms:\n"
+        "            for revision in (revisions or []):\n"
+        "                revision_text = str(revision.get(\"text\") or \"\").strip()\n"
+        "                if not revision_text:\n"
         "                    continue\n"
-        "                round_revisions_ms.append(_record_revision_ms(\n"
-        "                    updated_ms,\n"
-        "                    layer=str(_rev_ms.get(\"layer\") or _FRAME_LAYER_MS),\n"
-        "                    text=_rev_text_ms))\n",
-        "            for _rev_ms in ():  # 变异：本轮修订不进帧节点（#454）\n"
-        "                _rev_text_ms = str(_rev_ms.get(\"text\") or \"\").strip()\n"
-        "                if not _rev_text_ms:\n"
+        "                round_revisions.append(record_user_revision(\n"
+        "                    frame_state,\n"
+        "                    layer=str(revision.get(\"layer\") or LAYER_FRAME),\n"
+        "                    text=revision_text))\n",
+        "            for revision in ():  # 变异：本轮修订不进帧节点（#454）\n"
+        "                revision_text = str(revision.get(\"text\") or \"\").strip()\n"
+        "                if not revision_text:\n"
         "                    continue\n"
-        "                round_revisions_ms.append(_record_revision_ms(\n"
-        "                    updated_ms,\n"
-        "                    layer=str(_rev_ms.get(\"layer\") or _FRAME_LAYER_MS),\n"
-        "                    text=_rev_text_ms))\n",
+        "                round_revisions.append(record_user_revision(\n"
+        "                    frame_state,\n"
+        "                    layer=str(revision.get(\"layer\") or LAYER_FRAME),\n"
+        "                    text=revision_text))\n",
         ("tests/test_single_frame_redo_feedback_454.py"
          "::test_first_frame_redo_feedback_reaches_frame_node_request",),
         "本轮修订不进帧节点＝单帧重出请求里没有用户修改意见、根帧词原地重掷——"
@@ -4874,12 +4874,24 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「单帧变体只认自己那一帧语义」这条守卫必须咬住（#452）",
     ),
     Mutation(
+        "frontend_root_frame_redo_matrix_drifts",
+        # 前端提示矩阵删掉尾帧：与后端 brief_parser.root_frame_redo_frames 分叉，
+        # fl2v 终审卡丢尾帧重出入口提示——跨端 parity 守卫必须咬住（#437 复审）。
+        "frontend/src/features/sessions/rootFrameRedoFrames.json",
+        '    "fl2v": ["first", "last"],',
+        '    "fl2v": ["first"],',
+        ("tests/test_root_frame_prompt_revision_452.py"
+         "::test_frontend_root_frame_redo_matrix_matches_backend",),
+        "前端矩阵漏掉尾帧＝导演台 fl2v 永远看不到尾帧重出提示，前后端各说各话——"
+        "「跨端矩阵同值」守卫必须咬住（#437 复审）",
+    ),
+    Mutation(
         "frontend_tailframe_revision_layer_story",
         # 段尾帧词修订层写死成故事层：服务端只收 ``layer=frame``，提交会被判非法——
         # 尾帧词卡载荷用例当场红（#452）。
         "frontend/src/features/sessions/reviewLayers.ts",
         "export const TAILFRAME_REVISION_LAYER = REVIEW_LAYERS[0].internal",
-        "export const TAILFRAME_REVISION_LAYER = 'story'  # 变异：发错修订层（#452）",
+        "export const TAILFRAME_REVISION_LAYER = 'story'  // 变异：发错修订层（#452）",
         ("src/features/sessions/DirectorTailframeReviewCard.spec.ts"
          "::修改意见按画面级提交：layer=frame + 原文",),
         "尾帧词卡修订层写成 story＝服务端只收 frame 会拒掉用户每次提交——"
@@ -4905,7 +4917,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 用例当场红（#452）。
         "frontend/src/features/sessions/progress.ts",
         "      item.segment_index ? `审批第 ${item.segment_index} 段段尾帧词` : '审批段尾帧词',",
-        "      '审批段尾帧词',  # 变异：不点名段号（#452）",
+        "      '审批段尾帧词',  // 变异：不点名段号（#452）",
         ("src/features/sessions/progress.spec.ts"
          "::尾帧词审批待办点名段号并指向审查与待办分区",),
         "尾帧词待办行不点名段号＝用户不知道先处理哪一段的批准门——"
@@ -4990,8 +5002,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 重算 PRE 改为沿用旧报告：修订把镜头改成无动作词，approve 不被
         # 422 qc_blocked 拦下——「复算 PRE 一门」这条守卫必须咬住（#450）。
         "src/minimax_h3_prompt/api/jobs.py",
-        '            reports["pre"] = evaluate_pre(table_text).to_dict()',
-        '            reports["pre"] = dict(reports.get("pre") or {})  # 变异：沿用旧 PRE（#450）',
+        '    reports["pre"] = evaluate_pre(table_text).to_dict()',
+        '    reports["pre"] = dict(reports.get("pre") or {})  # 变异：沿用旧 PRE（#450）',
         ("tests/test_mainstream_qc_checkpoints_407.py"
          "::test_shot_review_revise_recomputes_pre_qc_and_blocks_approve",),
         "不重算 PRE＝修订后阻断项仍显示旧报告的通过，approve 被放行——"
@@ -5563,11 +5575,59 @@ MUTATIONS: tuple[Mutation, ...] = (
         "wizard_r2v_asset_kinds_dropped",
         # 向导侧类别表恒空：CLI 规划/写段与改词拿不到类别，共用规则静默退回旧行为。
         "src/minimax_h3_prompt/ui/wizard_director.py",
-        "        if item.kind\n",
-        "        if False  # 变异：向导类别表丢类别（#448）\n",
+        "    return kinds_by_picture(ref_asset_registry(state, brief))\n",
+        "    return {}  # 变异：向导类别表丢类别（#448）\n",
         ("tests/test_material_rules.py::test_api_and_wizard_take_the_same_r2v_asset_kinds_map",),
         "向导取类别表恒空＝CLI r2v 规划/写段/改词不按人物 > 场景 > 道具与先舍道具执行，"
         "API 与向导各走一套（#448 AC4）",
+    ),
+    Mutation(
+        "material_rules_context_old_nine_residue_regrows",
+        # 负向守卫的专属变异：只把流程总览那句写回旧「段内参考图 ≤9」，新「硬上限 4 张」
+        # 仍在 CONTEXT 的素材取舍规则节——只钉新词存在的旧守卫照绿，负向守卫必红（#437 M1）。
+        "CONTEXT.md",
+        "段内参考图硬上限 4 张（#448 产品口径，人物 > 场景 > 道具、超限先舍道具；官方 9 图仅外部容量契约）、",
+        "段内参考图 ≤9、",
+        ("tests/test_material_rules.py"
+         "::test_active_docs_do_not_restate_the_old_nine_per_segment_limit",),
+        "CONTEXT 流程总览残留旧「段内参考图 ≤9」＝文档自相矛盾，"
+        "「现行文档不得把旧 9 张当每段产品上限」这条负向守卫必须咬住（#448 AC5）",
+    ),
+    Mutation(
+        "material_rules_research_nine_limit_regressed",
+        # 研究汇总的阶段 2 句子退回旧 9 张：研究文档是现行权威（#441 收口），
+        # 现状句写错会让读者按 9 张执行——负向与正向守卫同时必红（#437 M1）。
+        "docs/research/2026-12-18-工作台八条验收路线流程.md",
+        "（每段素材预算硬上限 4 张、更低目标推荐 2 张，按 人物 > 场景 > 道具、超限先舍道具、人物/场景仍超限才硬失败；官方 9 图仅外部容量契约，超限回灌规划师最多两次，仍超则停）",
+        "（每段素材预算 ≤9 张，超限回灌规划师最多两次，仍超则停）",
+        ("tests/test_material_rules.py"
+         "::test_research_summary_states_four_limit_and_external_nine_contract",
+         "tests/test_material_rules.py"
+         "::test_active_docs_do_not_restate_the_old_nine_per_segment_limit"),
+        "研究汇总现状句退回每段 ≤9＝现行权威文档把旧口径当规则，"
+        "「研究汇总写硬上限 4 与官方 9 外部契约」守卫必须咬住（#448 AC5）",
+    ),
+    Mutation(
+        "verify_workbench_docs_regress_ref_material_rules",
+        # ref 验收配方把硬上限写回 9：按配方验收会以为每段可挂 5–9 张——
+        # 「验收配方带共用素材规则」守卫当场红（#437 M2）。
+        ".cursor/skills/verify-workbench/features/base-ref.md",
+        "每段参考素材硬上限 **4 张**（更低目标推荐 2 张）",
+        "每段参考素材硬上限 **9 张**（更低目标推荐 9 张）",
+        ("tests/test_material_rules.py::test_acceptance_recipes_carry_shared_material_rules",),
+        "ref 配方不写每段硬上限 4＝验收会按官方 9 张当产品上限，"
+        "「验收配方带共用素材规则」守卫必须咬住（#448 AC5 / #437 M2）",
+    ),
+    Mutation(
+        "verify_workbench_docs_regress_r2v_material_rules",
+        # r2v 验收配方同理：段内预算误写 9 张会让验收在阶段 2 按错误口径核对——
+        # 同一守卫当场红（#437 M2）。
+        ".cursor/skills/verify-workbench/features/director-r2v.md",
+        "每段参考素材硬上限 **4 张**（更低目标推荐 2 张）",
+        "每段参考素材硬上限 **9 张**（更低目标推荐 9 张）",
+        ("tests/test_material_rules.py::test_acceptance_recipes_carry_shared_material_rules",),
+        "r2v 配方不写每段硬上限 4＝验收 guide 与产品规则分家，"
+        "「验收配方带共用素材规则」守卫必须咬住（#448 AC5 / #437 M2）",
     ),
     Mutation(
         "director_stage2_per_shot_block_dropped",

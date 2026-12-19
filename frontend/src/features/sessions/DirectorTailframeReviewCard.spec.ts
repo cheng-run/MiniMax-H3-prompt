@@ -117,10 +117,13 @@ describe('DirectorTailframeReviewCard', () => {
     await wrapper.find('form').trigger('submit')
     await settle()
 
+    // 期望值钉服务端的线缆契约（内部档名 frame），不拿被测常量自比：否则常量被
+    // 改成别的层时卡与断言一起变，修层变异永远存活（#437 复审实测）。
+    expect(TAILFRAME_REVISION_LAYER).toBe('frame')
     expect(bodies).toEqual([
       {
         decision: 'revise',
-        revisions: [{ layer: TAILFRAME_REVISION_LAYER, text: '把回望改成撑伞走远' }],
+        revisions: [{ layer: 'frame', text: '把回望改成撑伞走远' }],
       },
     ])
     expect(wrapper.emitted('resolved')).toHaveLength(1)

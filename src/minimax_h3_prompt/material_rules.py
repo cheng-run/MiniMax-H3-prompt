@@ -127,6 +127,37 @@ def select_within_limit(
     return kept, dropped
 
 
+def kinds_by_picture(items: Iterable[object]) -> dict[int, str]:
+    """把资产登记表收成「原号 → 类别」表（#448 / #437 复审唯一映射口）。
+
+    调用方（API 的 ``_ref_asset_kinds``、向导的 ``director_asset_kinds``、CLI 规划与
+    写段的内联表）此前各自手写一遍 ``{item.picture: item.kind for item in ... if
+    item.kind}``：三处同形一旦漏掉 ``if item.kind``，旧会话的空类别就会把真类别盖成
+    空串，优先级与先舍道具静默失效。统一到这里，空类别继续不进表（保守不自动舍）。
+    """
+    kinds: dict[int, str] = {}
+    for item in items:
+        kind = str(getattr(item, "kind", "") or "")
+        if kind:
+            kinds[int(getattr(item, "picture"))] = kind
+    return kinds
+
+
+def normalize_kind_map(kinds: Mapping[int, str] | None) -> dict[int, str]:
+    """把调用方给的类别表归一成 ``int 原号 → 非空类别``（#437 复审）。
+
+    规划清单、预算闭包与写段子集此前各写一份相同的推导式；空值项丢掉是规则的一部分
+    ——缺类别的旧会话图不能被当成道具先舍，必须由原报错路径点名。
+    """
+    return {int(number): str(kind) for number, kind in (kinds or {}).items() if kind}
+
+
+def kind_label_suffix(kind: object) -> str:
+    """类别标签后缀（如 ``（人物）``）；未知/缺类别返回空串（清单与预算行共用）。"""
+    label = ASSET_KIND_LABELS.get(str(kind or ""), "")
+    return f"（{label}）" if label else ""
+
+
 def material_rules_text() -> str:
     """给提示词用的规则句（动态文案唯一来源，数字与优先级全部从常量派生）。
 
@@ -149,7 +180,10 @@ __all__ = [
     "SEGMENT_PICTURE_RECOMMENDED",
     "asset_rank",
     "is_droppable_prop",
+    "kind_label_suffix",
+    "kinds_by_picture",
     "material_rules_text",
+    "normalize_kind_map",
     "order_by_priority",
     "select_within_limit",
 ]

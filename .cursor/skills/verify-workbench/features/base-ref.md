@@ -87,6 +87,7 @@ Preconditions:
 - `asset_extra` 只在 ref 路线出现；导演台 r2v 不会挂它。
 - 全部段通过后自动拼 `final.mp4` 并转 `completed`，没有 `director_delivery` 卡；ref 也没有 `mainstream_shot_review` / `mainstream_prompt_review`（审的是 `stage1_review`），别等错待办 kind。
 - 真实素材图和段视频由用户在 ComfyUI/剪辑侧产出；验收不得用桩管线生成数充作真实证据。
+- 素材规则（#448）：每段参考素材硬上限 **4 张**（更低目标推荐 2 张），选图优先级 人物 > 场景 > 道具；超预算或超限先舍道具、保留人物与场景，人物/场景本身仍超限才硬失败；道具按动作/剧情必需才立（非必要不立）。官方 9 图（≤9 图 + ≤3 视频 + ≤3 音频、总文件 ≤12）只是外部容量契约，不是产品每段上限。
 
 现行流程实跑记录（2026-12-19，run `20261219-base-ref`，真实模型、主树分支 `integration/spec-437`、证据 `output/verify-workbench/20261219-base-ref/evidence/` 48 个文件、cleanup PASS）：
 - 结果：**已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`）。launch/doctor PASS；`stage1_review` 走界面 `review approve`（事件 `#24 created → #26`，动作为 `submit_image`，是界面卡通过走的生产端点决议）。

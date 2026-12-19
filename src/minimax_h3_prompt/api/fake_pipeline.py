@@ -556,9 +556,9 @@ def stage1_state(
 
     bundle = _frame_bundle(brief, round_no)
     if _mainstream and route_emits_per_shot_first_frames(brief):
-        from ..segment_prompts import _shot_blocks
+        from ..segment_prompts import shot_blocks
 
-        shot_numbers = [n for n, _s, _t in _shot_blocks(update["shot_table"])]
+        shot_numbers = [n for n, _s, _t in shot_blocks(update["shot_table"])]
         update["shot_first_frame_bundles"] = (
             _mainstream_shot_first_frame_bundles(brief, round_no, shot_numbers))
     elif bundle is not None:

@@ -224,7 +224,7 @@ _MD_WRAP = r"[`*_~]*"
 _MD_WRAP_TAIL = r"(?:[`*_~]+(?=[ \t\r]|$))?"
 
 
-def _field_header_re(label_pattern: str) -> re.Pattern[str]:
+def field_header_re(label_pattern: str) -> re.Pattern[str]:
     """一行「字段名:」的装饰容忍正则（#449）：冒号前后的 markdown 包边可收尾。
 
     ``_MD_WRAP_TAIL`` 只在包边后紧跟空白/行尾时吃掉它（`` `header: ` ``），
@@ -236,25 +236,25 @@ def _field_header_re(label_pattern: str) -> re.Pattern[str]:
         re.MULTILINE)
 
 
-def _section_header_re(header: str) -> re.Pattern[str]:
+def section_header_re(header: str) -> re.Pattern[str]:
     """单个官方字段节头的定位正则（装饰容忍，见上方口径说明）。"""
-    return _field_header_re(re.escape(header))
+    return field_header_re(re.escape(header))
 
 
-def _section_headers_re(headers: Sequence[str]) -> re.Pattern[str]:
+def section_headers_re(headers: Sequence[str]) -> re.Pattern[str]:
     """一组官方字段节头的定位正则（film_lock 找「下一节头」的界标用）。"""
-    return _field_header_re("|".join(map(re.escape, headers)))
+    return field_header_re("|".join(map(re.escape, headers)))
 
 
 def _find_sections(text: str, headers: list[str]) -> dict[str, tuple[str, int]]:
     """定位各段头，返回 {header: (内容, 起始行号)}。内容为段头到下一段头之间。
 
-    节头识别统一走 ``_section_header_re``（#449）：行首 markdown 装饰节头照样定位，
+    节头识别统一走 ``section_header_re``（#449）：行首 markdown 装饰节头照样定位，
     ``film_lock._section_span`` 与这里共用同一份口径。
     """
     positions: list[tuple[int, int, str]] = []
     for h in headers:
-        m = _section_header_re(h).search(text)
+        m = section_header_re(h).search(text)
         if m:
             positions.append((m.start(), m.end(), h))
     positions.sort()

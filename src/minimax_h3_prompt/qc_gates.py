@@ -401,9 +401,9 @@ def entry_shape_inputs(
     # 段时长：从镜头表相邻起点差现推（与 nodes._shot_durations_from_table
     # 同一口径：下一镜起点－本镜起点，末镜用总时长兜底）。取最短镜时长从严：
     # 任一镜短于段档下界按残句判——用最长镜兜底会让短镜残句蒙混过关。
-    from .segment_prompts import _shot_blocks
+    from .segment_prompts import shot_blocks
 
-    blocks = _shot_blocks(str(table or ""))
+    blocks = shot_blocks(str(table or ""))
     durations: list[float] = []
     if len(blocks) >= 2:
         durations = [
@@ -611,14 +611,14 @@ def _shot_numbers(table: str) -> list[int]:
 
 
 def _row_texts(table: str) -> dict[int, str]:
-    """镜头表切行：与生产侧 segment_prompts._shot_blocks 同一口径——
+    """镜头表切行：与生产侧 segment_prompts.shot_blocks 同一口径——
     按 SHOT_TAG 子串扫描切块，不认行首形态。
 
     为什么判据层必须跟生产侧同口径（#413 实跑暴露）：分镜师提示词
     （prompts/storyboard.md）定的是列表粗体形 - **[Shot N]**，
     真实模型照此产出；旧切行只认行首裸标记，真实表整份切不到——
     每镜动作判缺失、脸部风险全假阴性，整张镜头表被误杀在写词前。
-    生产侧 _shot_blocks 本就是子串扫描（写词链切得到），判据层
+    生产侧 shot_blocks 本就是子串扫描（写词链切得到），判据层
     再自立一份行首正则就是「同一契约两处口径」，改一处漏另一处。
     子串扫描会把正文中顺带提到的 [Shot N] 也当块首——与生产侧
     _shot_starts 排除 (from [Shot N]) 交叉引用的处理一致：

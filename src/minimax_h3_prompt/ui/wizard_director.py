@@ -837,12 +837,9 @@ def director_asset_kinds(*, mode: str, state, brief) -> dict[int, str]:
     if mode != "r2v":
         return {}
     from ..generation import ref_asset_registry
+    from ..material_rules import kinds_by_picture
 
-    return {
-        item.picture: item.kind
-        for item in ref_asset_registry(state, brief)
-        if item.kind
-    }
+    return kinds_by_picture(ref_asset_registry(state, brief))
 
 
 def rewrite_scope_facts(*, mode: str, state, brief, session_dir, segment_index: int):

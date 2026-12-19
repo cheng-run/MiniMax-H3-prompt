@@ -92,6 +92,7 @@ Preconditions:
 - r2v 的 `asset_image` 与 ref 的情况不同：没有后续补交口，全部素材定稿后直接进规划/打包，不需要 `resolve --kind asset_extra`。
 - 画布必选；缺了会在交付核对停。画布 `720x1280` 与实际成片宽高按对齐档走（界面可能有 `canvas-snapped` 提示），以计划/交付核对为准。**现有真实素材多数是 1280×736（16:9）**：r2v 成片画幅强制核对只对 r2v 生效，配方示例的 `9:16 720x1280` 与 1280×736 成片会对不上而 422 `final_film_mismatch`；用 1280×736 真实成片时选允许的 `--canvas-ratio 16:9 --canvas-size 1280x720`（32 网格对齐后即 1280×736），不要靠确认绕过。
 - 段为 `opening` 等无引导段时视频帧数要**精确等于** `declared_frames`（无容差）；现有真实 mp4 帧数不一定对得上，可在 `.scratch/verify-workbench/$RUN/derived/` 用 ffmpeg 从真实素材裁剪派生（原文件不动，证据里记派生 sha256）。
+- 素材规则（#448）：每段参考素材硬上限 **4 张**（更低目标推荐 2 张），选图优先级 人物 > 场景 > 道具；超预算或超限先舍道具、保留人物与场景，人物/场景本身仍超限才硬失败；道具按动作/剧情必需才立（非必要不立）。官方 9 图（≤9 图 + ≤3 视频 + ≤3 音频、总文件 ≤12）只是外部容量契约，不是产品每段上限。
 
 现行流程实跑记录（2026-12-19，run `20261219-director-r2v`，证据 `output/verify-workbench/20261219-director-r2v/evidence/` 46 个文件、cleanup PASS）：
 - 结果：**已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`，事件 96 条）。create：`--route director --director-mode r2v --duration 5 --canvas-ratio 16:9 --canvas-size 1280x720 --plot "清晨的竹林里，一只橘猫从石阶上醒来，伸了个懒腰，最后安静地坐好看向镜头。"`；零素材起跑，待办里没有 `director_start_image`、`asset_extra`，也没有 `first-frame-prompt.md`/`last-frame-prompt.md`（符合 Q1）。

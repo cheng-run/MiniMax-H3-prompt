@@ -23,6 +23,7 @@
 - 有真实 UI 卡片的审查走 `review`（`mainstream_shot_review`、`mainstream_prompt_review`、`stage1_review`、`director_firstframe_review`、`director_tailframe_review` 五张现行审查卡）；交图/交视频/交付/开场首帧等有 UI 卡但需要先 `upload-asset` 的走 `resolve`（与页面点按等价的生产决议 API，载荷见 SKILL.md「Drive」）。现行待办均已接界面卡，不存在只能用生产 API 的审查卡。
 - 上传真实文件走 `upload-asset`（`asset_id` 从它的 PASS 行取）；`--name` 语义名只给 ref 补交口 `asset_extra` 的 Video/Audio 补交素材用（ref/r2v 的参考素材由阶段 1 派生素材台账，零素材起跑、不上传带语义名的素材），用户交回的产物图/视频/包不带语义名。
 - 所有命令、selector、ARIA 名字都当作字面量，不改写；`--headed` 只排障用。
+- 素材规则（#448）：ref 与 director r2v 每段参考素材硬上限 4 张（更低目标推荐 2 张），选图优先级 人物 > 场景 > 道具，超预算或超限先舍道具、人物/场景仍超限才硬失败，道具非必要不立；官方 9 图（≤9/3/3/12）仅外部容量契约，不是产品每段上限。
 - 证据统一落 `output/verify-workbench/$RUN/evidence/`，cleanup 后仍在。
 
 ## Proof and skip reporting

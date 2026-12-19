@@ -80,7 +80,7 @@ from .segment_refs import (
 )
 from .film_lock import FilmLockCard, apply_film_lock
 from .segment_prompts import (
-    _shot_blocks,
+    shot_blocks,
     assemble_ref_segment,
     assert_locked_annotations_intact,
     normalize_ref_segment_output,
@@ -1049,7 +1049,7 @@ def load_ref_segments_for_resume(directory: str | Path, *, total_s: float,
             "（续跑要靠它写还没轮到的段；把它从备份恢复后再续）")
     sections = split_ref_sections(whole_prompt)
     body = sections.get("detailed_description", "")
-    blocks = _shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []
+    blocks = shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []
     # 注记的有无跟**走哪条交付路径**，不跟「段数 > 1」（issue #57 AC5 的直出路线是
     # 1 段且无注记；>15s 也可能只剩 1 段但带注记）。判据与分流那一处**同一条**：
     # `is_single_segment_route`——阈值住在那里、且从常量派生，这里不再写第二遍。
@@ -1457,7 +1457,7 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
     sections = split_ref_sections(whole_prompt)
     task_type = _task_type_of(sections)
     body = sections.get("detailed_description", "")
-    blocks = _shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []
+    blocks = shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []
     total_int = int(round(total_s))
     if refs_per_segment is None:
         # 生效配置在**调用时**读（见 ``workflow_config.load_workflow_settings``）：
@@ -1618,7 +1618,7 @@ def single_segment_result(*, whole_prompt: str, total_s: float, out_dir: Path,
     check_reference_capacity(items, where="≤15 秒直出")
     total_int = int(round(total_s))
     body = sections.get("detailed_description", "")
-    blocks = _shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []
+    blocks = shot_blocks(body, keep_cut_timestamp=True) if body.strip() else []
     _task_type, summary_body = split_task_type(sections.get("summary", ""))
     start_state = _first_sentence(blocks[0][2]) if blocks else _FALLBACK_START_STATE
     end_state = _last_sentence(blocks[-1][2]) if blocks else _FALLBACK_END_STATE

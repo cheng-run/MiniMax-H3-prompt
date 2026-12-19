@@ -747,12 +747,13 @@ def _run_director_flow(session: SessionState) -> int:
     if brief.director_mode == "r2v":
         from ..director import refdefs
         from ..generation import ref_asset_registry
+        from ..material_rules import kinds_by_picture
 
         items = ref_asset_registry(state, brief)
         registry = tuple((item.picture, item.name) for item in items)
-        # #448：同一份台账的资产类别供规划预算与写段预算执行共用素材规则。
-        director_form_kinds = {
-            item.picture: item.kind for item in items if item.kind}
+        # #448：同一份台账的资产类别供规划预算与写段预算执行共用素材规则；
+        # 映射收在 material_rules.kinds_by_picture 一处（#437 复审）。
+        director_form_kinds = kinds_by_picture(items)
         cached = refdefs.load_ref_sections(session.directory)
         if cached is not None and refdefs.has_sections(cached) and cached.registry == registry:
             # 续跑不重付：定义块只跟素材登记有关，跟分段无关（段规划改了也照用）。
@@ -5281,7 +5282,7 @@ def _mechanical_plans(segments: list) -> tuple[list | None, str]:
             return None, _NO_TIMESTAMPS_REASON
         plans.append(SegmentPlan(
             index=position - 1,
-            # 段边界按契约是整数秒（``_shot_blocks`` 已把时间戳取整），这里只是落类型。
+            # 段边界按契约是整数秒（``shot_blocks`` 已把时间戳取整），这里只是落类型。
             start_s=int(round(start)),
             end_s=int(round(start + duration)),
             shots_in_segment=(segment.shot_number,),

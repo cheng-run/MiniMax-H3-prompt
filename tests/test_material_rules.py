@@ -21,7 +21,10 @@ from minimax_h3_prompt.material_rules import (
     SEGMENT_PICTURE_RECOMMENDED,
     asset_rank,
     is_droppable_prop,
+    kind_label_suffix,
+    kinds_by_picture,
     material_rules_text,
+    normalize_kind_map,
     order_by_priority,
     select_within_limit,
 )
@@ -576,3 +579,101 @@ def test_context_documents_the_shared_material_rules():
         assert token in text, f"CONTEXT.md 缺素材规则口径：{token}"
     # 道具按需立的 AC1 口径也落在设计产物节。
     assert "只为动作/剧情必需立道具资产" in text
+
+
+# ---------------------------------------------------------------------------
+# #448 AC5：现行文档不得残留旧「每段 ≤9」口径，验收配方要带共用素材规则
+# ---------------------------------------------------------------------------
+# 为什么钉负向而不是只钉新词：旧句「段内参考图 ≤9 / 每段素材预算 ≤9」与新句
+# 「硬上限 4 张」可以同时留在同一份文档里，只查新词存在时旧口径静默存活，
+# 读文档的人/代理仍会按 9 张行事（#437 复审 M1）。
+_ACTIVE_RULE_DOCS = (
+    "CONTEXT.md",
+    "README.md",
+    "PRODUCT.md",
+    "docs/agents/workbench.md",
+    "docs/research/2026-12-18-工作台八条验收路线流程.md",
+    ".cursor/skills/verify-workbench/features/README.md",
+    ".cursor/skills/verify-workbench/features/base-ref.md",
+    ".cursor/skills/verify-workbench/features/director-r2v.md",
+)
+
+# 旧「每段 ≤9」口径的几种实际写法；官方 9 图外部容量契约措辞（≤9 图 + …）不命中，
+# 两者不能混为一谈。
+_STALE_NINE_LIMIT_PHRASES = (
+    "段内参考图 ≤9",
+    "段内参考图≤9",
+    "每段素材预算 ≤9",
+    "每段素材预算≤9",
+    "每段参考图 ≤9",
+    "每段参考图 ≤ 9",
+    "每段预算 ≤9",
+    "每段素材硬上限 9",
+    "每段参考素材硬上限 9",
+)
+
+
+def test_active_docs_do_not_restate_the_old_nine_per_segment_limit():
+    """#448 AC5 负向守卫：现行文档不得再把旧「每段 ≤9」当产品规则。"""
+    for relative in _ACTIVE_RULE_DOCS:
+        text = (_ROOT / relative).read_text(encoding="utf-8")
+        for stale in _STALE_NINE_LIMIT_PHRASES:
+            assert stale not in text, f"{relative} 仍残留旧上限口径：{stale}"
+
+
+def test_research_summary_states_four_limit_and_external_nine_contract():
+    """#448 AC5：研究汇总保留历史快照，但每处现行口径须写硬上限 4 与官方 9 外部契约。"""
+    relative = "docs/research/2026-12-18-工作台八条验收路线流程.md"
+    text = (_ROOT / relative).read_text(encoding="utf-8")
+    for token in (
+        "每段素材预算硬上限 4 张、更低目标推荐 2 张",
+        "每段素材预算硬上限 4 张（推荐 2；",
+        "r2v 素材来源改为段内子集（每段硬上限 4 张",
+        "r2v 素材改为段内子集（每段硬上限 4 张",
+        "官方 9 图仅外部容量契约",
+        ASSET_PRIORITY_TEXT,
+        "超限先舍道具",
+    ):
+        assert token in text, f"{relative} 缺现行素材口径：{token}"
+
+
+def test_acceptance_recipes_carry_shared_material_rules():
+    """#448 AC5：ref / r2v 验收配方与地图必须写清 4 张硬上限、优先级与外部 9 契约。"""
+    features = _ROOT / ".cursor/skills/verify-workbench/features"
+    expected_limit_token = {
+        "base-ref.md": f"每段参考素材硬上限 **{SEGMENT_PICTURE_HARD_LIMIT} 张**",
+        "director-r2v.md": f"每段参考素材硬上限 **{SEGMENT_PICTURE_HARD_LIMIT} 张**",
+        "README.md": f"每段参考素材硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张",
+    }
+    for name, limit_token in expected_limit_token.items():
+        text = (features / name).read_text(encoding="utf-8")
+        assert limit_token in text, f"{name} 缺每段硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 口径"
+        assert f"推荐 {SEGMENT_PICTURE_RECOMMENDED} 张" in text, name
+        assert ASSET_PRIORITY_TEXT in text, name
+        assert "先舍道具" in text, name
+        assert "外部容量契约" in text, name
+        assert "不是产品每段上限" in text, name
+        assert "非必要不立" in text, name
+
+def test_picture_kind_mapping_helper_is_the_single_normalization_point():
+    """#437 复审：三处 picture→kind 映射共用一个 helper；空类别不进表、原号转 int。"""
+    class _Item:
+        def __init__(self, picture, kind):
+            self.picture = picture
+            self.kind = kind
+
+    items = [
+        _Item("2", "character"),
+        _Item(3, "scene"),
+        _Item(4, ""),      # 旧会话空类别：不能进表，否则把已有真类别盖空
+        _Item(5, None),
+        _Item(2, "prop"),  # 同号后写覆盖（与原内联推导式同语义）
+    ]
+    assert kinds_by_picture(items) == {2: "prop", 3: "scene"}
+    assert normalize_kind_map({2: "character", 3: "", 4: None}) == {2: "character"}
+    assert normalize_kind_map(None) == {}
+    assert kind_label_suffix("character") == "（人物）"
+    assert kind_label_suffix("prop") == "（道具）"
+    assert kind_label_suffix("") == ""
+    assert kind_label_suffix("unknown") == ""
+

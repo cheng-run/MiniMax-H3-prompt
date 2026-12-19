@@ -154,6 +154,19 @@ def build_chat_model() -> Any:
     return factory()
 
 
+def _record_fresh_pre_report(state: dict[str, Any], table_text: str) -> None:
+    """镜头表改动后复算 PRE 并写回 ``qc_reports``（#450 / #437 复审收口）。
+
+    桩管线与真实路径的镜头表审普通 revise 都要走这一步，此前两处各写三行同样
+    代码；抽到一处保证「复算 PRE 门」只有一份口径，改一边漏一边的旧形态不再回来。
+    """
+    from ..qc_gates import evaluate_pre
+
+    reports = dict(state.get("qc_reports") or {})
+    reports["pre"] = evaluate_pre(table_text).to_dict()
+    state["qc_reports"] = reports
+
+
 # 长片分段循环的 job kind 与进度节点名（D6 spec §5.3）。进度事件的 stage 取
 # ``step_machine.STEP_SEGMENTING``，与阶段标签同源。
 JOB_KIND_SEGMENT = "segment"
@@ -4348,23 +4361,27 @@ class JobRunner:
         # pending 即阶段 1 完成——续跑据此进入素材循环（r2v）或阶段 2，不因旧卡判据
         # 不存在而跌回重跑。
         if is_mainstream_brief(session.brief):
-            _ms_kinds = (step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
-                         step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW)
-            _ms_pending = any(
-                str(item.get("kind")) in _ms_kinds
+            mainstream_review_kinds = (
+                step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
+                step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW,
+            )
+            mainstream_review_pending = any(
+                str(item.get("kind")) in mainstream_review_kinds
                 and str(item.get("status")) == "pending"
                 for item in session.action_items)
-            _ms_seen = {
+            mainstream_review_seen = {
                 str(item.get("kind")) for item in session.action_items
-                if str(item.get("kind")) in _ms_kinds}
-            _ms_approved = all(
+                if str(item.get("kind")) in mainstream_review_kinds}
+            mainstream_review_approved = all(
                 any(str(item.get("kind")) == kind
                     and str(item.get("status")) == "resolved"
                     and str(item.get("decision"))
                     == step_machine.DECISION_APPROVE
                     for item in session.action_items)
-                for kind in _ms_kinds)
-            if _ms_seen == set(_ms_kinds) and _ms_approved and not _ms_pending:
+                for kind in mainstream_review_kinds)
+            if (mainstream_review_seen == set(mainstream_review_kinds)
+                    and mainstream_review_approved
+                    and not mainstream_review_pending):
                 reviewed = True
                 approved = True
                 pending = False
@@ -4628,13 +4645,10 @@ class JobRunner:
         取不到类别（旧会话没写资产图提示词）的空项不进表，规则保守不自动舍。
         """
         from ..generation import ref_asset_registry
+        from ..material_rules import kinds_by_picture
 
-        return {
-            item.picture: item.kind
-            for item in ref_asset_registry(
-                session.stage_state, self._ref_brief(session))
-            if item.kind
-        }
+        return kinds_by_picture(
+            ref_asset_registry(session.stage_state, self._ref_brief(session)))
 
     def _stage1_brief(self, session: Any) -> Any:
         """阶段 1 交给管线的 Brief：**任何路线都不注入台账 refs**。
@@ -8892,10 +8906,10 @@ class JobRunner:
             and not shot_frame_redos and not frame_redo)
         table_targets: list[int] = []
         if shot_table_revise:
-            from ..segment_prompts import _shot_blocks
+            from ..segment_prompts import shot_blocks
 
             table_targets = list(shots) or [
-                number for number, _start, _text in _shot_blocks(
+                number for number, _start, _text in shot_blocks(
                     str(state.get("shot_table") or ""))]
             if not table_targets:
                 raise RuntimeError(
@@ -8914,15 +8928,10 @@ class JobRunner:
             elif shot_table_revise:
                 # 桩镜头表审修订（#450）：只动被点名镜并复算 PRE 一门；
                 # 不碰 per_shot_prompts，收尾按缺少逐镜词的事实挂回镜头表审。
-                from ..qc_gates import evaluate_pre
-
                 state["shot_table"] = mainstream_rewrite_shot_table(
                     str(state.get("shot_table") or ""), table_targets,
                     feedback_by_shot, "" if shots else feedback_text_all)
-                reports = dict(state.get("qc_reports") or {})
-                reports["pre"] = evaluate_pre(
-                    str(state["shot_table"])).to_dict()
-                state["qc_reports"] = reports
+                _record_fresh_pre_report(state, str(state["shot_table"]))
             elif shot_frame_redos:
                 # 桩逐镜首帧重出：只改目标镜首帧词，其余镜原对象不动，不写 root
                 # 帧包；产物重写走尾部同一出口（shots/firstframe-NN.md 只换目标）。
@@ -9066,8 +9075,6 @@ class JobRunner:
                 rewrite_one_shot_table_row,
                 splice_shot_table_row,
             )
-            from ..qc_gates import evaluate_pre
-
             table_text = str(state.get("shot_table") or "")
             for _number in table_targets:
                 if cancel_event.is_set():
@@ -9081,54 +9088,52 @@ class JobRunner:
                 table_text = splice_shot_table_row(
                     table_text, int(_number), _fresh_row)
             state["shot_table"] = table_text
-            reports = dict(state.get("qc_reports") or {})
-            reports["pre"] = evaluate_pre(table_text).to_dict()
-            state["qc_reports"] = reports
+            _record_fresh_pre_report(state, table_text)
         elif shot_frame_redos:
             # 逐镜首帧重出（base I2VA）：只调目标镜这一条首帧请求，其他镜的
             # bundle 对象原样合并回去（合并口另断言逐字节未变）。不重写逐镜词、
             # 不重算 QC——首帧词换了，逐镜词还没重写，复查在镜头审批准后统一跑。
             from ..graph.nodes import _generate_shot_first_frame_bundle
             from ..image_config import load_frame_image_model
-            from ..segment_prompts import _shot_blocks as _ms_shot_blocks
-            from ..ui.wizard import (
-                _build_role_agents_on_demand as _build_frame_agents_ms,
-            )
+            from ..segment_prompts import shot_blocks
+            from ..ui.wizard import _build_role_agents_on_demand
 
-            _target_ms = int(shot_frame_redos[0])
-            _blocks_ms = _ms_shot_blocks(str(state.get("shot_table") or ""))
-            _index_ms = next(
-                (i for i, (n, _s, _r) in enumerate(_blocks_ms)
-                 if int(n) == _target_ms), None)
-            if _index_ms is None:
+            redo_target = int(shot_frame_redos[0])
+            redo_blocks = shot_blocks(str(state.get("shot_table") or ""))
+            redo_index = next(
+                (i for i, (n, _s, _r) in enumerate(redo_blocks)
+                 if int(n) == redo_target), None)
+            if redo_index is None:
                 raise RuntimeError(
-                    f"第 {_target_ms} 镜首帧重出失败：镜头表里找不到该镜"
-                    f"（现有镜号：{[int(n) for n, _s, _r in _blocks_ms]}）。")
-            _fmodel_ms, _fagents_ms = _build_frame_agents_ms(brief)
-            _row_ms = _blocks_ms[_index_ms][2]
-            _prev_ms = (_blocks_ms[_index_ms - 1][2] if _index_ms > 0 else "")
-            _next_ms = (_blocks_ms[_index_ms + 1][2]
-                        if _index_ms + 1 < len(_blocks_ms) else "")
+                    f"第 {redo_target} 镜首帧重出失败：镜头表里找不到该镜"
+                    f"（现有镜号：{[int(n) for n, _s, _r in redo_blocks]}）。")
+            frame_model, frame_agents = _build_role_agents_on_demand(brief)
+            redo_row = redo_blocks[redo_index][2]
+            redo_prev_row = (redo_blocks[redo_index - 1][2]
+                             if redo_index > 0 else "")
+            redo_next_row = (redo_blocks[redo_index + 1][2]
+                             if redo_index + 1 < len(redo_blocks) else "")
             if cancel_event.is_set():
                 raise JobCancelled(node)
             self._emit_progress(
                 session_id, job_id, step_machine.FRAME_PROMPT_NODE, "started")
             try:
-                _fresh_ms = _generate_shot_first_frame_bundle(
-                    _fagents_ms["frame_prompt_engineer"], state=graph_state,
+                redo_fresh_bundle = _generate_shot_first_frame_bundle(
+                    frame_agents["frame_prompt_engineer"], state=graph_state,
                     brief=brief, frame_model=load_frame_image_model(),
-                    shot_number=_target_ms, row=_row_ms, prev_row=_prev_ms,
-                    next_row=_next_ms, card=FilmLockCard.from_state(state),
-                    feedback=feedback_by_shot.get(_target_ms, ""))
+                    shot_number=redo_target, row=redo_row,
+                    prev_row=redo_prev_row, next_row=redo_next_row,
+                    card=FilmLockCard.from_state(state),
+                    feedback=feedback_by_shot.get(redo_target, ""))
             except Exception as exc:  # noqa: BLE001 - 失败要落成 job 状态并点名镜号
                 raise RuntimeError(
-                    f"第 {_target_ms} 镜首帧重出失败：{exc}") from exc
+                    f"第 {redo_target} 镜首帧重出失败：{exc}") from exc
             self._emit_progress(
                 session_id, job_id, step_machine.FRAME_PROMPT_NODE, "done")
             if cancel_event.is_set():
                 raise JobCancelled(step_machine.FRAME_PROMPT_NODE)
             state = self._apply_shot_first_frame_rerun(
-                state, target=_target_ms, fresh_bundle=_fresh_ms)
+                state, target=redo_target, fresh_bundle=redo_fresh_bundle)
         elif frame_redo:
             # 单帧定向重出（#422）：只跑帧节点重出整包，再经合并口只取点名一帧——
             # 帧节点本身产整包（双帧职责在它的提示词里），「只换尾帧」是合并口的
@@ -9137,97 +9142,90 @@ class JobRunner:
             # 不重写逐镜词、不复算 QC：单帧粒度是帧词不是镜词，下游失效半径不触发
             # ——与 #420 的分界在注释：帧词换一帧不改变镜头表与逐镜词所锚的段计划，
             # 改镜才走半径，换帧不级联。
-            from ..graph.nodes import make_nodes as _make_nodes_frames
-            from ..ui.wizard import (
-                _build_role_agents_on_demand as _build_frame_agents_ms,
-            )
-            from ..user_revisions import FRAME_BASELINE_KEY as _FRAME_BASELINE_MS
+            from ..graph.nodes import make_nodes as _make_frame_nodes
+            from ..ui.wizard import _build_role_agents_on_demand
             from ..user_revisions import (
-                FRAME_REVOKED_KEY as _FRAME_REVOKED_MS,
-            )
-            from ..user_revisions import LAYER_FRAME as _FRAME_LAYER_MS
-            from ..user_revisions import (
-                active_revisions as _active_revisions_ms,
-            )
-            from ..user_revisions import (
-                record_user_revision as _record_revision_ms,
-            )
-            from ..user_revisions import (
-                render_baseline_block as _render_baseline_ms,
+                FRAME_BASELINE_KEY,
+                FRAME_REVOKED_KEY,
+                LAYER_FRAME,
+                active_revisions,
+                record_user_revision,
+                render_baseline_block,
             )
 
-            _label_ms = "首帧" if frame_redo == "first" else "尾帧"
-            _fmodel_ms, _fagents_ms = _build_frame_agents_ms(brief)
-            _fnodes_ms = _make_nodes_frames(
-                _fagents_ms, _fmodel_ms, brief, self.config)
-            updated_ms = dict(state)
-            updated_ms["brief"] = brief
+            frame_label = "首帧" if frame_redo == "first" else "尾帧"
+            frame_model, frame_agents = _build_role_agents_on_demand(brief)
+            frame_nodes = _make_frame_nodes(
+                frame_agents, frame_model, brief, self.config)
+            frame_state = dict(state)
+            frame_state["brief"] = brief
             # 本轮修订进帧节点上下文（#454）：帧节点靠
             # ``render_revision_block(pending_revisions(state))`` 取用户修订块。
             # 真实 base FL2VA 现场「首帧重出：…」revise 后根帧词与上一轮逐字节
-            # 相同，因为这里只注入了基线、没把本轮意见写进 updated_ms。写进
-            # 浅拷贝 updated_ms 而不写回持久化 state：与 ``_decide`` 有意把主流
+            # 相同，因为这里只注入了基线、没把本轮意见写进 frame_state。写进
+            # 浅拷贝 frame_state 而不写回持久化 state：与 ``_decide`` 有意把主流
             # 检查点排除在整片 user_revisions 清单外（#407：定向意见不得污染
             # 后续无关唤醒/段写段）同一纪律——意见只喂本轮节点，随后由
             # ``_apply_single_frame_rerun`` 只记入定向台账。
-            round_revisions_ms: list[dict[str, Any]] = []
-            for _rev_ms in (revisions or []):
-                _rev_text_ms = str(_rev_ms.get("text") or "").strip()
-                if not _rev_text_ms:
+            round_revisions: list[dict[str, Any]] = []
+            for revision in (revisions or []):
+                revision_text = str(revision.get("text") or "").strip()
+                if not revision_text:
                     continue
-                round_revisions_ms.append(_record_revision_ms(
-                    updated_ms,
-                    layer=str(_rev_ms.get("layer") or _FRAME_LAYER_MS),
-                    text=_rev_text_ms))
-            baseline_ms = _render_baseline_ms(state.get("fl2va_prompt_bundle"))
-            if baseline_ms:
-                updated_ms[_FRAME_BASELINE_MS] = baseline_ms
+                round_revisions.append(record_user_revision(
+                    frame_state,
+                    layer=str(revision.get("layer") or LAYER_FRAME),
+                    text=revision_text))
+            baseline = render_baseline_block(state.get("fl2va_prompt_bundle"))
+            if baseline:
+                frame_state[FRAME_BASELINE_KEY] = baseline
             else:
-                updated_ms.pop(_FRAME_BASELINE_MS, None)
-            updated_ms.pop(_FRAME_REVOKED_MS, None)
+                frame_state.pop(FRAME_BASELINE_KEY, None)
+            frame_state.pop(FRAME_REVOKED_KEY, None)
             self._emit_progress(
                 session_id, job_id, step_machine.FRAME_PROMPT_NODE, "started")
             try:
-                update_ms = _fnodes_ms[step_machine.FRAME_PROMPT_NODE](updated_ms)
+                frame_update = frame_nodes[step_machine.FRAME_PROMPT_NODE](
+                    frame_state)
             except Exception as exc:  # noqa: BLE001 - 失败要落成 job 状态并点名档位
                 raise RuntimeError(
-                    f"单帧定向重出（{frame_redo}，{_label_ms}）"
+                    f"单帧定向重出（{frame_redo}，{frame_label}）"
                     f"帧节点重出失败：{exc}") from exc
-            base_used_ms = _FRAME_BASELINE_MS in updated_ms
-            if isinstance(update_ms, dict):
-                updated_ms.update(update_ms)
-            updated_ms.pop(_FRAME_BASELINE_MS, None)
+            base_used = FRAME_BASELINE_KEY in frame_state
+            if isinstance(frame_update, dict):
+                frame_state.update(frame_update)
+            frame_state.pop(FRAME_BASELINE_KEY, None)
             self._emit_progress(
                 session_id, job_id, step_machine.FRAME_PROMPT_NODE, "done")
             if cancel_event.is_set():
                 raise JobCancelled(step_machine.FRAME_PROMPT_NODE)
-            fresh_bundle_ms = updated_ms.get("fl2va_prompt_bundle")
-            if not isinstance(fresh_bundle_ms, dict):
+            fresh_bundle = frame_state.get("fl2va_prompt_bundle")
+            if not isinstance(fresh_bundle, dict):
                 raise RuntimeError(
-                    f"单帧定向重出（{frame_redo}，{_label_ms}）"
+                    f"单帧定向重出（{frame_redo}，{frame_label}）"
                     "帧节点没有产出新帧包，拒绝落盘")
-            feedback_text_ms = "；".join(
+            frame_feedback_text = "；".join(
                 str(r.get("text") or "").strip()
                 for r in (revisions or [])
                 if str(r.get("text") or "").strip())
             state = self._apply_single_frame_rerun(
                 directory, state, frame_name=frame_redo,
-                fresh_bundle=fresh_bundle_ms,
-                feedback_text=feedback_text_ms, base_used=base_used_ms,
+                fresh_bundle=fresh_bundle,
+                feedback_text=frame_feedback_text, base_used=base_used,
                 # 台账记本轮意见只走 override（#454），不把定向意见塞进整片
                 # state["user_revisions"]——与 #407 排除口径不打架。
                 active_revisions_override=[
-                    *_active_revisions_ms(state), *round_revisions_ms])
+                    *active_revisions(state), *round_revisions])
         else:
             # 定向返工：只重写被点名镜（或未点名时整表），其余条目原样保留。
             existing = {
                 int(r["number"]): dict(r)
                 for r in (state.get("per_shot_prompts") or [])
                 if isinstance(r, dict) and r.get("number")}
-            from ..segment_prompts import _shot_blocks as _ms_blocks
+            from ..segment_prompts import shot_blocks
 
             targets = shots or sorted(existing) or [
-                n for n, _s, _t in _ms_blocks(
+                n for n, _s, _t in shot_blocks(
                     str(state.get("shot_table") or ""))]
             for number in targets:
                 if cancel_event.is_set():

@@ -78,7 +78,7 @@ producer → director → screenwriter → parallel_designers → art_director
    `keep_description`、`abandon_asset`、`reroll`；台账住 `SessionState.asset_ledger`
    （会话文件唯一真源）。素材循环定稿后自动写 `injection-card.md`（只读，不进模型载荷）。
 3. 阶段 2 前写整片注入卡；分段规划 `segments/plan.json`（非产物）+ 顺序卡与四列分镜表
-   （产物）；≤ 单次生成上限 = 1 段直出，> 上限按镜头切点拆 4–15s 段，段内参考图 ≤9、
+   （产物）；≤ 单次生成上限 = 1 段直出，> 上限按镜头切点拆 4–15s 段，段内参考图硬上限 4 张（#448 产品口径，人物 > 场景 > 道具、超限先舍道具；官方 9 图仅外部容量契约）、
    只重编号 Picture，段内素材只读回显。
 4. 段循环：`segments/segment-NN.md`（`_write_ref_segment` 从 `plan.json` + `_ref_material_text`
    现拼，不重新规划）；每段挂 `segment_video` 待办，resolve 只收 `video_asset_id` 并同步判

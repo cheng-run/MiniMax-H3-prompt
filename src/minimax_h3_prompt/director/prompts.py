@@ -34,9 +34,9 @@ from typing import Any, Iterable, Sequence
 from .. import film_language
 from ..film_lock import FilmLockCard, apply_film_lock, render_readonly_block
 from ..material_rules import (
-    ASSET_KIND_LABELS,
     SEGMENT_PICTURE_HARD_LIMIT,
     SEGMENT_PICTURE_RECOMMENDED,
+    kind_label_suffix,
     material_rules_text,
 )
 from ..text_patterns import AT_TIMESTAMP as _AT_TIME_RE
@@ -759,9 +759,7 @@ def _segment_budget_block(entry: SegmentBudget | None) -> str:
             f"{SEGMENT_PICTURE_HARD_LIMIT} 张（推荐 {SEGMENT_PICTURE_RECOMMENDED} 张以内）。"
             f"{material_rules_text()}\n")
     def _row(item) -> str:
-        label = ASSET_KIND_LABELS.get(str(item.kind or ""), "")
-        suffix = f"（{label}）" if label else ""
-        return f"<Picture {item.number}> = {item.name}{suffix}"
+        return f"<Picture {item.number}> = {item.name}{kind_label_suffix(item.kind)}"
 
     rows = "\n".join(_row(item) for item in entry.pictures)
     return (

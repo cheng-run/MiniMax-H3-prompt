@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
 from ..material_rules import (
-    ASSET_KIND_LABELS,
     SEGMENT_PICTURE_HARD_LIMIT,
     SEGMENT_PICTURE_RECOMMENDED,
+    kind_label_suffix,
     material_rules_text,
+    normalize_kind_map,
     select_within_limit,
 )
 from .film_end import render_film_end_block
@@ -869,14 +870,12 @@ def render_material_list(registry: Iterable[Sequence], *,
     ``kinds``（#448 原号→资产类别）有值时每行补类别标签、并附共用素材规则句，
     让规划师按 人物 > 场景 > 道具 挑图（规则文案与 ref 路线同源 ``material_rules``）。
     """
-    kind_map = {int(number): str(kind) for number, kind in (kinds or {}).items()
-                if kind}
+    kind_map = normalize_kind_map(kinds)
     rows: list[str] = []
     for item in registry:
         number = int(item[0])
         name = item[1]
-        label = ASSET_KIND_LABELS.get(kind_map.get(number, ""), "")
-        suffix = f"（{label}）" if label else ""
+        suffix = kind_label_suffix(kind_map.get(number, ""))
         rows.append(f"<Picture {number}> = {name}{suffix}")
     if not rows:
         return ""
@@ -913,8 +912,7 @@ def build_asset_budget(plan: DirectorPlan, planner_assets: Mapping[int, Sequence
 
     rows = [(int(item[0]), str(item[1])) for item in registry]
     names = dict(rows)
-    kind_map = {int(number): str(kind) for number, kind in (kinds or {}).items()
-                if kind}
+    kind_map = normalize_kind_map(kinds)
     segments: dict[int, SegmentBudget] = {}
     for segment in plan.segments:
         numbers = tuple(int(number) for number in planner_assets.get(segment.index, ()))

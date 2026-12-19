@@ -9,7 +9,7 @@ non_diegetic_music。soundscape/music 按段重写为英文摘要句（官方 §
 - ``rewrite_segment_prompt``：每段一次轻量 LLM 重写，soundscape/music 为本段重写
   英文摘要句，生成符合官方规范的独立单镜头提示词；失败自动回退机械拆分。
 
-另外提供 ``shots_from_prompt`` 与 ``_shot_blocks``：向导路径下 ShotPlan 为空时，
+另外提供 ``shots_from_prompt`` 与 ``shot_blocks``：向导路径下 ShotPlan 为空时，
 从提示词的 [Shot N] 块与 At MM:SS.mmm 时间戳反推镜头表（时长 = 下一镜时间戳差值）。
 """
 from __future__ import annotations
@@ -219,7 +219,7 @@ def split_shots_from_prompt(prompt: str, total_duration: float | None = None) ->
     suffix = prompt[suffix_start:].rstrip() + "\n" if suffix_start < len(prompt) else ""
     body = prompt[matches[0].start():suffix_start]
 
-    blocks = _shot_blocks(prompt)
+    blocks = shot_blocks(prompt)
     inner = _shot_starts(body)
     segments: list[ShotPrompt] = []
     for index, match in enumerate(inner):
@@ -242,7 +242,7 @@ def split_shots_from_prompt(prompt: str, total_duration: float | None = None) ->
     return segments
 
 
-def _shot_blocks(prompt: str, *, keep_cut_timestamp: bool = False) -> list[tuple[int, float, str]]:
+def shot_blocks(prompt: str, *, keep_cut_timestamp: bool = False) -> list[tuple[int, float, str]]:
     """返回 [(shot_number, start_seconds, block_text)]；[Shot 1] 起点为 0。
 
     时间戳取整：ComfyUI 的 H3 时长选项只有整数档，LLM 若生成小数
@@ -302,7 +302,7 @@ def shots_from_prompt(prompt: str, total_duration: float):
     from .project_models import Shot  # 延迟导入，避免循环依赖
 
     total_duration = float(round(total_duration))
-    blocks = _shot_blocks(prompt)
+    blocks = shot_blocks(prompt)
     if not blocks:
         return []
     shots: list[Shot] = []
@@ -725,7 +725,7 @@ def _shot_text_map(state: dict) -> dict[int, str]:
     table = str(state.get("shot_table", "") or "").strip()
     if not table:
         return {}
-    return {number: text for number, _start, text in _shot_blocks(table)}
+    return {number: text for number, _start, text in shot_blocks(table)}
 
 
 def _segment_shot_texts(plan, state: dict) -> tuple[list[str], bool]:

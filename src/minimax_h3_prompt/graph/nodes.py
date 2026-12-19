@@ -1068,10 +1068,10 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
         # （保既有单测与旧会话兼容），真实链上分镜表必有 [Shot N]。
         if route_emits_per_shot_first_frames(brief):
             from ..film_lock import FilmLockCard
-            from ..segment_prompts import _shot_blocks
+            from ..segment_prompts import shot_blocks
 
             _table = str(state.get("shot_table") or "")
-            _blocks = _shot_blocks(_table) if _table.strip() else []
+            _blocks = shot_blocks(_table) if _table.strip() else []
             if _blocks:
                 card = FilmLockCard.from_state(state)
                 shot_agent = agents["frame_prompt_engineer"]
@@ -1243,9 +1243,9 @@ def derive_shot_scale(duration: float) -> ShotScale:
 
 def _shot_durations_from_table(shot_table: str, total_duration: float) -> list[float]:
     """从分镜表的 [Shot N] 块与时间戳推各镜头时长（用于均分检测）。"""
-    from ..segment_prompts import _shot_blocks
+    from ..segment_prompts import shot_blocks
 
-    blocks = _shot_blocks(shot_table)
+    blocks = shot_blocks(shot_table)
     if len(blocks) < 2:
         return []
     durations = [
@@ -1503,20 +1503,20 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
     每镜一条请求、互不等待（与 ``make_parallel`` 同一线程池形态）——「任意一镜
     可单独返工」的前提就是写词时各镜不共享上下文：请求里只带本镜行，另一镜的
     正文进不来，改一镜不会牵连他镜。镜头行从 ``shot_table`` 按
-    ``_shot_blocks`` 切（与分镜表同源解析），时间戳归零由请求明示（单镜视频
+    ``shot_blocks`` 切（与分镜表同源解析），时间戳归零由请求明示（单镜视频
     从 0 秒起，与 ``split_shots_from_prompt`` 的单镜口径同源）。
     """
 
     def node(state: PipelineState) -> dict:
         from ..brief_parser import is_ref_mode
-        from ..segment_prompts import _shot_blocks
+        from ..segment_prompts import shot_blocks
 
         brief: Brief = state["brief"]
         if is_ref_mode(brief.mode):
             # ref 用分段循环写多参六段式词，不产逐镜全量词（#435）。
             return {}
         table = str(state.get("shot_table") or "")
-        blocks = _shot_blocks(table) if table.strip() else []
+        blocks = shot_blocks(table) if table.strip() else []
         if not blocks:
             raise ValueError(
                 "逐镜写词前镜头表没有可切的镜头行（shot_table 为空或无 "
@@ -1566,10 +1566,10 @@ def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
     另加一段「返工意见」；意见空时就是原样重掷（镜头审 revise 且未点名任何
     镜时整表重写由调用方逐镜调用本函数完成）。
     """
-    from ..segment_prompts import _shot_blocks
+    from ..segment_prompts import shot_blocks
 
     table = str(state.get("shot_table") or "")
-    blocks = _shot_blocks(table) if table.strip() else []
+    blocks = shot_blocks(table) if table.strip() else []
     row_text = next((text for number, _s, text in blocks
                      if number == shot_number), "")
     if not row_text:
