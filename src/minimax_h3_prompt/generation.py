@@ -826,7 +826,7 @@ def strip_foreign_frames(raw: dict[str, Any], variant: str) -> tuple[dict[str, A
 def merge_single_frame_rerun(
     bundle: FL2VAPromptBundle, frame_name: str, fresh: FL2VAPromptBundle,
 ) -> FL2VAPromptBundle:
-    """单帧定向重出（#422）的整包/单帧合并口：返回用新整包的某一侧帧、另一侧逐字不动的新包。
+    """单帧定向重出（#422 / #452）的整包/单帧合并口：只换点名那一侧，另一侧逐字不动。
 
     为什么本函数的不变量是「只准动一帧、另一帧原文逐字不动」，而且靠**引用不换**保证、
     不靠拷贝后比对：比对只能事后发现「另一帧被动过」，引用不换则从结构上让另一侧连被
@@ -834,15 +834,23 @@ def merge_single_frame_rerun(
     元组原样引用 ``bundle`` 的对象（tuple 引用都不换），其余字段（``scene_anchor``、
     ``continuity_constraints``、``variant`` 等）一律保留 ``bundle`` 的。故「未被点名」与
     「逐字未动」是同一件事，不需要第二份事后检查（#422）。
+
+    #452 起放宽到所有帧变体（不只看 FL2VA）：导演台 i2v 有根首帧词（I2VA）、base L2VA
+    有根尾帧词，它们虽只有一帧可重出，仍要经同一合并口落盘；单帧变体只认自己那一帧，
+    点名不存在的帧（如 i2v 写尾帧重出）在合并口拒——判据取 ``variant_frame_names`` 同一份
+    表，不在函数里再抄一张变体名单。
     """
-    # 「另一帧不动」只对双帧会话有定义：单帧变体没有「另一帧」可言，硬套进来会把那张
-    # 唯一帧当成被替换侧整组换掉、另一侧却不存在——语义为空，所以直接拒而不是降级。
-    if str(bundle.variant or "").upper() != "FL2VA":
+    variant = str(bundle.variant or "").upper()
+    # 非帧变体（T2VA/空串/未知）没有整片根帧词可言：硬套进来会把无帧包当单帧包合并，
+    # 语义为空，所以直接拒而不是降级。
+    if variant not in _FRAME_NAMES_BY_VARIANT:
         raise ValueError(
-            f"单帧定向重出只对 FL2VA 双帧会话开放，收到变体 {bundle.variant!r}")
-    if frame_name not in ("first", "last"):
+            f"单帧定向重出只对帧变体会话开放，收到变体 {bundle.variant!r}")
+    own_frames = variant_frame_names(variant)
+    if frame_name not in own_frames:
         raise ValueError(
-            f"单帧定向重出只认 first/last 这两档，收到 {frame_name!r}")
+            f"单帧定向重出只认当前变体 {variant} 的帧名"
+            f"（{'、'.join(own_frames)}），收到 {frame_name!r}")
     # fresh 是「新整包」，其变体必须与 bundle 一致才谈得上取它的一侧；变体对不上说明
     # 两侧根本不是同一会话的帧，取哪侧都是张冠李戴——在合并口拒，不等构造校验兜底。
     if str(fresh.variant or "").upper() != str(bundle.variant or "").upper():

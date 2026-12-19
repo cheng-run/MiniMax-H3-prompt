@@ -877,12 +877,21 @@ describe('pendingAction', () => {
       'asset_extra',
       'director_start_image',
       'director_firstframe_review',
+      'director_tailframe_review',
       'director_segment_image',
       'mainstream_shot_review',
       'mainstream_prompt_review',
     ]) {
       expect(pendingAction(actions(kind), [])?.target).toBe('review')
     }
+  })
+
+  // 导演台 fl2v 尾帧词审批（#452）：有尾帧槽的段逐段挂卡，必须点名段号并指向审查分区。
+  it('尾帧词审批待办点名段号并指向审查与待办分区', () => {
+    const tf = [{ ...actions('director_tailframe_review')[0]!, segment_index: 2 }]
+    expect(pendingAction(tf, [])?.text).toBe('审批第 2 段段尾帧词')
+    expect(pendingAction(actions('director_tailframe_review'), [])?.text).toBe('审批段尾帧词')
+    expect(pendingAction(tf, [])?.target).toBe('review')
   })
 
   it('没有待处理的人工待办时为 null（已决议的不算）', () => {

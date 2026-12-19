@@ -30,3 +30,9 @@ export function revisionLayerLabel(internal: string): string {
 // 前端不再写第二个 'frame' 字面量——两处各写一份，档名一改就会一边发旧值、后端静默
 // 把修订判成非法或落错层。
 export const FIRSTFRAME_REVISION_LAYER = REVIEW_LAYERS[0].internal
+
+// 导演台逐段尾帧词（fl2v #430/#452）只接受画面级档名：服务端
+// `director.tailframe.TAILFRAME_REVISION_LAYER` 同样从 `LAYER_FRAME` 派生，只收
+// 这一个值。从同一档 `internal` 取，不在尾帧词卡里另写 'frame' 字面量——档名一改，
+// 两卡一个发新值一个发旧值，服务端会静默把修订判非法。
+export const TAILFRAME_REVISION_LAYER = REVIEW_LAYERS[0].internal

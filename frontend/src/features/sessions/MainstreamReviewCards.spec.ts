@@ -261,4 +261,47 @@ describe('MainstreamPromptReviewCard', () => {
     expect(singleFrame.find('[data-frame-redo-hint]').exists()).toBe(false)
     expect(singleFrame.find('[data-shot-rework-hint]').exists()).toBe(true)
   })
+
+  // 整片根帧词改词入口（#452）：导演台 variant 是 T2VA 占位（ADR 0024），不能照
+  // variant 判是否显示单帧提示；按路线可用根帧词分流——fl2v 双帧、i2v 仅首帧、
+  // base L2VA 仅尾帧、t2v/r2v 与 base I2VA（逐镜首帧词）无整片根帧可重出。
+  it('根帧词重出说明按路线可用帧分流（#452）', async () => {
+    const mountCard = async (variant: string, directorMode = '') => {
+      const wrapper = mount(MainstreamPromptReviewCard, {
+        props: {
+          sessionId: 'sess-1',
+          item: promptItem,
+          artifacts: [shotArtifact(1)],
+          variant,
+          directorMode,
+        },
+      })
+      await settle()
+      return wrapper
+    }
+
+    const fl2v = await mountCard('T2VA', 'fl2v')
+    const fl2vHint = fl2v.find('[data-frame-redo-hint]')
+    expect(fl2vHint.exists()).toBe(true)
+    expect(fl2vHint.text()).toContain('「首帧重出：…」或「尾帧重出：…」')
+    expect(fl2vHint.text()).toContain('另一帧原文不动')
+    expect(fl2vHint.text()).toContain('同轮只许一帧')
+
+    const i2v = await mountCard('T2VA', 'i2v')
+    const i2vHint = i2v.find('[data-frame-redo-hint]')
+    expect(i2vHint.exists()).toBe(true)
+    expect(i2vHint.text()).toContain('首帧重出：')
+    expect(i2vHint.text()).toContain('first-frame-prompt.md')
+    expect(i2vHint.text()).not.toContain('尾帧重出：')
+
+    const t2v = await mountCard('T2VA', 't2v')
+    expect(t2v.find('[data-frame-redo-hint]').exists()).toBe(false)
+
+    const l2va = await mountCard('L2VA')
+    const l2vaHint = l2va.find('[data-frame-redo-hint]')
+    expect(l2vaHint.exists()).toBe(true)
+    expect(l2vaHint.text()).toContain('尾帧重出：')
+    expect(l2vaHint.text()).toContain('last-frame-prompt.md')
+    expect(l2vaHint.text()).not.toContain('首帧重出：')
+  })
 })

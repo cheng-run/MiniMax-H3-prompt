@@ -287,6 +287,28 @@ def route_emits_per_shot_first_frames(brief: Brief) -> bool:
             and str(brief.variant or "").upper() == "I2VA")
 
 
+def root_frame_redo_frames(brief: Brief) -> tuple[str, ...]:
+    """该 brief 可做**整片根帧词单帧重出**的帧名（#452，按 first/last 顺序）。
+
+    为什么单立这一份判据：终审卡 revise 入口要决定「本轮点名的首帧/尾帧重出允不允许」，
+    前端提示也要同一份矩阵。它不是「变体双帧才算」——导演台 i2v 有根首帧词（无尾帧）、
+    fl2v 有首尾两份，base L2VA 只有根尾帧词；反过来 base I2VA 的根首帧文件已退役
+    （逐镜首帧词走镜头审的「第 N 镜首帧重出」），ref/t2v/r2v 与 base T2VA 不产根帧词。
+    帧名映射复用 ``generation.variant_frame_names``（变体→帧名唯一真源），函数内延迟
+    导入避免 ``generation`` 顶层反向依赖本模块造成循环。
+    """
+    # 只服务走主干的路线（base 与导演台）；ref 不产根帧词。
+    if not is_mainstream_brief(brief) or route_emits_per_shot_first_frames(brief):
+        return ()
+    from .generation import variant_frame_names
+
+    try:
+        return tuple(variant_frame_names(director_frame_variant(brief)))
+    except KeyError:
+        # 非帧变体（T2VA/空串等）没有关键帧可言：返回空表，由调用方拒绝。
+        return ()
+
+
 def shot_prompt_frame_variant(brief: Brief | None) -> str:
     """逐镜词帧锚行判据认的变体（I2VA/T2VA 严格检查，其余返回空串不检查）。
 

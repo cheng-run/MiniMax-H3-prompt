@@ -135,8 +135,16 @@ def _frame_roles(variant: str) -> tuple[tuple[int, str], ...]:
 
 
 def _frame_bundle(brief: Any, round_no: int) -> dict[str, Any] | None:
-    """按变体要的帧位造一份合法 bundle；T2VA 没有帧，返回 None。"""
-    roles = [role for _picture, role in _frame_roles(brief.variant)]
+    """按**有效帧变体**要的帧位造一份合法 bundle；无帧路线返回 None。
+
+    #452：不能照 ``brief.variant`` 取——导演台的 variant 是 T2VA 占位（ADR 0024），
+    照读会让桩 i2v/fl2v 与真实节点分叉（真实节点用 ``director_frame_variant``
+    产根首/尾帧词，桩却一个根帧词都不产，重出入口也就无处可落）。判据与真实
+    节点同取 ``director_frame_variant`` 一处，非导演台返回值与原来逐字相同。
+    """
+    from ..brief_parser import director_frame_variant
+
+    roles = [role for _picture, role in _frame_roles(director_frame_variant(brief))]
     if not roles:
         return None
     anchor = f"{brief.plot}，雨夜老城街口，霓虹灯在积水里反光"

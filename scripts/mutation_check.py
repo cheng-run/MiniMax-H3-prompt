@@ -4780,6 +4780,133 @@ MUTATIONS: tuple[Mutation, ...] = (
         "决议侧单帧档位被吞＝续段无从分流单帧重出——"
         "「单帧经 holder 交续段」这条守卫必须咬住（#422）",
     ),
+    Mutation(
+        "root_frame_redo_frames_reads_placeholder",
+        # 导演台 variant 是 T2VA 占位（ADR 0024）：根帧词重出矩阵若照 brief.variant
+        # 判，i2v/fl2v 会得到空表、终审卡的「首帧重出/尾帧重出」入口整条被拒——真实
+        # 路径两条用例当场红（#452）。
+        "src/minimax_h3_prompt/brief_parser.py",
+        "        return tuple(variant_frame_names(director_frame_variant(brief)))",
+        "        return tuple(variant_frame_names(str(brief.variant or '').upper()))  "
+        "# 变异：照占位变体判根帧词（#452）",
+        ("tests/test_root_frame_prompt_revision_452.py"
+         "::test_director_fl2v_tailframe_redo_replaces_only_last_root_prompt",
+         "tests/test_root_frame_prompt_revision_452.py"
+         "::test_director_i2v_firstframe_redo_replaces_only_root_first_prompt",),
+        "根帧词矩阵改照占位 brief.variant＝导演台 i2v/fl2v 的改词入口被拒——"
+        "「导演台根帧词按路线可用帧放行」这条守卫必须咬住（#452）",
+    ),
+    Mutation(
+        "frame_redo_gate_ignores_route_frames",
+        # 决议门不查路线放行帧：i2v 写「尾帧重出」被放行，单帧变体没有尾帧根词，
+        # 异步 job 才炸成一轮失败而不是在决议入口 422——拒绝用例当场红（#452）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                            unsupported = sorted(redo_targets - set(allowed_redo))",
+        "                            unsupported = []  # 变异：不查路线可用帧（#452）",
+        ("tests/test_root_frame_prompt_revision_452.py"
+         "::test_director_i2v_rejects_tailframe_redo_and_keeps_card_pending",),
+        "决议入口不拒本路线没有的帧＝i2v 写尾帧重出也能发出去，失败时卡已离开"
+        "待办——「单帧变体只认自己那一帧」这条守卫必须咬住（#452）",
+    ),
+    Mutation(
+        "single_frame_merge_only_fl2va",
+        # 合并口退回只认 FL2VA：i2v 的根首帧词与 base L2VA 的根尾帧词重出在收尾
+        # 合并时炸 ValueError，原词不落盘且卡不重挂——I2VA 合并用例当场红（#452）。
+        "src/minimax_h3_prompt/generation.py",
+        "    if variant not in _FRAME_NAMES_BY_VARIANT:\n"
+        "        raise ValueError(\n"
+        "            f\"单帧定向重出只对帧变体会话开放，收到变体 {bundle.variant!r}\")",
+        "    if variant != \"FL2VA\":  # 变异：只认双帧变体（#452）\n"
+        "        raise ValueError(\n"
+        "            f\"单帧定向重出只对帧变体会话开放，收到变体 {bundle.variant!r}\")",
+        ("tests/test_fl2va_single_frame_422.py"
+         "::test_merge_i2va_replaces_first_and_refuses_last",
+         "tests/test_root_frame_prompt_revision_452.py"
+         "::test_director_i2v_firstframe_redo_replaces_only_root_first_prompt",),
+        "合并口退回只认 FL2VA＝i2v 根首帧词与 L2VA 根尾帧词重出无法落盘——"
+        "「单帧变体只认自己那一帧语义」这条守卫必须咬住（#452）",
+    ),
+    Mutation(
+        "frontend_tailframe_revision_layer_story",
+        # 段尾帧词修订层写死成故事层：服务端只收 ``layer=frame``，提交会被判非法——
+        # 尾帧词卡载荷用例当场红（#452）。
+        "frontend/src/features/sessions/reviewLayers.ts",
+        "export const TAILFRAME_REVISION_LAYER = REVIEW_LAYERS[0].internal",
+        "export const TAILFRAME_REVISION_LAYER = 'story'  # 变异：发错修订层（#452）",
+        ("src/features/sessions/DirectorTailframeReviewCard.spec.ts"
+         "::修改意见按画面级提交：layer=frame + 原文",),
+        "尾帧词卡修订层写成 story＝服务端只收 frame 会拒掉用户每次提交——"
+        "「尾帧词修订按画面级提交」这条守卫必须咬住（#452）",
+        runner="vitest",
+    ),
+    Mutation(
+        "frontend_frame_redo_hint_ignores_director_mode",
+        # 终审卡忽略导演台模式：导演台 brief.variant 恒为 T2VA 占位，两个导演台分支
+        # 全失效、i2v/fl2v 不显示根帧词重出提示——路线分流用例当场红（#452）。
+        "frontend/src/features/sessions/MainstreamPromptReviewCard.vue",
+        "  const mode = (directorMode ?? '').trim().toLowerCase()",
+        "  const mode = ''  // 变异：忽略导演台模式（#452）",
+        ("src/features/sessions/MainstreamReviewCards.spec.ts"
+         "::根帧词重出说明按路线可用帧分流（#452）",),
+        "终审卡不认导演台模式＝导演台 i2v/fl2v 看不到根帧词重出入口说明——"
+        "「根帧词重出提示按路线可用帧分流」这条守卫必须咬住（#452）",
+        runner="vitest",
+    ),
+    Mutation(
+        "frontend_tailframe_pending_hint_generic",
+        # 待办行去掉段号：多条尾帧词审批同时挂着时看不出停在哪一段——进度文案
+        # 用例当场红（#452）。
+        "frontend/src/features/sessions/progress.ts",
+        "      item.segment_index ? `审批第 ${item.segment_index} 段段尾帧词` : '审批段尾帧词',",
+        "      '审批段尾帧词',  # 变异：不点名段号（#452）",
+        ("src/features/sessions/progress.spec.ts"
+         "::尾帧词审批待办点名段号并指向审查与待办分区",),
+        "尾帧词待办行不点名段号＝用户不知道先处理哪一段的批准门——"
+        "「待办文案点名段号」这条守卫必须咬住（#452）",
+        runner="vitest",
+    ),
+    Mutation(
+        "verify_helper_tailframe_review_selector_dropped",
+        # 从 helper 审查卡表删掉尾帧词卡：真实验收 review 点不到该卡，只能退回生产
+        # API——五张现行审查卡守卫当场红（#452）。
+        ".cursor/skills/verify-workbench/scripts/wb_verify.py",
+        "    \"director_tailframe_review\": {\n"
+        "        \"section\": \"section[data-director-tailframe-review]\",\n"
+        "        \"approve_button\": \"通过\",\n"
+        "        \"textarea\": \"#tailframe-revision-text\",\n"
+        "        \"revise_submit\": \"提交意见并重出本段\",\n"
+        "    },\n",
+        "    # 变异：删掉尾帧词审批卡选择器（#452）\n",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_review_selectors_cover_the_five_live_review_cards",),
+        "helper 审查卡表缺尾帧词卡＝真实验收点不到 DirectorTailframeReviewCard——"
+        "「helper 选择器覆盖五张现行审查卡」这条守卫必须咬住（#452）",
+    ),
+    Mutation(
+        "verify_workbench_docs_restore_tailframe_no_card",
+        # fl2v 配方把尾帧词卡写回「前端无卡」＝用户以为界面缺卡只能生产 API——
+        # #452 配方/手册现状守卫当场红。
+        ".cursor/skills/verify-workbench/features/director-fl2v.md",
+        "- `DT-5` 段尾帧词审批 `director_tailframe_review`（界面卡「第 N 段的段尾帧词」"
+        "`section[data-director-tailframe-review]`；approve / revise，revise 只收 `layer=frame`）。",
+        "- `DT-5` 段尾帧词审批 `director_tailframe_review`（前端无卡，用生产 API 决议）。",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_verify_workbench_docs_state_tailframe_card_and_root_frame_redo_live",),
+        "配方回退「尾帧词前端无卡」＝验收按生产 API 绕开界面卡、漏验新卡——"
+        "「现行手册/配方口径与 #452 交付一致」这条守卫必须咬住（#452）",
+    ),
+    Mutation(
+        "verify_workbench_docs_restore_root_frame_no_entry",
+        # 手册把整片根帧词写回「无改词入口」＝用户不知道终审卡已有单帧重出入口——
+        # #452 配方/手册现状守卫当场红。
+        "docs/agents/workbench.md",
+        "**有单帧重出/改词入口**（#452）",
+        "**无改词/重出入口**（#452）",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_verify_workbench_docs_state_tailframe_card_and_root_frame_redo_live",),
+        "手册回退「根帧词无改词入口」＝根帧词改词入口交付又被文档说成缺口——"
+        "「现行手册/配方口径与 #452 交付一致」这条守卫必须咬住（#452）",
+    ),
     # ------------------------------------------------------------------
     # #450 镜头表审普通 revise：只改 shot-table.md、复算 PRE、仍挂镜头表审。
     # ------------------------------------------------------------------
@@ -5196,9 +5323,9 @@ MUTATIONS: tuple[Mutation, ...] = (
         "    },\n",
         "    # 变异：把 ref 现行 stage1_review 当作旧会话残留删掉（#442）\n",
         ("tests/test_verify_workbench_helper.py"
-         "::test_review_selectors_cover_the_four_live_review_cards",),
+         "::test_review_selectors_cover_the_five_live_review_cards",),
         "把 ref 现行 ``stage1_review`` 从 helper 审查卡表删掉＝真实验收点不到现行卡；"
-        "「四张现行审查卡」守卫必须咬住（#442）",
+        "「五张现行审查卡」守卫必须咬住（#442）",
     ),
     Mutation(
         "workbench_manual_restores_stage1_review_legacy_contradiction",

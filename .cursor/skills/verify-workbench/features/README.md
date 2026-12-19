@@ -20,7 +20,7 @@
 
 - 命令都是仓库根目录的原文；`$RUN` 是本次 run-id，`$SID` 是 `create` 打印的 `[create] PASS session_id=...`（含中文与 `/`，始终加双引号）。
 - 一份路线配方从 `launch` + `doctor` 开始，`create` 出 `$SID`，按配方 `wait`/`review`/`resolve` 推进，最后 `evidence`、`cleanup`。一个 run-id 只建一条会话。
-- 有真实 UI 卡片的审查走 `review`（`mainstream_shot_review`、`mainstream_prompt_review`、`stage1_review`、`director_firstframe_review`）；交图/交视频/交付/开场首帧等有 UI 卡但需要先 `upload-asset` 的走 `resolve`（与页面点按等价的生产决议 API，载荷见 SKILL.md「Drive」）；唯一**前端没有卡片**的待办是 `director_tailframe_review`，只能用 `resolve` 并如实标注。
+- 有真实 UI 卡片的审查走 `review`（`mainstream_shot_review`、`mainstream_prompt_review`、`stage1_review`、`director_firstframe_review`、`director_tailframe_review` 五张现行审查卡）；交图/交视频/交付/开场首帧等有 UI 卡但需要先 `upload-asset` 的走 `resolve`（与页面点按等价的生产决议 API，载荷见 SKILL.md「Drive」）。现行待办均已接界面卡，不存在只能用生产 API 的审查卡。
 - 上传真实文件走 `upload-asset`（`asset_id` 从它的 PASS 行取）；`--name` 语义名只给 ref 补交口 `asset_extra` 的 Video/Audio 补交素材用（ref/r2v 的参考素材由阶段 1 派生素材台账，零素材起跑、不上传带语义名的素材），用户交回的产物图/视频/包不带语义名。
 - 所有命令、selector、ARIA 名字都当作字面量，不改写；`--headed` 只排障用。
 - 证据统一落 `output/verify-workbench/$RUN/evidence/`，cleanup 后仍在。
@@ -29,7 +29,7 @@
 
 - 抓用户动作和结果状态，不只抓最后一张图：`review` 自带 before/after 截图与 ARIA；`evidence` 抓 API 详情与盘面 `session-state.json`/`events.jsonl`/`manifest.json`。
 - 界面可见结果与副作用互相印证：`wait` 的状态/待办、`evidence` 的产物清单、`artifact` 的正文 sha256。
-- 报告分「已验证（附命令/输出/证据文件）」与「未验证（点名哪一跳没验）」；前端无卡导致只能用生产 API 接过去的（仅 `director_tailframe_review`），要在报告里点名这是生产 API 驱动的，不冒充界面已验（其余待办前端确有卡片，`resolve` 是脚本等价驱动）。
+- 报告分「已验证（附命令/输出/证据文件）」与「未验证（点名哪一跳没验）」；现行审查卡走 `review`（界面点按），交图/交视频/交付/开场首帧等用 `resolve` 是生产决议脚本等价驱动，两者按实际驱动面如实标注（现行待办均已接界面卡）。
 - 走不到的分支报失败与不满足的前置条件（命令 + 实际待办/状态），不得改走别的路径冒充已验。
 - 本轮没实跑的路线在报告里只写「配方已写、未实跑」。
 
@@ -51,6 +51,6 @@
 - [base 首尾帧（base + FL2VA）](./base-fl2va.md)：整片首帧词/尾帧词、终审卡单帧重出。
 - [base 多参（ref）](./base-ref.md)：`stage1_review` → 素材台账循环 → 补交口 → 段视频 → 自动拼接 `final.mp4`。
 - [导演台文生视频（director + t2v）](./director-t2v.md)：两审查卡 → 规划/打包 → 段视频 → `director_delivery`。
-- [导演台图生视频（director + i2v）](./director-i2v.md)：两审查卡 → 阶段 2 规划（多段先批 `hard_cut` 段首帧词）→ 开场首帧 →（多段：段首帧词审批 + 段首帧图）→ 段视频 → 交付。
-- [导演台首尾帧（director + fl2v）](./director-fl2v.md)：两审查卡 → 阶段 2 规划 → 开场首帧（+全片尾帧）→ 切镜段首帧词审批 → 段首帧图 → 段尾帧词审批 → 段视频 → 交付。
+- [导演台图生视频（director + i2v）](./director-i2v.md)：两审查卡（终审卡可「首帧重出」改根首帧词）→ 阶段 2 规划（多段先批 `hard_cut` 段首帧词）→ 开场首帧 →（多段：段首帧词审批 + 段首帧图）→ 段视频 → 交付。
+- [导演台首尾帧（director + fl2v）](./director-fl2v.md)：两审查卡（终审卡可单帧重出根首/尾帧词）→ 阶段 2 规划 → 开场首帧（+全片尾帧）→ 切镜段首帧词审批 → 段首帧图 → 段尾帧词审批（界面卡）→ 段视频 → 交付。
 - [导演台参考素材（director + r2v）](./director-r2v.md)：零素材起跑 → 两审查卡 → 素材循环 → 规划/打包 → 段视频 → 交付。

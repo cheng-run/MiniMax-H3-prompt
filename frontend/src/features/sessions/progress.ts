@@ -725,6 +725,13 @@ const PENDING_KINDS: Record<string, PendingKindSpec> = {
       item.segment_index ? `审批第 ${item.segment_index} 段段首帧词` : '审批段首帧词',
     target: 'review',
   },
+  // fl2v 有尾帧槽段的尾帧词审批（#452 / #430）：与段首帧词同形，同样可能多条，
+  // 文案必须点名是哪一段——否则用户不知道界面停在哪一段的批准门。
+  director_tailframe_review: {
+    text: (item) =>
+      item.segment_index ? `审批第 ${item.segment_index} 段段尾帧词` : '审批段尾帧词',
+    target: 'review',
+  },
   director_segment_image: {
     text: (item) => (item.segment_index ? `提交第 ${item.segment_index} 段首帧图` : '提交段首帧图'),
     target: 'review',

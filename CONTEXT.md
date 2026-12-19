@@ -114,15 +114,20 @@ producer → director → screenwriter → parallel_designers → art_director
 - **双门与段循环**：i2v 多段先图后词（第 2..N 段词等各自图交回读图后写）；首帧词有
   `director_firstframe_review`（approve→`director_segment_image`；revise 只收 `layer=frame`，
   重出本段词后重挂同卡，不级联、不删已交图、不重写段词）；尾帧词有
-  `director_tailframe_review`（**前端暂无卡**，只能生产 API resolve；revise 只收
-  `layer=frame`）；段视频回交 `segment_video` 同步 `companion.judge_video_evidence`；段转
-  `passed` 接下一段，全部 passed 停 `director_delivery`（交成片+最终包并同步校验后才归档
-  `completed`）。
+  `director_tailframe_review`（界面卡 `DirectorTailframeReviewCard.vue`，卡面「第 N 段的
+  段尾帧词」，五张现行审查卡之一；revise 只收 `layer=frame`）；段视频回交 `segment_video`
+  同步 `companion.judge_video_evidence`；段转 `passed` 接下一段，全部 passed 停
+  `director_delivery`（交成片+最终包并同步校验后才归档 `completed`）。
 - **改词入口（题目 Q4）**：段首帧词走 `director_firstframe_review` revise；段尾帧词走
-  `director_tailframe_review` revise；段运动词只对已通过段 `POST .../segments/{index}/reopen`
-  （空 feedback 级联重跑；带 feedback 走 `JOB_KIND_DIRECTOR_REWRITE` 改词并强制重打导演包，
-  成功后才作废通过行/删缓存，失败回滚保持 passed；i2v 只废本段，fl2v/r2v 第 N..末段）；整片
-  根帧词当前工作台**无改词入口**（静态读码，未实跑）。规则不在 base 的 `classify_frame_redo`。
+  `director_tailframe_review` 界面卡 revise（直接 API resolve 须显式 `layer=frame`）；段运动词
+  只对已通过段 `POST .../segments/{index}/reopen`（空 feedback 级联重跑；带 feedback 走
+  `JOB_KIND_DIRECTOR_REWRITE` 改词并强制重打导演包，成功后才作废通过行/删缓存，失败回滚保持
+  passed；i2v 只废本段，fl2v/r2v 第 N..末段）；整片根 `first-frame-prompt.md` /
+  `last-frame-prompt.md` 在词终审卡 `mainstream_prompt_review` 写「首帧重出：…」/「尾帧重出：…」
+  单帧重出（#452；后端 `root_frame_redo_frames` 按路线放行，可用帧与前端提示同矩阵：base
+  FL2VA 首尾双帧、旧会话 base L2VA 仅尾帧、导演台 fl2v 首尾双帧、i2v 仅首帧，其余路线/变体
+  无根帧词；一轮只许一帧、只换点名根文件，另一根文件与逐镜词逐字节不动；失败不落半成品、
+  原根词与逐镜词保持原样）。
 - 产物落点：`director/plan.json`（非产物）、`director/segment-NN.md`、
   `director/briefing-NN.md`、`director/firstframe-NN.md`、`director/tailframe-NN.md`、
   `director/assets/NN/start.*` 与 `film-end.*`、`director/initial.mmxpack.zip`、
@@ -142,13 +147,13 @@ producer → director → screenwriter → parallel_designers → art_director
 | base FL2VA | 仅整片根 `first-frame-prompt.md` + `last-frame-prompt.md` | 无 | 同上 | 无 | 终审写「首帧重出：…」/「尾帧重出：…」（一轮一帧） |
 | base ref | 无（资产图词 `assets/picture-NN.md`） | 无 | 素材循环→注入卡→段循环 | 全段 passed 自动拼 `final.mp4` | 资产图 `asset_image` 待办；段词 reopen 带 feedback（#425 只改 `detailed_description`） |
 | director t2v | 无 | 无 | 图外阶段 2 规划/写词→打包→段循环 | 全部 passed 停 `director_delivery`→`completed` | 段词 reopen（空反馈级联；带 feedback 改词并重打导演包） |
-| director i2v | 整片根 `first-frame-prompt.md` + `index>1 hard_cut` 的 `director/firstframe-NN.md`（无尾帧词） | **有**（终审后挂 `director_start_image`） | 阶段 2 批产首帧词→双门→打包→段循环 | 同上 | 首帧词卡 revise（`layer=frame`，不级联）；段词 reopen（只废本段）；根词无入口 |
-| director fl2v | 整片根 `first-frame-prompt.md` + `last-frame-prompt.md` + `index>1 camera_cut` 的 `firstframe-NN.md` + 尾帧槽段 `tailframe-NN.md` | **有**（同上，可带全片尾帧 `end_asset_id`） | 同上，尾帧词审批在段循环 | 同上 | 首帧词卡 revise；尾帧词走 `director_tailframe_review`（无前端卡，API resolve）；段词 reopen（级联第 N..末）；根词无入口 |
-| director r2v | 无 | 无（零素材起跑，台账派生） | 阶段 2 规划/写词→打包→段循环 | 同上 | 同 t2v + 资产图词；根词无入口 |
+| director i2v | 整片根 `first-frame-prompt.md` + `index>1 hard_cut` 的 `director/firstframe-NN.md`（无尾帧词） | **有**（终审后挂 `director_start_image`） | 阶段 2 批产首帧词→双门→打包→段循环 | 同上 | 首帧词卡 revise（`layer=frame`，不级联）；根首帧词终审写「首帧重出：…」（只换根首帧词，无尾帧根词）；段词 reopen（只废本段） |
+| director fl2v | 整片根 `first-frame-prompt.md` + `last-frame-prompt.md` + `index>1 camera_cut` 的 `firstframe-NN.md` + 尾帧槽段 `tailframe-NN.md` | **有**（同上，可带全片尾帧 `end_asset_id`） | 同上，尾帧词审批在段循环 | 同上 | 首帧词卡 revise；尾帧词走 `director_tailframe_review` 界面卡（`layer=frame`）；根首/尾帧词终审写「首帧重出：…」/「尾帧重出：…」（一轮一帧，只换点名根文件）；段词 reopen（级联第 N..末） |
+| director r2v | 无 | 无（零素材起跑，台账派生） | 阶段 2 规划/写词→打包→段循环 | 同上 | 同 t2v + 资产图词；无根帧词 |
 
 > 「无」= 该路线当前工作台没有对应产物或入口；「未实跑」= 静态读码结论（见研究文档
-> `docs/research/2026-12-18-工作台八条验收路线流程.md` 的 Q1–Q4 与代码缺陷状态（#449、#450 已修；#452 仍未修；该研究文档原文标题未随修复回改））。
-> 旧表里的 L2VA（尾帧路线）、`video-prompt.md`、>10s 长片分段、桥接帧属已删旧链/旧会话，不再列。
+> `docs/research/2026-12-18-工作台八条验收路线流程.md` 的 Q1–Q4 与代码缺陷状态（#449、#450、#452 已修；该研究文档原文保留历史记录未随修复回改））。
+> 旧表里的 L2VA（尾帧路线）、`video-prompt.md`、>10s 长片分段、桥接帧属已删旧链/旧会话，不再列；旧会话仍可读回的 base L2VA 根尾帧词由上述 `root_frame_redo_frames` 按仅尾帧放行（#452）。
 
 ### 改动前的影响面清单
 
@@ -168,7 +173,8 @@ producer → director → screenwriter → parallel_designers → art_director
    `director/firstframe.py` / `director/tailframe.py` / `_run_director_rewrite` /
    `director/cascade.py` 同步；改一处要跑对应定向用例与 `scripts/check.sh fast`。
 4. **新增人工待办**：同票接前端卡（`SessionDetailView` + 组件 + `progress.ts` + vitest）；
-   现行唯一无卡的是 `director_tailframe_review`（生产 API resolve），别把其它新卡留成死端。
+   现行人工待办均已接前端卡（`director_tailframe_review` 由 #452 补上
+   `DirectorTailframeReviewCard.vue`），别把新卡留成死端。
 5. **产物登记**：新的文本/媒体产物要进 `workbench_store` 的固定表或模式表（`artifact_spec`
    是唯一入口）；逐镜词 `shots/shot-NN.md`、逐镜首帧词 `shots/firstframe-NN.md`、导演台
    `director/firstframe-NN.md` / `tailframe-NN.md` 等模式都要能解析到正确 kind。
@@ -716,7 +722,7 @@ base 侧实际迁了哪三条、用的是强化版还是弱化版，见 `writing
 
 - **N6：读图结果与分镜表冲突时不改优先级、也不回写设定**（2026-11-18 验货发现，2026-11-19 裁定，spec #332）。现象：分镜表写「屈膝侧坐于旧木**地板**」、读图结果写「她侧坐在木质**门槛**上」，段词正文照读图写成 `sits sideways on a worn wooden threshold`。**裁定：维持现状**——`state["fl2va_frame_descriptions"]` 仍是**唯一画面事实源**，「以画面为准」的优先级一字不动（见**关键帧实际画面**）。理由：一次读偏之所以能一路进正文，根子在**首帧图生成那一步**已经把错误画进了图——读图只是忠实地读出图上有的东西；改优先级等于让下游拿猜测去覆盖一张用户真的交回来的图，会把「图是事实」这条根基抽掉。它也不是 #317 的实现缺陷（那条按设计工作）。**延后方向**：解的是「空间事实从哪来」，与「朝向该在澄清里问」（#332 的 E1／E2 主线，见**起步澄清**）同批；**归 N6 自己的批次**，**不**并入共享编剧层那批（本 spec #349 只做动机，不碰 N6），也不在单条路线的写段请求里打补丁。分不清动的是哪一类关系时先看**朝向关系**与**接触关系**。
 
-- **C3：i2v 单段出片后不建「提交修订」能力**（2026-11-20 裁定，spec #356）。现象：阶段 1 的 `stage1_review` 一旦 approve 就转 `resolved`，此后任何提交都落在两条 409 上——`api.jobs.JobRunner.resolve` 先判会话不在 `awaiting_human` 上（`workbench_store.ActionItemPending`），再判待办不是 `pending`（`workbench_store.ActionItemResolved`）。工作台唯一可用的是导演台的「换一段」（`api.routes.sessions.reopen_segment` → `api.jobs.JobRunner.reopen_segment`），而它只重建按需词（首帧词／尾帧词）与等视频，**不重写段词文件**——`api.jobs.JobRunner._write_director_project` 只写盘上缺的那几段 `director/segment-NN.md`，已有的段词一段都不碰；`--replace` 只属多参拼接（`main` 的 `ref-concat` 子命令参数表）、`resume_from` 是管线内部参数（`graph.pipeline.run_stage1` 的 `resume_from_node`），两者都没有 HTTP 入口。**裁定：不做**。理由：出片后改一句词，现有没有任何一条路可走，只能新建会话重跑；会话的 `brief`（含补充说明）建后也没有用户可改的入口——`workbench_store.WorkbenchSessionStore.update` 只收 status／stage_state／jobs／action_items，`mutate` 虽列了 `brief`，但唯一写它的是阶段收尾把管线产出写回，没有任何端点接受用户改词。建这个能力要新增一条存储路径，而 i2v 单段 ≤15 秒（`director.frames.SINGLE_SEGMENT_MAX_S`），改词的代价≈重跑一段。**这条结论已由只读核实证实，不是待验证假设**。**延后方向**：单段时长或改词成本真的变了再重议；在那之前遇到「出片后改词」，先答「新建会话」。 **ADR 0043 后补充（2026-12-09）**：i2v 已放开为多段，本条依据里的「i2v 单段 ≤15 秒」不再成立（重跑一段是内置流程、成本低）；「出片后改词」本 spec（#379）未重开，是否重开另立票评估。 **2026-12-18 现状补充**：#397/#425 已落地已通过段 `reopen` 带 feedback 改词（`JOB_KIND_DIRECTOR_REWRITE`，成功后才作废段行/删缓存，失败回滚保持 passed；base ref 同类走 `JOB_KIND_REF_REWRITE` 只改 `detailed_description`）；本条原文「只重建按需词、不重写段词文件」已不成立，仅保留「会话 brief 建后不可改」的原始裁定留痕。段首帧词/尾帧词可在各自审批卡 revise（`layer=frame`）；整片根帧词仍无改动入口。
+- **C3：i2v 单段出片后不建「提交修订」能力**（2026-11-20 裁定，spec #356）。现象：阶段 1 的 `stage1_review` 一旦 approve 就转 `resolved`，此后任何提交都落在两条 409 上——`api.jobs.JobRunner.resolve` 先判会话不在 `awaiting_human` 上（`workbench_store.ActionItemPending`），再判待办不是 `pending`（`workbench_store.ActionItemResolved`）。工作台唯一可用的是导演台的「换一段」（`api.routes.sessions.reopen_segment` → `api.jobs.JobRunner.reopen_segment`），而它只重建按需词（首帧词／尾帧词）与等视频，**不重写段词文件**——`api.jobs.JobRunner._write_director_project` 只写盘上缺的那几段 `director/segment-NN.md`，已有的段词一段都不碰；`--replace` 只属多参拼接（`main` 的 `ref-concat` 子命令参数表）、`resume_from` 是管线内部参数（`graph.pipeline.run_stage1` 的 `resume_from_node`），两者都没有 HTTP 入口。**裁定：不做**。理由：出片后改一句词，现有没有任何一条路可走，只能新建会话重跑；会话的 `brief`（含补充说明）建后也没有用户可改的入口——`workbench_store.WorkbenchSessionStore.update` 只收 status／stage_state／jobs／action_items，`mutate` 虽列了 `brief`，但唯一写它的是阶段收尾把管线产出写回，没有任何端点接受用户改词。建这个能力要新增一条存储路径，而 i2v 单段 ≤15 秒（`director.frames.SINGLE_SEGMENT_MAX_S`），改词的代价≈重跑一段。**这条结论已由只读核实证实，不是待验证假设**。**延后方向**：单段时长或改词成本真的变了再重议；在那之前遇到「出片后改词」，先答「新建会话」。 **ADR 0043 后补充（2026-12-09）**：i2v 已放开为多段，本条依据里的「i2v 单段 ≤15 秒」不再成立（重跑一段是内置流程、成本低）；「出片后改词」本 spec（#379）未重开，是否重开另立票评估。 **2026-12-18 现状补充**：#397/#425 已落地已通过段 `reopen` 带 feedback 改词（`JOB_KIND_DIRECTOR_REWRITE`，成功后才作废段行/删缓存，失败回滚保持 passed；base ref 同类走 `JOB_KIND_REF_REWRITE` 只改 `detailed_description`）；本条原文「只重建按需词、不重写段词文件」已不成立，仅保留「会话 brief 建后不可改」的原始裁定留痕。段首帧词/尾帧词可在各自审批卡 revise（`layer=frame`）；整片根帧词可在词终审卡写「首帧重出：…」/「尾帧重出：…」单帧重出（#452；只换点名根文件、按路线可用帧放行、失败保留原词）。
 - **C6：不做「主题关系判定」**（2026-11-20 裁定，spec #356）。现象：主题守卫只做地点词的**字面子串**判定——`tools.theme_guard.scene_requirement_groups` 用 `_SCENE_REQUIREMENT_MAP` 从主题原文里按子串命中抽地点组，`theme_fidelity_issues` 只在描述正文里找同组任一词、再查 `_CONFLICTING_OUTDOOR_TERMS`；它判不了因果关系、人物关系、动作是否服务主题。**裁定：不做**。理由：判关系先要独立设计「谁来抽关系句」——那是一条新链路（抽取器、判据、谁来复核），而本仓对相邻的语义类判据已有两轮实测（C2 的 #350／#355，见 `docs/adr/0042`）：往请求里加语义要求成本高、可观察到的产量低。**两条禁令**：①**`_CONFLICTING_OUTDOOR_TERMS` 的英文冲突词表是对的，不要把它当缺陷去双语化**——提示词正文按设计全英文（见**integrated_multimodal_description** 词条与 `prompts/segment_writer_director.md` 的「其余正文全英文」），英文词表正好匹配它要匹配的那份文本；②**`_SCENE_REQUIREMENT_MAP` 要求侧那组中文项不要删**——它在英文**视频**正文里**永不命中**（被 `any()` 兜住、不报错）看着像死词，但同一张表还被另外两处消费方用着：`theme_requirements_text` 把整组词（含中文项）渲染进帧请求的【场景词】块（见**场景词块**），而**关键帧**按档可能用中文写正文（Z-Image 档，见**关键帧生图模型**），那里正是靠要求侧中文项命中；`generation.validate_fl2va_bundle` 也拿同一组词查帧正文的覆盖。删掉中文项会让这一侧失去命中面。**延后方向**：真要做就从「抽取器」单独开票，与地点词守卫分开设计，不要在现有守卫里加启发式。
 - **E4：CLI 不补 fake 桩（延后）**（2026-11-20 记下，spec #356）。现象：`MINIMAX_FAKE_PIPELINE` 桩是**执行器的方法级分支**——`api.jobs.JobRunner` 按 `self.fake_pipeline` 分流到 `_execute_stage1_fake` 等方法，开关只从环境变量读（`api.fake_pipeline.fake_pipeline_enabled`）、由 `api.app.create_app` 接线；CLI 向导直接调管线函数（`graph.pipeline.run_stage1` / `run_stage2`），没有开关。**裁定：延后，不补**。理由：补齐要改两个阶段入口，产出物只是「CI 更快」；端到端早已有桩可用（Playwright 的 `frontend/scripts/serve-e2e.mjs` 注入该环境变量，`selfcheck` 也自设它），对看片毫无影响。**延后方向**：只在「CLI 成为验收主入口」或「E2E 时长成为瓶颈」时再议。
 
@@ -740,7 +746,7 @@ _Avoid_: 生成任务、运行、Session
 _Avoid_: 生成会话、运行日志、会话状态
 
 **人工待办（human action item）**:
-生成会话继续推进前必须由用户提交判断或素材的业务节点。它按 `kind` 分类（阶段 1 审查、帧提交、素材交图、补交口、段视频、导演台开场首帧与段首帧、导演台交付……），**每一种 kind 都必须同时在界面上有卡片与入口**——后端验收全绿而页面无处交东西，等于一个没有出口的死端。**现行唯一例外**是 `director_tailframe_review`：前端尚无卡，只能走生产 API resolve（已知缺口，已在研究文档与 `docs/agents/workbench.md` 登记，别当作新需求设计）。
+生成会话继续推进前必须由用户提交判断或素材的业务节点。它按 `kind` 分类（阶段 1 审查、帧提交、素材交图、补交口、段视频、导演台开场首帧与段首帧、导演台交付……），**每一种 kind 都必须同时在界面上有卡片与入口**——后端验收全绿而页面无处交东西，等于一个没有出口的死端。现行人工待办均已接前端卡（`director_tailframe_review` 的 `DirectorTailframeReviewCard.vue` 由 #452 补齐）；新增 kind 仍须同票接卡，不能留成只能走生产 API 的例外。
 _Avoid_: 人工闸门、输入框、审批单
 
 **等待你操作（pending hint）**:

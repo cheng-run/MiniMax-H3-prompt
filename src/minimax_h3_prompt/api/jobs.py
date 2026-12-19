@@ -39,6 +39,7 @@ from ..brief_parser import (
     is_mainstream_brief,
     is_ref_mode,
     route_emits_per_shot_first_frames,
+    root_frame_redo_frames,
     route_uses_asset_ledger,
     shot_prompt_frame_variant,
 )
@@ -3345,14 +3346,31 @@ class JobRunner:
                             raise FrameInvalid(
                                 "同一轮不能同时点名第N镜与单帧重出：本轮已混入点名镜的意见，"
                                 "请只提交单帧重出意见，镜级返工下一轮再提。")
-                        if redo_targets and str(
-                                current.brief.variant or "").upper() != "FL2VA":
-                            # 「另一帧不动」只对双帧会话有定义（合并口同口径，#422）：在决议
-                            # 入口就拒，不等异步 job 里才炸成一轮失败。
-                            raise FrameInvalid(
-                                "单帧定向重出只对 FL2VA 双帧会话开放："
-                                f"当前会话变体是 {current.brief.variant!r}，"
-                                "没有「另一帧」可言。")
+                        if redo_targets:
+                            # 整片根帧词单帧重出（#422 / #452）：允许面按路线矩阵现取
+                            # （base FL2VA/L2VA、导演台 i2v/fl2v），不再只认
+                            # ``brief.variant == FL2VA``——导演台 variant 是 T2VA 占位，
+                            # 照读会把 i2v/fl2v 的根帧词改词入口整条拒掉。决议入口同步
+                            # 拒不合路线的帧，不等异步 job 才炸成一轮失败。
+                            allowed_redo = root_frame_redo_frames(current.brief)
+                            labels_redo = {"first": "首帧", "last": "尾帧"}
+                            if not allowed_redo:
+                                raise FrameInvalid(
+                                    "单帧定向重出只对产整片根帧词的会话开放："
+                                    f"当前路线/变体 {current.brief.mode}/"
+                                    f"{current.brief.variant!r} 没有整片根帧词可重出。")
+                            unsupported = sorted(redo_targets - set(allowed_redo))
+                            if unsupported:
+                                raise FrameInvalid(
+                                    "本轮点名的帧不在当前会话的整片根帧词里："
+                                    + "、".join(
+                                        labels_redo.get(name, name)
+                                        for name in unsupported)
+                                    + "重出不可用；当前可单帧重出的帧是 "
+                                    + "、".join(
+                                        labels_redo.get(name, name)
+                                        for name in allowed_redo)
+                                    + "。")
                         if shot_frame_redos:
                             # 只对 base I2VA 的镜头审开放：其他变体没有逐镜首帧词，
                             # 放进来只会在续段里找不到目标镜才炸成一轮失败（422 要

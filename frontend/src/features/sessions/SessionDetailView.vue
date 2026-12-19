@@ -26,11 +26,12 @@ import AssetImageCard from './AssetImageCard.vue'
 import DeleteSessionConfirm from './DeleteSessionConfirm.vue'
 import DeliveryTab from './DeliveryTab.vue'
 import DirectorFirstframeReviewCard from './DirectorFirstframeReviewCard.vue'
+import DirectorTailframeReviewCard from './DirectorTailframeReviewCard.vue'
 import MainstreamPromptReviewCard from './MainstreamPromptReviewCard.vue'
 import MainstreamShotReviewCard from './MainstreamShotReviewCard.vue'
 import DirectorSegmentImageCard from './DirectorSegmentImageCard.vue'
 import DirectorStartImageCard from './DirectorStartImageCard.vue'
-import { directorFirstFramePromptName } from './artifactKinds'
+import { directorFirstFramePromptName, directorTailframePromptName } from './artifactKinds'
 import { canvasFact, filmSizeFact } from './facts'
 import FrameSubmissionCard from './FrameSubmissionCard.vue'
 import FrameSubmissionReceipt from './FrameSubmissionReceipt.vue'
@@ -409,6 +410,14 @@ const pendingDirectorFirstframeReviews = computed(
       (item) => item.kind === 'director_firstframe_review' && item.status === 'pending',
     ) ?? [],
 )
+// fl2v 有尾帧槽段的尾帧词审批（#452 / #430）：与段首帧词同形，可能同时挂多条；
+// 每段都要有独立审批入口，只取第一条会让后面的段停在无卡死端。
+const pendingDirectorTailframeReviews = computed(
+  () =>
+    data.value?.action_items?.filter(
+      (item) => item.kind === 'director_tailframe_review' && item.status === 'pending',
+    ) ?? [],
+)
 // 切镜段的段首图（D8 §5.6 / #264）：逐段出现，不是开场首帧的别名。
 // i2v 打包前允许任意待交段的段图交回（#386），所以同样可能同时挂多条。
 const pendingDirectorSegmentImageItems = computed(
@@ -452,6 +461,15 @@ function firstframePromptArtifactFor(index: number | null | undefined): Artifact
     return null
   }
   const name = directorFirstFramePromptName(index)
+  return (data.value?.artifacts ?? []).find((artifact) => artifact.name === name) ?? null
+}
+// 尾帧词审批卡同样按产物清单找本段词文件（`director/tailframe-NN.md`）：名字拼接
+// 只在 artifactKinds 一处，组件里不另抄文件名模板。
+function tailframePromptArtifactFor(index: number | null | undefined): ArtifactInfo | null {
+  if (!index) {
+    return null
+  }
+  const name = directorTailframePromptName(index)
   return (data.value?.artifacts ?? []).find((artifact) => artifact.name === name) ?? null
 }
 const isCreated = computed(() => status.value === 'created')
@@ -853,6 +871,7 @@ async function onSessionDeleted(): Promise<void> {
           :item="pendingMainstreamPromptReview"
           :artifacts="perShotPromptArtifacts"
           :variant="data.brief.variant"
+          :director-mode="data.brief.director_mode ?? ''"
           @resolved="invalidateSnapshot()"
         />
         <DirectorFirstframeReviewCard
@@ -861,6 +880,14 @@ async function onSessionDeleted(): Promise<void> {
           :session-id="data.session_id"
           :item="item"
           :artifact="firstframePromptArtifactFor(item.segment_index)"
+          @resolved="invalidateSnapshot()"
+        />
+        <DirectorTailframeReviewCard
+          v-for="item in pendingDirectorTailframeReviews"
+          :key="item.item_id"
+          :session-id="data.session_id"
+          :item="item"
+          :artifact="tailframePromptArtifactFor(item.segment_index)"
           @resolved="invalidateSnapshot()"
         />
         <ReviewTab

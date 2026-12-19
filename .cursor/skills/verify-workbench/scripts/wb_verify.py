@@ -784,6 +784,14 @@ _REVIEW_SELECTORS: dict[str, dict[str, str]] = {
         "textarea": "#firstframe-revision-text",
         "revise_submit": "提交意见并重出本段",
     },
+    # fl2v 段尾帧词审批卡（#452 / #430）：与段首帧词卡同形，卡面与按钮文案由
+    # ``DirectorTailframeReviewCard.vue`` 一处给出；helper 只做点击与截图。
+    "director_tailframe_review": {
+        "section": "section[data-director-tailframe-review]",
+        "approve_button": "通过",
+        "textarea": "#tailframe-revision-text",
+        "revise_submit": "提交意见并重出本段",
+    },
 }
 
 

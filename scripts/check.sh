@@ -277,6 +277,10 @@ FAST_TESTS=(
   # FL2VA 单帧定向重出接线（#422）：检查点两档触发面与续段合并面走真实/桩两条端到端
   # 路径（秒级假模型/假管线）——放行面慢一档就退化成全量才跑到（#370 同族）。
   tests/test_fl2va_single_frame_redo_422.py
+  # 整片根帧词改词入口（#452）：导演台 i2v/fl2v 与 base FL2VA/L2VA 的单帧重出矩阵、
+  # 真实/桩路径只换点名根文件、单帧变体拒绝另一帧、失败保留原根词与逐镜词——端到端
+  # 用例约数秒（假模型/假管线），漏挂则导演台根帧词入口回退只能在实跑时撞见。
+  tests/test_root_frame_prompt_revision_452.py
   # verify-workbench helper 证据轮次命名（retro 2026-12-17）：同名证据换 -r2/-r3
   # 不覆盖前一轮——纯函数毫秒级守卫，漏挂则旧证据被覆盖的老缺陷只能靠实跑撞见。
   tests/test_verify_workbench_helper.py

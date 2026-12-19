@@ -63,16 +63,16 @@ def test_free_stem_covers_artifact_text_and_meta_pair(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# 现行八路线审查卡选择器（#442，父 spec #437）
+# 现行八路线审查卡选择器（#442，父 spec #437；#452 补尾帧词卡）
 # ---------------------------------------------------------------------------
 # 为什么钉在这里：2026-12-18 八路线口径对齐时，手册与验收 skill 的矛盾点集中在
 # 「哪张审查卡是现行、哪张只属于旧会话」。helper 的 ``review`` 子命令只对前端
-# 确有卡片的四种审查工作：主流两卡（base 与导演台共用）、ref 的阶段 1 审查卡、
-# 导演台段首帧词审批卡。其中 ``stage1_review`` 是 ref 现行卡、不是旧链残留——
-# 它在统一链里只由 ref 路线挂出（``_finish_succeeded`` 回退到
-# ``ACTION_STAGE1_REVIEW``）。把这四张卡的存在钉成守卫，后续有人删卡或改名时
-# 会当场红，而不是等真实验收才发现走不通。期望值来自前端 ReviewTab 与各卡
-# 组件的实际选择器（独立真源），不从 helper 自身常量派生。
+# 确有卡片的五种审查工作：主流两卡（base 与导演台共用）、ref 的阶段 1 审查卡、
+# 导演台段首帧词审批卡与段尾帧词审批卡（#452 补位，不再只能用生产 API resolve）。
+# 其中 ``stage1_review`` 是 ref 现行卡、不是旧链残留——它在统一链里只由 ref 路线挂出
+# （``_finish_succeeded`` 回退到 ``ACTION_STAGE1_REVIEW``）。把这五张卡的存在钉成
+# 守卫，后续有人删卡或改名时会当场红，而不是等真实验收才发现走不通。期望值来自
+# 前端 ReviewTab 与各卡组件的实际选择器（独立真源），不从 helper 自身常量派生。
 REVIEW_CARD_SELECTORS = {
     "mainstream_shot_review": {
         "section": "section[data-mainstream-shot-review]",
@@ -99,20 +99,26 @@ REVIEW_CARD_SELECTORS = {
         "textarea": "#firstframe-revision-text",
         "revise_submit": "提交意见并重出本段",
     },
+    "director_tailframe_review": {
+        "section": "section[data-director-tailframe-review]",
+        "approve_button": "通过",
+        "textarea": "#tailframe-revision-text",
+        "revise_submit": "提交意见并重出本段",
+    },
 }
 
 
-def test_review_selectors_cover_the_four_live_review_cards():
-    """``review`` 子命令支持现行四卡；``director_tailframe_review`` 无前端卡不在内。
+def test_review_selectors_cover_the_five_live_review_cards():
+    """``review`` 子命令支持现行五卡；尾帧词审批卡（#452）已在 UI 有卡、不再只能 resolve。
 
-    这条守卫两个方向都要咬：删掉 ``stage1_review``（ref 现行卡）会红；
-    把无卡的 ``director_tailframe_review`` 塞进 ``review`` 也会红——它只能
-    走 ``resolve``，混进来会让验收报告冒充界面已验。
+    这条守卫两个方向都要咬：删掉 ``stage1_review``（ref 现行卡）或
+    ``director_tailframe_review``（#452 补的尾帧词卡）都会红；把无卡的待办塞进
+    ``review`` 也会红——它只能走 ``resolve``，混进来会让验收报告冒充界面已验。
     """
     helper = _load_helper()
     assert dict(helper._REVIEW_SELECTORS) == REVIEW_CARD_SELECTORS
     assert "stage1_review" in helper._REVIEW_SELECTORS
-    assert "director_tailframe_review" not in helper._REVIEW_SELECTORS
+    assert "director_tailframe_review" in helper._REVIEW_SELECTORS
 
 
 # ---------------------------------------------------------------------------
@@ -224,4 +230,38 @@ def test_verify_workbench_docs_pin_zero_asset_start_and_stage2_timing():
             line for line in docs["README.md"].splitlines()
             if feature in line)
         assert line.index("阶段 2 规划") < line.index("开场首帧"), line
+
+
+def test_verify_workbench_docs_state_tailframe_card_and_root_frame_redo_live():
+    """#452：尾帧词审批有界面卡、整片根帧词有改词入口；旧「无卡/无入口」残句不得回潮。"""
+    docs = {path.name: path.read_text(encoding="utf-8")
+            for path in _verify_skill_feature_docs()}
+    fl2v = docs["director-fl2v.md"]
+    i2v = docs["director-i2v.md"]
+    manual = WORKBENCH_MANUAL.read_text(encoding="utf-8")
+    context = (ROOT / "CONTEXT.md").read_text(encoding="utf-8")
+
+    # 五张审查卡：skill 的 review 枚举与 fl2v 的实际界面卡选择器/文案必须同步。
+    assert "director_tailframe_review>" in docs["SKILL.md"]
+    assert "section[data-director-tailframe-review]" in fl2v
+    assert "#tailframe-revision-text" in fl2v
+    assert "提交意见并重出本段" in fl2v
+    assert "DirectorTailframeReviewCard.vue" in manual
+    # 根帧词改词入口：fl2v 双帧、i2v 仅首帧，均走终审卡单帧重出；手册明写路线矩阵来源。
+    assert "首帧重出：" in fl2v and "尾帧重出：" in fl2v
+    assert "first-frame-prompt.md" in i2v and "首帧重出" in i2v
+    assert "root_frame_redo_frames" in manual
+    # 旧缺口口径不能回到现行手册/配方/CONTEXT（研究文档属历史记录，不在本守卫范围）。
+    stale_phrases = (
+        "前端无卡", "前端尚无卡", "前端暂无卡", "无改词/重出入口",
+        "根词无入口", "唯一无前端卡", "唯一无卡",
+    )
+    for name, text in (
+        ("director-fl2v.md", fl2v),
+        ("director-i2v.md", i2v),
+        ("workbench.md", manual),
+        ("CONTEXT.md", context),
+    ):
+        for stale in stale_phrases:
+            assert stale not in text, f"{name} 仍残留旧缺口口径：{stale}"
 

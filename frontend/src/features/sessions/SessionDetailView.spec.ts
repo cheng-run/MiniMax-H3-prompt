@@ -1825,6 +1825,123 @@ describe('SessionDetailView i2v 多段待办卡（#386）', () => {
   })
 })
 
+// 导演台 fl2v（#452）：有尾帧槽的段逐段挂 `director_tailframe_review` 审批卡，
+// 可能同时多条；每张卡都要显示本段尾帧词正文并有通过/修订入口。
+describe('SessionDetailView 导演台 fl2v 尾帧词审批卡（#452）', () => {
+  it('同时挂出的尾帧词审批卡全部渲染，显示本段正文与「等待你操作」提示', async () => {
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(
+          makeDetail({
+            mode: 'director',
+            status: 'awaiting_human',
+            brief: {
+              ...makeDetail().brief,
+              mode: 'director',
+              director_mode: 'fl2v',
+              duration: 14,
+            },
+            artifacts: [
+              {
+                artifact_id: 'sess-1/director/tailframe-02.md',
+                name: 'director/tailframe-02.md',
+                kind: 'director_tailframe_prompt',
+                bytes: 128,
+                created_at: '2026-12-19T00:00:00Z',
+              },
+              {
+                artifact_id: 'sess-1/director/tailframe-03.md',
+                name: 'director/tailframe-03.md',
+                kind: 'director_tailframe_prompt',
+                bytes: 128,
+                created_at: '2026-12-19T00:00:00Z',
+              },
+            ],
+            action_items: [
+              {
+                item_id: 'item-tf-review-2',
+                kind: 'director_tailframe_review',
+                status: 'pending',
+                created_at: '2026-12-19T00:00:00Z',
+                resolved_at: '',
+                reason: '段尾帧词批准门未通过：本段尾帧词未经人批准。',
+                segment_index: 2,
+              },
+              {
+                item_id: 'item-tf-review-3',
+                kind: 'director_tailframe_review',
+                status: 'pending',
+                created_at: '2026-12-19T00:00:00Z',
+                resolved_at: '',
+                reason: '段尾帧词批准门未通过：本段尾帧词未经人批准。',
+                segment_index: 3,
+              },
+            ],
+          }),
+        ),
+      ),
+      http.get(/\/api\/v1\/artifacts\/.+\/content$/, () =>
+        HttpResponse.text('尾帧词：雨夜街口尽头，她站在旧楼门前回望。', {
+          headers: { 'Content-Type': 'text/plain' },
+        }),
+      ),
+    )
+    const { wrapper } = await mountDetail(makeStreamFetch())
+    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
+    await settle()
+
+    const reviewCards = wrapper.findAll('[data-director-tailframe-review]')
+    expect(reviewCards).toHaveLength(2)
+    expect(reviewCards[0].text()).toContain('第 2 段的段尾帧词')
+    expect(reviewCards[0].text()).toContain('旧楼门前回望')
+    expect(reviewCards[1].text()).toContain('第 3 段的段尾帧词')
+    expect(wrapper.text()).toContain('审批第 2 段段尾帧词')
+  })
+})
+
+// 整片根帧词改词入口（#452）：导演台 fl2v 的 `brief.variant` 是服务端固定的
+// T2VA 占位（ADR 0024），父组件必须把 director_mode 递给终审卡，否则提示不出现、
+// 用户在界面上看不到根帧词改词写法。
+describe('SessionDetailView 导演台根帧词改词提示（#452）', () => {
+  it('fl2v 词终审卡显示双帧重出写法提示（即使 variant 是 T2VA 占位）', async () => {
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(
+          makeDetail({
+            mode: 'director',
+            status: 'awaiting_human',
+            brief: {
+              ...makeDetail().brief,
+              mode: 'director',
+              variant: 'T2VA',
+              director_mode: 'fl2v',
+              duration: 14,
+            },
+            action_items: [
+              {
+                item_id: 'item-prompt-review',
+                kind: 'mainstream_prompt_review',
+                status: 'pending',
+                created_at: '2026-12-19T00:00:00Z',
+                resolved_at: '',
+                reason: 'QC POST（词终审）：通过',
+              },
+            ],
+          }),
+        ),
+      ),
+    )
+    const { wrapper } = await mountDetail(makeStreamFetch())
+    await wrapper.findAll('[role="tab"]')[1]!.trigger('click')
+    await settle()
+
+    const hint = wrapper.find('[data-mainstream-prompt-review] [data-frame-redo-hint]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('首帧重出')
+    expect(hint.text()).toContain('尾帧重出')
+  })
+})
+
 // 会话删除（#391 / spec #388）：入口在页眉状态行右端，运行中禁用；成功回列表，
 // 失败留在原页并显示问题详情。确认块本体与列表页共用（另有组件级用例）。
 describe('SessionDetailView 会话删除', () => {

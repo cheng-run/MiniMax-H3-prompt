@@ -4,8 +4,9 @@
 1. ``merge_single_frame_rerun`` 只换点名一侧的帧元组、另一侧元组对象引用不变（结构保证
    「另一帧逐字不动」，不是拷贝后比对）；构造校验照常运行，新侧锚点对不上时由
    ``validate_fl2va_bundle`` 判出（合并函数不吞）。
-2. 非 FL2VA（I2VA 单帧变体）没有「另一帧不动」可言——在合并口拒绝，文案点名「单帧」；
-   ``frame_name`` 不在 first/last 两档同样在合并口拒绝。
+2. 单帧变体（I2VA 仅首帧／L2VA 仅尾帧）只认自己那一帧（#452 放宽自只认 FL2VA：
+   导演台 i2v 的根首帧词、base L2VA 的根尾帧词走同一合并口）；点名该变体不存在的帧
+   与未知/非帧变体在合并口拒绝，文案点名「单帧」。
 3. ``classify_frame_redo`` 是点名归属的唯一判据（续段执行与前端提示都从这里取）：
    「重出/重掷/重做」类动词 + 单一帧名（中文标签或 first/last、英文大小写不敏感）才
    返回帧名；只点名帧不带重出动词、两帧同现、空文本一律 ``None``。
@@ -81,10 +82,34 @@ def test_merge_replaces_only_last_and_keeps_first_object():
     assert validate_fl2va_bundle(result, duration=5) == []
 
 
-def test_merge_refuses_non_fl2va_bundle():
-    """I2VA 单帧变体没有「另一帧不动」可言 → 在合并口拒（文案点名单帧定向重出）。"""
+def test_merge_i2va_replaces_first_and_refuses_last():
+    """#452：I2VA 单帧变体只认首帧——首帧可合并、尾帧点名在合并口拒。"""
     bundle = _bundle("I2VA", first=("first",), last=())
-    fresh = _bundle()
+    fresh = _bundle("I2VA", first=("first",), last=())
+    fresh_first = (_row("first", "Three adventurers raise mugs inside a medieval tavern interior."),)
+    fresh = FL2VAPromptBundle(
+        scene_anchor="medieval tavern interior", first=fresh_first, last=(),
+        continuity_constraints=("Keep the same characters.",), variant="I2VA")
+    result = merge_single_frame_rerun(bundle, "first", fresh)
+    assert result.first is fresh.first
+    assert result.last == ()
+    assert result.variant == "I2VA"
+    with pytest.raises(ValueError, match="单帧"):
+        merge_single_frame_rerun(bundle, "last", fresh)
+
+
+def test_merge_l2va_replaces_last_and_refuses_first():
+    """#452：L2VA 单帧变体只认尾帧——上次可合并、首帧点名在合并口拒。"""
+    bundle = _bundle("L2VA", first=(), last=("last",))
+    fresh_last = (
+        _row("last", "Three adventurers raise mugs inside a medieval tavern interior."),)
+    fresh = FL2VAPromptBundle(
+        scene_anchor="medieval tavern interior", first=(), last=fresh_last,
+        continuity_constraints=("Keep the same characters.",), variant="L2VA")
+    result = merge_single_frame_rerun(bundle, "last", fresh)
+    assert result.last is fresh.last
+    assert result.first == ()
+    assert result.variant == "L2VA"
     with pytest.raises(ValueError, match="单帧"):
         merge_single_frame_rerun(bundle, "first", fresh)
 

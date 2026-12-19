@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import {
   ApiError,
@@ -26,16 +26,66 @@ const props = defineProps<{
   // 逐镜词产物（shots/shot-NN.md）：只认 kind=per_shot_prompt，顺序由父组件按
   // 产物名排好；一张没登记时只显示状态行，卡仍留在（approve/revise 入口不消失）。
   artifacts: ArtifactInfo[]
-  // 会话变体（#422）：由父组件从 ``data.brief.variant`` 传入——卡本身不另读会话
-  // 快照。「另一帧不动」只对 FL2VA 双帧会话有定义，非 FL2VA 时界面不该教用户写
-  // 单帧点名（后端也会同口径拒），所以父组件把变体递进来让说明行能按变体分流。
+  // 会话变体与导演台模式（#422 / #452）：由父组件从 ``data.brief`` 传入——卡本身
+  // 不另读会话快照。整片根帧词改词入口的可用帧按**路线**判断：导演台的
+  // ``variant`` 是服务端固定的 T2VA 占位（ADR 0024），照读它会漏掉 i2v/fl2v 的
+  // 根帧词改词提示；base FL2VA/L2VA 则仍按变体判（base I2VA 走逐镜首帧词，无根词）。
   variant?: string
+  directorMode?: string
 }>()
 
-// 单帧定向重出只归 FL2VA 双帧会话（#422）：变体口径与后端决议侧同一把尺
-// （``str(variant).upper() === 'FL2VA'``），界面不另抄一遍大小写以外的判据。
-const isDualFrame = (variant: string | undefined): boolean =>
-  (variant ?? '').trim().toUpperCase() === 'FL2VA'
+type RootFrameRedo = 'first' | 'last'
+
+// 与后端 ``brief_parser.root_frame_redo_frames`` 同一份矩阵（#452）：
+// 导演台 fl2v=首尾两帧、i2v=仅首帧，t2v/r2v 无根帧词；base 仅 FL2VA（双帧）与
+// L2VA（仅尾帧）有根帧词，I2VA/T2VA 与 ref 没有。这里返回提示用的帧列表，不另造
+// 第三套判定。
+function rootFrameRedoFrames(
+  variant: string | undefined,
+  directorMode: string | undefined,
+): RootFrameRedo[] {
+  const mode = (directorMode ?? '').trim().toLowerCase()
+  if (mode === 'fl2v') {
+    return ['first', 'last']
+  }
+  if (mode === 'i2v') {
+    return ['first']
+  }
+  if (mode === 't2v' || mode === 'r2v') {
+    return []
+  }
+  const normalized = (variant ?? '').trim().toUpperCase()
+  if (normalized === 'FL2VA') {
+    return ['first', 'last']
+  }
+  if (normalized === 'L2VA') {
+    return ['last']
+  }
+  return []
+}
+
+const frameRedoHint = computed<string | null>(() => {
+  const frames = rootFrameRedoFrames(props.variant, props.directorMode)
+  if (frames.length === 2) {
+    return (
+      '单帧定向重出：意见写「首帧重出：…」或「尾帧重出：…」时只重那一帧、另一帧原文不动；' +
+      '同轮只许一帧，双帧都要改请走画面层整包修订。'
+    )
+  }
+  if (frames.length === 1 && frames[0] === 'first') {
+    return (
+      '单帧定向重出：意见写「首帧重出：…」时只重整片根首帧词（first-frame-prompt.md）、' +
+      '不重写逐镜词；本路线没有尾帧根词，同轮只许一帧。'
+    )
+  }
+  if (frames.length === 1 && frames[0] === 'last') {
+    return (
+      '单帧定向重出：意见写「尾帧重出：…」时只重整片根尾帧词（last-frame-prompt.md）、' +
+      '不重写逐镜词；本路线没有首帧根词，同轮只许一帧。'
+    )
+  }
+  return null
+})
 
 const emit = defineEmits<{ resolved: [] }>()
 
@@ -196,14 +246,14 @@ async function submitRevision(): Promise<void> {
         <p v-if="revisionError" id="mainstream-prompt-revision-error" class="field-error">
           {{ revisionError }}
         </p>
-        <!-- 两档触发面（#422）：同一文本框、同一次 revise 提交，后端决议侧按
+        <!-- 两档触发面（#422 / #452）：同一文本框、同一次 revise 提交，后端决议侧按
              classify_frame_redo 分流——写「首帧重出/尾帧重出」走帧节点单帧重出
-             （只换那一帧、另一帧逐字不动），写「第 N 镜：…」走点名镜返工并失效
-             下游。入口文案必须在提交前把两档的触发事实与级联范围分清，用户
-             写错档时服务端文案才能点名是哪一档（同条同点两档会被拒）。 -->
-        <p v-if="isDualFrame(variant)" class="muted revision-hint" data-frame-redo-hint>
-          单帧定向重出：意见写「首帧重出：…」或「尾帧重出：…」时只重那一帧、另一帧原文不动；
-          同轮只许一帧，双帧都要改请走画面层整包修订。
+             （只换那一帧、另一帧逐字不动；#452 起 base FL2VA/L2VA 与导演台
+             i2v/fl2v 的整片根帧词都走这条，可用帧按路线分流），写「第 N 镜：…」
+             走点名镜返工并失效下游。入口文案必须在提交前把两档的触发事实与级联
+             范围分清，用户写错档时服务端文案才能点名是哪一档（同条同点两档会被拒）。 -->
+        <p v-if="frameRedoHint" class="muted revision-hint" data-frame-redo-hint>
+          {{ frameRedoHint }}
         </p>
         <p class="muted revision-hint" data-shot-rework-hint>
           点名镜返工：意见写「第 N 镜：…」只重被点名的镜，本段之后各段的结论会回「待写词」

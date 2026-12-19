@@ -332,7 +332,7 @@
 | 切镜段首帧词审批 | 待办 `director_firstframe_review`（可同时多条） | 词审批关口：approve 不调模型、挂本段 `director_segment_image`（并满足运动词起点门）；revise 只收 `layer=frame` 的意见，`_run_director_firstframe_redo` 重出**本段**词后重挂同卡；不级联、不删已交图、不重写段词 |
 | 交段首图 | 待办 `director_segment_image` | 载荷 `asset_id` + `decision=submit_segment_image`；落 `director/assets/NN/start.*` 并记首帧词 sidecar |
 | 打包 | job `pack` | zip 与逐段简报齐了才通过；缺件回 `packing` 补 |
-| 尾帧词审批 | 待办 `director_tailframe_review`（仅 fl2v 有尾帧槽的段；**前端尚无卡，只能生产 API resolve**） | 尾帧词 `director/tailframe-NN.md`（kind `director_tailframe_prompt`）；approve＝挂本段 `segment_video`；revise 只收 `layer=frame`，`_execute_director_tailframe_redo` 重出后重挂同卡。`ending` 段若已有作者给的全片尾帧则不写尾帧词 |
+| 尾帧词审批 | 待办 `director_tailframe_review`（仅 fl2v 有尾帧槽的段；**前端有卡**：`DirectorTailframeReviewCard.vue` / `section[data-director-tailframe-review]`，五张审查卡之一） | 尾帧词 `director/tailframe-NN.md`（kind `director_tailframe_prompt`）；approve＝挂本段 `segment_video`；revise 只收 `layer=frame`，`_execute_director_tailframe_redo` 重出后重挂同卡。`ending` 段若已有作者给的全片尾帧则不写尾帧词 |
 | 段视频回交 | 待办 `segment_video` | **同步** `cache.actual_frames` + `companion.judge_video_evidence`；读不出 422 `video_unreadable`，判不过 422 `frame_mismatch`；有尾帧槽的段须先过尾帧词审批 |
 | 慢收尾 | job `segment` | `ledger.log_director_output` 追加 `event=output`；段转 `passed`，接下一段 / 全部通过后挂 `director_delivery` |
 
@@ -383,17 +383,25 @@ i2v 规划出 N≥2 段时，第 2..N 段是 `hard_cut`、各自需要一张起�
 - **段首帧词 `director/firstframe-NN.md`**：只对存在该词的段（i2v `index>1 hard_cut` / fl2v
   `index>1 camera_cut`）在 `director_firstframe_review` 卡上提 `layer=frame` 意见 revise；
   approve 不重写，revise 只重出本段词并重挂同卡，不级联。
-- **段尾帧词 `director/tailframe-NN.md`**：同上，`director_tailframe_review` 卡（**前端无卡**，
-  走生产 API resolve，`layer=frame`）重出并重挂；不级联。
+- **段尾帧词 `director/tailframe-NN.md`**：同上，`director_tailframe_review` 界面卡
+  （`DirectorTailframeReviewCard.vue`，与段首帧词卡同形；`wb_verify.py review` 已覆盖五张
+  现行审查卡）上提 `layer=frame` 意见重出并重挂；不级联。直接走生产 API `resolve` 时须显式
+  `--layer 只改画面`（默认「剧情分镜」会被拒）。
 - **段运动词 `director/segment-NN.md`**：无独立改词卡；只对已通过段
   `POST /sessions/{id}/segments/{index}/reopen`（非 passed 409 `SegmentNotPassed`；base 409
   `segment_resubmit_unsupported`）：**空 feedback** → 级联重跑（i2v 只废本段，fl2v/r2v 第 N..末）；
   **带 feedback** → `JOB_KIND_DIRECTOR_REWRITE`（`_run_director_rewrite`）改词、强制重打导演包，
   成功后才作废通过行/删缓存/记 rewrite 账，失败回滚保持 passed。前端已通过段 `SegmentCard`
   有「换一段」+ feedback 输入。
-- **整片根 `first-frame-prompt.md` / `last-frame-prompt.md`**：当前工作台**没有改词/重出入口**
-  （静态读码；未实跑验证）；`classify_frame_redo` 只认 base FL2VA，`director_start_image`
-  拒 `revisions`。不满意只能回阶段 1 重跑或新建会话（执行前需确认）。
+- **整片根 `first-frame-prompt.md` / `last-frame-prompt.md`**：**有单帧重出/改词入口**（#452）：
+  在词终审卡 `mainstream_prompt_review` revise 写「首帧重出：…」或「尾帧重出：…」（卡片
+  自动按 `layer=frame` 提交，也只用 `review --kind mainstream_prompt_review --action revise --text ...`；
+  同轮只许一帧、两帧都要改走画面层整包修订）。后端决议门按 `brief_parser.root_frame_redo_frames`
+  路线矩阵放行：base FL2VA 首尾双帧、base L2VA 仅尾帧、导演台 fl2v 首尾双帧、i2v 仅首帧；
+  base T2VA/I2VA、导演台 t2v/r2v 与 ref 没有根帧词可重出（i2v 写「尾帧重出」等不合路线的帧在
+  决议入口 422）。重出只跑帧节点并换取点名根文件，另一根文件与逐镜词 `shots/shot-NN.md` 逐字节
+  不动；失败不落半成品、原根词与逐镜词保持原样（job/session 按既有失败收口）。`director_start_image`
+  仍拒 `revisions`——根帧词改词不在开场首帧卡上。
 
 **旧链 D6 验收器已退役（#443 / #444，不作现行流程配方）**：旧 base 长片的两阶段脚本流程
 （`--prepare` / `--submit-dir`）与旧 base 长片 E2E 都属已删旧链，历史证据落 `output/accept-d6/`；
