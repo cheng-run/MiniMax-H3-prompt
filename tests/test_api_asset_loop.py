@@ -91,7 +91,12 @@ def _stage1_state(prompts: dict[str, str],
         entries.append(entry)
     return {
         "script": "分场剧本：橘猫蹲在窗台，台灯亮着。",
-        "shot_table": "[Shot 1] At 00:00.000, a medium shot of the cat by the lamp.",
+        # 动作门要求镜头行有动作词（2026-12-19 起镜头审批按当前镜头表重算
+        # PRE）；原桩行「cat by the lamp」纯静态，会先被 missing_action 拦在
+        # 镜头审，到不了本用例要测的「两卡批完直达 completed」。
+        "shot_table": (
+            "[Shot 1] At 00:00.000, a medium shot of the cat walking past "
+            "the lamp."),
         "character_image_prompts": entries,
     }
 
