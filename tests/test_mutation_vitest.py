@@ -64,3 +64,44 @@ def test_missing_node_or_frontend_deps_skips(monkeypatch):
 
     with pytest.raises(module.MutationSkipped):
         module._run_vitest(("src/anything.spec.ts",))
+
+
+# ---------------------------------------------------------------------------
+# 非断言失败不算「杀死」（#437 retro）
+# ---------------------------------------------------------------------------
+
+def test_pytest_collection_error_is_invalid_not_killed():
+    """pytest 退出码 2（收集/用法错误）说明用例根本没跑起来，不是断言变红。"""
+    module = _load()
+    killed, note = module.classify_mutation_result("pytest", 2, "Interrupted: 1 error during collection")
+    assert killed is False
+    assert "变异无效" in note
+
+
+def test_pytest_assertion_failure_is_killed():
+    module = _load()
+    killed, note = module.classify_mutation_result("pytest", 1, "1 failed")
+    assert killed is True
+    assert "杀死" in note
+
+
+def test_vitest_compile_error_is_invalid_not_killed():
+    """vitest 退出码 1 也可能是编译/转换失败（#`#` 注释写进 TS 的现场），不算杀死。"""
+    module = _load()
+    killed, note = module.classify_mutation_result(
+        "vitest", 1, "Transform failed with 1 error:\nSyntaxError: Unexpected token")
+    assert killed is False
+    assert "变异无效" in note
+
+
+def test_vitest_assertion_failure_is_killed():
+    module = _load()
+    killed, _ = module.classify_mutation_result("vitest", 1, "AssertionError: expected 2 to be 3")
+    assert killed is True
+
+
+def test_green_result_is_never_killed():
+    module = _load()
+    killed, note = module.classify_mutation_result("pytest", 0, "1 passed")
+    assert killed is False
+    assert "守卫是摆设" in note

@@ -72,6 +72,91 @@ def _free_stem(evidence_dir: Path, base: str, tails: tuple[str, ...]) -> str:
         round_no += 1
 
 
+def wait_timeout_hint(status: str) -> str:
+    """wait 超时提示（#437 retro）：慢模型下超时≠失败，会话可能还在跑。
+
+    2026-12-19 fl2v-r2 免费模型实测：首个 ``wait --timeout 1800`` 超时返回 FAIL，
+    会话实际仍 running，却让人误以为失败去查错。这里显式告诉调用方可以再 wait。
+    """
+    if status in ("running", "awaiting_human"):
+        return "；会话仍在跑，可再 wait（不要重启或重建）"
+    return ""
+
+
+def evidence_stem(evidence_dir: Path, prefix: str) -> str:
+    """带时间戳的证据名走 ``_free_stem``（#437 retro）：同一秒两次上传不再互相覆盖。
+
+    2026-12-19 fl2v-r2 实测：连续上传成片与最终包落在同一秒，``upload-<short>-<stamp>.json``
+    后一份把前一份覆盖，成片回执丢失。
+    """
+    return _free_stem(evidence_dir, f"{prefix}-{_stamp()}", (".json",))
+
+
+def classify_llm_probe(status_code: int | None, body: str) -> tuple[bool, str]:
+    """doctor 最小模型探测的判定（#437 retro）：提前暴露 429 周限额/鉴权失败。
+
+    2026-12-19 首个 fl2v run 跑到阶段 1 才撞周限额 429（``You've reached your weekly
+    usage limit...``），一轮真实环境白起。探测只发 max_tokens=1 的最小请求，结果
+    按状态码归类；错误正文只截前 160 字（凭证/内部细节不落盘——正文里通常只有
+    用量提示）。
+    """
+    if status_code is None:
+        return False, f"请求异常：{body[:160]}"
+    if status_code == 200:
+        return True, "status=200"
+    if status_code == 429:
+        return False, f"429 限流/额度：{body[:160]}"
+    return False, f"status={status_code} {body[:160]}"
+
+
+def _llm_probe_target(config_path: Path, env_path: Path) -> dict[str, str] | None:
+    """从生效配置与 .env 读最小探测所需的 endpoint/model/key（不打印 key）。"""
+    try:
+        import yaml
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001
+        return None
+    primary = ((cfg.get("models") or {}).get("primary") or {})
+    base_url = str(primary.get("base_url") or "").rstrip("/")
+    model = str(primary.get("model") or "")
+    key_env = str(primary.get("api_key_env") or "")
+    if not (base_url and model and key_env):
+        return None
+    key = os.environ.get(key_env, "")
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            name, _, value = stripped.partition("=")
+            if name.strip() == key_env:
+                key = value.strip().strip('"').strip("'")
+                break
+    except OSError:
+        pass
+    if not key:
+        return None
+    return {"base_url": base_url, "model": model, "api_key": key}
+
+
+def run_llm_probe(target: dict[str, str]) -> tuple[bool, str]:
+    """发一次 max_tokens=1 的最小 chat 请求；异常按失败归类不抛。"""
+    try:
+        with httpx.Client(timeout=30.0) as probe:
+            response = probe.post(
+                f"{target['base_url']}/chat/completions",
+                headers={"Authorization": f"Bearer {target['api_key']}"},
+                json={"model": target["model"],
+                      "messages": [{"role": "user", "content": "ping"}],
+                      "max_tokens": 1})
+        return classify_llm_probe(response.status_code, response.text)
+    except Exception as exc:  # noqa: BLE001
+        return classify_llm_probe(None, f"{type(exc).__name__}: {exc}")
+
+
 def _enc_path(identifier: str) -> str:
     """逐段 URL-encode：会话/产物 id 里带中文与斜杠，与前端 encodeSessionPath 一致。"""
     return "/".join(urllib.parse.quote(part, safe="") for part in str(identifier).split("/"))
@@ -516,6 +601,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 add("auth-api-200", False, "没有令牌")
         except Exception as exc:  # noqa: BLE001
             add("auth", False, f"{type(exc).__name__}: {exc}")
+        # 最小模型探测（#437 retro）：起跑前就暴露 429 周限额/鉴权/端点错，
+        # 而不是等阶段 1 跑了半小时才炸（2026-12-19 fl2v 首个 run 的 429 现场）。
+        target = _llm_probe_target(target_config, Path(state["config"]["env_path"]))
+        if target is None:
+            add("llm-probe", False, "配置缺 base_url/model/api_key_env 或 key 未设置")
+        else:
+            probe_ok, probe_detail = run_llm_probe(target)
+            add("llm-probe", probe_ok, f"model={target['model']} {probe_detail}")
     finally:
         client.close()
     _write_json(_evidence_dir(args.run_id) / "doctor.json", {
@@ -733,7 +826,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
         })
         if not reached:
             print(f"[wait] FAIL 未达到条件：status={status} "
-                  f"pending={[i.get('kind') for i in pending]}")
+                  f"pending={[i.get('kind') for i in pending]}"
+                  f"{wait_timeout_hint(status)}")
             return 1
         print(f"[wait] PASS status={status} pending={[i.get('kind') for i in pending]}")
         return 0
@@ -917,7 +1011,7 @@ def cmd_upload_asset(args: argparse.Namespace) -> int:
             print(f"[upload-asset] FAIL：HTTP {response.status_code} {response.text[:500]}")
             return 1
         receipt = response.json()
-        name = f"upload-{_short(args.session)}-{_stamp()}.json"
+        name = f"{evidence_stem(Path(state['evidence_dir']), f'upload-{_short(args.session)}')}.json"
         _write_json(Path(state["evidence_dir"]) / name, {
             "at": _now_iso(), "session_id": args.session, "file": str(path),
             "bytes": path.stat().st_size, "sha256": _sha256(path),
@@ -981,7 +1075,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             payload = response.json()
         except Exception:  # noqa: BLE001
             payload = response.text[:2000]
-        receipt_name = f"resolve-{kind or 'item'}-{_stamp()}.json"
+        receipt_prefix = f"resolve-{kind or 'item'}"
+        receipt_name = f"{evidence_stem(Path(state['evidence_dir']), receipt_prefix)}.json"
         _write_json(Path(state["evidence_dir"]) / receipt_name, {
             "at": _now_iso(), "session_id": args.session, "kind": kind,
             "item_id": item_id, "request": body, "status": response.status_code,

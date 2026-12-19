@@ -34,9 +34,9 @@ Preconditions:
 .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py doctor --run-id "$RUN"
 ```
 
-- **创建并起跑**（`--duration 14` 更容易看到多段；画布必给）：
+- **创建并起跑**（要看到多段 `hard_cut` 双门必须 `--duration` >15s，如 24，并写多场题面——≤15s 会被判 `单段`；画布必给，画幅要与真实媒体一致否则成片核对 422）：
   ```bash
-  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode i2v --duration 14 --canvas-ratio 9:16 --canvas-size 720x1280
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode i2v --duration 24 --canvas-ratio 16:9 --canvas-size 1280x720 --plot "清晨的竹林石阶上，橘猫醒来伸懒腰；上午它穿过街道走进咖啡店的玻璃窗前坐下；傍晚回到竹林石阶，安静地望向镜头"
   ```
   期望 `[create] PASS session_id=...`，赋值给 `$SID`。
 - **两审查卡**：
@@ -99,7 +99,7 @@ Preconditions:
 - `director_segment_image` 的决议是 `--decision submit_segment_image --asset-id`（不是 `--start-asset-id`）；交的图不带语义名。段首帧图在盘上落到 `director/assets/NN/start.*` 的证据从 `evidence` 的 `manifest.json` 看。
 - `director_delivery` 必须同时带 `--video-asset-id`（成片）与 `--pack-asset-id`（最终包）；成片宽高、最终包 `timeline.json` 段数都有真实核对，随便造的媒体过不了。交付入口界面在「交付」tab（`#delivery-film-upload` / `#delivery-pack-upload` /「提交成片与最终包并归档」），`resolve` 走同一生产端点。
 - 没有 `director_tailframe_review`（i2v 不要求段尾帧词审批）；`stage1_review` 也不出现在导演台路线（导演台用两张主流卡）。
-- 真实规划决定段数；`--duration 14` 只是更容易出现多段，不保证。段数/时长/导出帧数以 `detail.segments` 与 `director/plan.json` 为准。
+- 真实规划决定段数；screenwriter 首行 `形式：` 由时长决定（≤15s 单段、15–60s 短叙事），`--duration 24` + 多场题面才可能出多段。段数/时长/导出帧数以 `detail.segments` 与 `director/plan.json` 为准。
 
 现行流程实跑记录（2026-12-19，run `20261219-director-i2v`，真实模型、主树分支 `integration/spec-437`、证据 `output/verify-workbench/20261219-director-i2v/evidence/` 49 个文件、cleanup PASS）：
 - 结果：**已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`，`--duration 9.4`）。launch/doctor PASS；两主流卡走界面：`#28 shot_review created → #30 approve`；`#40 prompt_review created`；**混形状 QC 假阳性现场（已由 #454 `0dcd39d` 修）**：`#42 revise` 提交的意见要求第 1 镜改三字段冒号节头并逐字引用 `film_lock.appearance` 全句——此时第 1 镜 Markdown 节头 `## ` 被判成 `shot` 形状，第 2/3 镜冒号三字段判成 `base_segment` 形状，整组按 `base_segment` 取锁定范围时 `_base_segment_lock_scope(shot1)` 得空串，误报 `identity_break`；真实首轮数据已钉为 `tests/fixtures/mixed_shape_454/director_i2v_first_round.json`，修复是逐镜按自身形状取锁定范围（`tests/test_mixed_shape_identity_break_454.py`）。修订后 `#52 prompt_review created → #54 approve`。

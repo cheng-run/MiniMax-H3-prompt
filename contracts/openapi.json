@@ -878,6 +878,13 @@
             "title": "Code",
             "type": "string"
           },
+          "director_modes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Director Modes",
+            "type": "array"
+          },
           "label": {
             "title": "Label",
             "type": "string"
@@ -905,7 +912,8 @@
           "chain",
           "children",
           "skip_when",
-          "per_segment"
+          "per_segment",
+          "director_modes"
         ],
         "title": "PipelineNodeOut",
         "type": "object"

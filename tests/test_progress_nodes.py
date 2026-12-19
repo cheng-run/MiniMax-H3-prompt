@@ -189,8 +189,12 @@ def test_asset_loop_progress_never_enters_the_node_total_denominator(tmp_path):
     ]
 
 
-def test_a_new_run_resets_the_completed_set(tmp_path):
-    """下一次开跑（job.started）把完成态集合清零：分母是这一次的应跑总数。"""
+def test_new_job_keeps_prior_states_and_latest_state_wins(tmp_path):
+    """跨 job 累计（#437 retro）：续段 job 不清零，同节点重跑时新状态覆盖旧状态。
+
+    原先 ``job.started`` 一开就把完成态清空，用户 2026-12-19 实跑 r2v 时在终审卡
+    上只剩「续段执行 已完成」、节点进度 ``1/0 · 0%``——阶段 1 明明早已跑完。
+    """
     store = _store(tmp_path)
     detail, _ = store.create(_brief(), fingerprint="body-1")
     session_id = detail.session_id
@@ -202,22 +206,39 @@ def test_a_new_run_resets_the_completed_set(tmp_path):
             EventDraft("job.progress",
                        _progress(node="producer", status="done",
                                  node_index=1, node_total=2), job_id="j1"),
+            EventDraft("job.progress",
+                       _progress(node="qc_pre", status="waiting_checkpoint",
+                                 node_index=2, node_total=2), job_id="j1"),
         ])
     store.record_events(
         session_id,
         events=[
-            EventDraft("job.started", {"kind": "advance"}, job_id="j2"),
+            EventDraft("job.started", {"kind": "mainstream_continue"}, job_id="j2"),
             EventDraft("job.progress",
-                       _progress(node="segment_plan", status="started",
-                                 stage="segmenting", node_index=1, node_total=1),
-                       job_id="j2"),
+                       _progress(node="mainstream_continue", status="done"), job_id="j2"),
         ])
 
     progress = store.get_session(session_id).progress
-    assert progress.total == 1
+    assert progress.total == 2, "续段 job 没有带 node_total，分母应保留上一次的应跑总数"
     assert [(node.code, node.state) for node in progress.nodes] == [
-        ("segment_plan", "started"),
+        ("producer", "done"),
+        # 新 job 开跑说明检查点卡已放行：等待检查点的格子记为 done，不永远挂着。
+        ("qc_pre", "done"),
+        ("mainstream_continue", "done"),
     ]
+
+    # 同一节点重跑（例如从 producer 截断重试）：started 覆盖旧 done，状态取最新一次。
+    store.record_events(
+        session_id,
+        events=[
+            EventDraft("job.started", {"kind": "advance"}, job_id="j3"),
+            EventDraft("job.progress",
+                       _progress(node="producer", status="started",
+                                 node_index=1, node_total=2), job_id="j3"),
+        ])
+    states = {node.code: node.state for node in store.get_session(session_id).progress.nodes}
+    assert states["producer"] == "started"
+    assert states["mainstream_continue"] == "done"
 
 
 def test_refresh_restores_the_completed_set_after_a_replay(tmp_path):

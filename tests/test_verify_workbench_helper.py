@@ -265,3 +265,61 @@ def test_verify_workbench_docs_state_tailframe_card_and_root_frame_redo_live():
         for stale in stale_phrases:
             assert stale not in text, f"{name} 仍残留旧缺口口径：{stale}"
 
+
+
+# ---------------------------------------------------------------------------
+# #437 retro：upload/resolve 同秒覆盖、wait 超时提示、doctor 模型探测
+# ---------------------------------------------------------------------------
+
+def test_upload_and_resolve_evidence_stems_never_overwrite_within_same_second(
+        tmp_path: Path, monkeypatch):
+    """同一秒两次上传/两笔 resolve 的证据 JSON 不得互相覆盖（走 _free_stem 轮次）。"""
+    helper = _load_helper()
+    monkeypatch.setattr(helper, "_stamp", lambda: "20261219T063200Z")
+
+    first = helper.evidence_stem(tmp_path, "upload-abcd1234")
+    (tmp_path / f"{first}.json").write_text("{}", encoding="utf-8")
+    second = helper.evidence_stem(tmp_path, "upload-abcd1234")
+
+    assert first == "upload-abcd1234-20261219T063200Z"
+    assert second == "upload-abcd1234-20261219T063200Z-r2"
+
+
+def test_wait_timeout_hint_tells_caller_the_session_is_still_running():
+    """wait 超时且会话仍 running 时必须提示「可再 wait」，不让人误判为失败。"""
+    helper = _load_helper()
+    assert "可再 wait" in helper.wait_timeout_hint("running")
+    assert "可再 wait" in helper.wait_timeout_hint("awaiting_human")
+    assert helper.wait_timeout_hint("failed") == ""
+
+
+def test_llm_probe_classifies_quota_and_auth_failures():
+    """doctor 最小模型探测：200 通过；429 周限额/401 鉴权失败当场点名。"""
+    helper = _load_helper()
+    assert helper.classify_llm_probe(200, "{}")[0] is True
+    ok429, note429 = helper.classify_llm_probe(429, "You've reached your weekly usage limit")
+    assert ok429 is False and "429" in note429
+    ok401, note401 = helper.classify_llm_probe(401, "invalid api key")
+    assert ok401 is False and "401" in note401
+    ok_exc, note_exc = helper.classify_llm_probe(None, "ConnectError: refused")
+    assert ok_exc is False and "ConnectError" in note_exc
+
+
+def test_llm_probe_target_reads_key_from_env_file(tmp_path: Path, monkeypatch):
+    """探测目标从生效配置 + .env 读：model/base_url 来自 yaml，key 来自 .env。"""
+    helper = _load_helper()
+    cfg = tmp_path / "agent.yaml"
+    cfg.write_text(
+        "models:\n  primary:\n    base_url: https://api.example.test/v1\n"
+        "    model: deepseek-flash\n    api_key_env: DEMO_API_KEY\n",
+        encoding="utf-8")
+    env = tmp_path / ".env"
+    env.write_text('DEMO_API_KEY="sk-demo"\n', encoding="utf-8")
+    monkeypatch.delenv("DEMO_API_KEY", raising=False)
+
+    target = helper._llm_probe_target(cfg, env)
+    assert target == {
+        "base_url": "https://api.example.test/v1",
+        "model": "deepseek-flash",
+        "api_key": "sk-demo",
+    }

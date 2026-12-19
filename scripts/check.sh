@@ -222,8 +222,12 @@ FAST_TESTS=(
   # 节点清单契约（#415 / spec #414 共享章）：链常量→清单覆盖、jobs 发出节点反查、
   # 前端不许手抄标签表三面——都是读源码/端点的秒级守卫，前端手抄表复活这里当场红。
   tests/test_node_manifest.py
+  # #437 retro：动作类契约与阶段 1 产物契约的旧断言曾在收尾全量才炸出 4 条
+  # （#450 改镜头表审 revise 语义后），两份合计实测约 10 秒，进快档当场红。
+  tests/test_api_action_items.py
+  tests/test_api_stage1_artifacts.py
   # 进度事件字段与完成态快照（#416 / spec #414 共享章）：事件面（新计数/三新状态）、
-  # 快照面（折叠投影＋job.started 清零＋重放补齐）、发射点（序号/总数现推自本次计划的
+  # 快照面（折叠投影＋跨 job 累计＋重放补齐）、发射点（序号/总数现推自本次计划的
   # 链、skipped/failed/waiting_checkpoint 真信号）三面都是走假管线的秒级守卫——
   # #418 切「所选链」后如果这里钉死链常量，这条当场红。
   tests/test_progress_nodes.py

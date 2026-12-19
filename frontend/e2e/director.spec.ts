@@ -471,6 +471,15 @@ test('导演台 r2v：零素材起跑 → 派生台账 → 素材循环（被拒
   await skipClarifications(page)
   await expect(page).toHaveURL(/\/sessions\/.+/)
 
+  // --- 节点面板按导演台生成模式过滤（#437 retro / 用户 2026-12-19 实跑当场指出）---
+  // r2v 不该出现首帧词/尾帧词那几格；r2v 自己的素材循环格必须在。
+  const nodePanel = page.getByTestId('node-steps')
+  await expect(nodePanel).toBeVisible({ timeout: 30_000 })
+  await expect(nodePanel).not.toContainText('首尾帧提示词')
+  await expect(nodePanel).not.toContainText('段首帧词')
+  await expect(nodePanel).not.toContainText('段尾帧词')
+  await expect(nodePanel.locator('[data-node="asset_write"]')).toHaveCount(1)
+
   // --- 素材分区：起跑前后都不该出现预上传框（旧方案已废弃）---
   await page.getByRole('tab', { name: '素材' }).click()
   await expect(page.locator('#asset-semantic-name')).toHaveCount(0)
@@ -489,6 +498,14 @@ test('导演台 r2v：零素材起跑 → 派生台账 → 素材循环（被拒
     timeout: 30_000,
   })
   await expect(page.getByRole('heading', { name: '提交开场首帧' })).toHaveCount(0)
+
+  // 跨 job 累计（#437 retro）：续段/素材循环 job 开跑后，阶段 1 跑完的格子仍显示已完成
+  // （旧口径每个 job.started 清零，面板只剩「续段执行」一格、进度 1/0 · 0%）。
+  await expect(nodePanel.locator('[data-node="producer"]')).toHaveAttribute('data-state', 'done')
+  await expect(nodePanel.locator('[data-node="mainstream_continue"]')).toHaveAttribute(
+    'data-state',
+    'done',
+  )
 
   // 第 1 件被拒 → 同一位置重开 → 重交通过 → 第 2 件自动出现。
   await page.locator('#asset-image-file').setInputFiles(r2vPng(21, 'cat-try-1.png'))

@@ -1082,6 +1082,8 @@ export interface components {
             children: string[];
             /** Code */
             code: string;
+            /** Director Modes */
+            director_modes: string[];
             /** Label */
             label: string;
             /** Modes */

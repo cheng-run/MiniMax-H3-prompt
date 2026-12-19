@@ -37,8 +37,10 @@ export interface NodeStep {
   code: string
   label: string
   state: NodeStepState
-  /** 并行组合节点的子项格（展开行）；非组合节点为空。子项状态只可能来自快照
-   * 里同代码名的记录——没有记录就是未开始，不从组合节点状态反推（那是假状态）。 */
+  /** 并行组合节点的子项格（展开行）；非组合节点为空。子项状态优先取快照里同代码名
+   * 的记录；没有记录且组合节点已是终态（done/skipped）时继承组合节点状态（#437 retro：
+   * 组合节点只发自己的进度事件、子项代码从不单独发，原先子项恒显「未开始」与父格
+   * 「已完成」打架——用户 2026-12-19 实跑截图可见 人物与场景设计已完成、人物设计未开始）。 */
   children: NodeStep[]
   /** 素材循环整档的「第几件／共几件」（#423）：只挂在素材循环那一格上，由台账
    * 现算（refs 的 Picture 行数＋pass 态行数），不进节点分母、也不进百分比。
@@ -603,15 +605,19 @@ function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
   // 完成态没有「当前步骤」：刷新时补发的最后一条 done 进度不能变成一句
   // 「当前：终检」挂在一个已经交付的会话上。
   const completed = input.status === 'completed'
-  // 逐节点六态（#417）：清单与快照现推；分母只取快照 total，分子的计数只数
-  // 快照里 done 的格子——前端不自算链长，也不拿清单长度当分母。
+  // 逐节点六态（#417 / #437 retro）：清单按路线与导演台生成模式过滤后现推。
+  // 分母/分子取自过滤后的格子（完成格数 ÷ 本会话适用的格子数）——原口径分母读
+  // 快照 total（那是「最近一次 run 计划长度」，跨 job 累计后与格子数对不上，终态
+  // 快照里只剩一个 job 的节点时显示过 `1/0 · 0%`）；清单契约本身就是适用节点的
+  // 唯一真源，按它计数不会另生一份链长。
   // 素材整档件数（#423）单独现算：只数台账 Picture 行（已放弃不算），只挂在
   // asset 链那一组格上，不进 nodeTotal/nodeDoneCount 的分母与分子。
-  const nodeSteps = buildNodeSteps(input.nodeManifest ?? [], input.snapshotProgress, input.refs)
-  const nodeTotal = input.snapshotProgress?.total ?? 0
-  const nodeDoneCount = (input.snapshotProgress?.nodes ?? []).filter(
-    (entry) => entry.state === 'done',
-  ).length
+  const nodeSteps = buildNodeSteps(input.nodeManifest ?? [], input.snapshotProgress, input.refs, {
+    route: input.route,
+    directorMode: input.directorMode,
+  })
+  const nodeTotal = nodeSteps.length
+  const nodeDoneCount = nodeSteps.filter((step) => step.state === 'done').length
   return {
     steps,
     nodeState: !completed ? nodeState : null,
@@ -815,25 +821,60 @@ function nodeRunStateOf(code: string, byCode: ReadonlyMap<string, string>): Node
   return state !== undefined && NODE_RUN_STATES.has(state) ? (state as NodeRunState) : 'pending'
 }
 
+/** 一条清单条目在该会话的路线/生成模式下是否可能出现（#437 retro）。
+ *
+ * 先按路线 ``modes`` 过滤（base/ref/director），导演台再按 ``director_modes`` 细分：
+ * 空数组＝四种导演台模式都列；非空＝只列其中的模式（r2v 不列首帧词/尾帧词，
+ * i2v/fl2v 不列素材循环）。判据来源是后端节点清单契约，前端不另抄一份模式表。 */
+function nodeApplies(node: PipelineNode, route?: string, directorMode?: string): boolean {
+  if (route && !node.modes.includes(route)) {
+    return false
+  }
+  const directorModes = node.director_modes ?? []
+  if (route === 'director' && directorModes.length > 0) {
+    return directorModes.includes((directorMode ?? '').toLowerCase())
+  }
+  return true
+}
+
+/** 按段号模板展开标签：``第 {n} 段写词`` + 2 → ``第 2 段写词``；无段号形态
+ * （阶段 2 整表写段事件不带后缀）去掉「第 {n} 段」前缀留「写词」，不留空段号。 */
+function segmentLabel(template: string, suffix: string | null): string {
+  if (suffix === null) {
+    return template.replace(/第\s*\{n\}\s*段/, '').trim() || template.replace('{n}', '').trim()
+  }
+  return template.replace('{n}', String(Number(suffix)))
+}
+
+export interface NodeStepScope {
+  /** 路线：base/ref/director；缺省时不做路线过滤（旧调用方/单测夹具）。 */
+  route?: string
+  /** 导演台生成模式：t2v/i2v/fl2v/r2v；缺省按空串参与 director_modes 过滤。 */
+  directorMode?: string
+}
+
 /**
- * 按节点清单与快照现推逐节点六态格（#417）。
+ * 按节点清单与快照现推逐节点六态格（#417 / #437 retro）。
  *
  * 清单来自契约 ``GET /api/v1/pipeline-nodes``（``PipelineNode[]``），顺序即展示
- * 顺序；状态只从快照 ``progress.nodes`` 取（code → state）。没有状态记录的格子
- * 显示「未开始」而不是消失——「没跑」和「忘跑」必须能分清（US6）。并行组合
- * 节点（``children`` 非空）展开子项格，子项状态同样只看快照里同代码名的记录。
+ * 顺序；先按路线与导演台生成模式过滤（不适用的节点不画，见 ``nodeApplies``），
+ * 状态只从快照 ``progress.nodes`` 取（code → state）。没有状态记录的格子显示
+ * 「未开始」而不是消失——「没跑」和「忘跑」必须能分清（US6）。并行组合节点
+ * （``children`` 非空）展开子项格；带段号模板按快照里实际出现的 ``-NN`` 代码展开。
  * 清单未加载（空表）时返回空表：没有清单就画不出格，前端不自建节点序表兜底。
  */
 export function buildNodeSteps(
   manifest: PipelineNode[],
   snapshot: SnapshotProgressView | null | undefined,
   refs: ReadonlyArray<{ kind: string; status: string }> = [],
+  scope: NodeStepScope = {},
 ): NodeStep[] {
   if (!manifest.length) {
     return []
   }
+  const entries = snapshot?.nodes ?? []
   const byCode = new Map<string, string>()
-  for (const entry of snapshot?.nodes ?? []) {
+  for (const entry of entries) {
     byCode.set(entry.code, entry.state)
   }
   const labelOf = (node: PipelineNode): string => node.label.replace('{n}', '')
@@ -850,26 +891,75 @@ export function buildNodeSteps(
   for (const node of manifest) {
     bySpecCode.set(node.code, node)
   }
-  return manifest.map((node) => {
-    const children: NodeStep[] = (node.children ?? []).map((childCode) => {
-      const childSpec = bySpecCode.get(childCode)
-      return {
-        code: childCode,
-        label: childSpec ? labelOf(childSpec) : childCode,
-        state: nodeRunStateOf(childCode, byCode),
-        children: [],
+  const applies = (node: PipelineNode): boolean =>
+    nodeApplies(node, scope.route, scope.directorMode)
+  const steps: NodeStep[] = []
+  for (const node of manifest) {
+    if (!applies(node)) {
+      continue
+    }
+    // 带段号节点（#437 retro）：清单给的是模板（如 director_finalize），真实事件带
+    // `-NN` 后缀（director_finalize-01）。按快照里实际出现的同前缀代码逐段展开；
+    // 一个都没出现且没有无后缀记录时整族不画——模板格「第 段收尾」不是可执行的格。
+    if (node.per_segment) {
+      const suffixed = entries.filter(
+        (entry) => entry.code.startsWith(`${node.code}-`) && /^[A-Za-z0-9_]+-\d+$/.test(entry.code),
+      )
+      if (suffixed.length > 0) {
+        for (const entry of suffixed) {
+          const suffix = entry.code.slice(node.code.length + 1)
+          steps.push({
+            code: entry.code,
+            label: segmentLabel(node.label, suffix),
+            state: nodeRunStateOf(entry.code, byCode),
+            children: [],
+          })
+        }
+        continue
       }
-    })
-    return {
+      if (!byCode.has(node.code)) {
+        continue
+      }
+      steps.push({
+        code: node.code,
+        label: segmentLabel(node.label, null),
+        state: nodeRunStateOf(node.code, byCode),
+        children: [],
+      })
+      continue
+    }
+    const state = nodeRunStateOf(node.code, byCode)
+    const children: NodeStep[] = (node.children ?? [])
+      .filter((childCode) => {
+        const childSpec = bySpecCode.get(childCode)
+        return !childSpec || applies(childSpec)
+      })
+      .map((childCode) => {
+        const childSpec = bySpecCode.get(childCode)
+        const own = byCode.get(childCode)
+        // 子项从不单发进度事件：组合节点已到终态而子项无记录时继承父格状态，
+        // 否则「人物与场景设计已完成」下面挂着三行「未开始」自相矛盾。
+        const inherited =
+          own === undefined && (state === 'done' || state === 'skipped') ? state : undefined
+        const childState = nodeRunStateOf(childCode, byCode)
+        return {
+          code: childCode,
+          label: childSpec ? labelOf(childSpec) : childCode,
+          state: inherited ?? childState,
+          children: [],
+        }
+      })
+    steps.push({
       code: node.code,
       label: labelOf(node),
-      state: nodeRunStateOf(node.code, byCode),
+      state,
       children,
       // 只挂在 asset 链那一组格上（清单 chain 字段是唯一判据）：件数是整档进度，
       // 不是节点进度的一部分，挂错链就会被进度条读成节点格的子计数。
       ...(node.chain === 'asset' ? { assetProgress } : {}),
-    }
-  })
+    })
+  }
+  return steps
 }
 
 /** 进度百分比（#417）：已完成 ÷ 应跑总数。分母只取快照 ``progress.total``，

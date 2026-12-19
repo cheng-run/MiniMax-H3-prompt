@@ -57,6 +57,7 @@
 | 加新环节后要跑**受影响的旧用例文件**并看耗时：接线变更会让旧用例开始走新路真发网络请求（信号＝CPU 时间远低于墙钟） | auto memory `wiring-change-makes-old-tests-hit-network`（#56：80s→145s） |
 | 给向导加新问答别动用例输入表**末尾**（会被上游队列菜单吃掉、把流程挪一步）；在 `fake_prompt` 里只对那道新题作答 | auto memory `wizard-new-step-breaks-old-tests`（#57：2.25s→249s） |
 | 工作树内跑测试先设 `PYTHONPATH=<工作树>\src` 再用主仓 `.venv`，否则测的是主树 | `AGENTS.md`「票据工作流」 |
+| 改 action kind / 路线分派 / 阶段 1 产物契约前，用 Grep 搜全部测试引用（含不在快档的文件）并随票同步断言 | #450 实测：改镜头表审 `revise` 语义后 `tests/test_api_action_items.py`、`tests/test_api_stage1_artifacts.py` 的 4 条旧断言收尾全量才红；两份已入 `FAST_TESTS`（#437 retro 2026-12-19） |
 | 已知的环境性失败一句话带过并点名失败项，不反复归因；已知项不再当新发现陈述 | 全局 `~/.claude/AGENTS.md`「测试基线的报告纪律」 |
 | 前端覆盖率 `include` 必须排除 `*.spec.ts`——测试文件跑一遍就 100% 行，混进去等于拿测试自身凑覆盖 | D1 #205：`vitest.config.ts` exclude `src/**/*.spec.ts` |
 

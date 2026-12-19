@@ -1016,17 +1016,28 @@ def apply_progress_events(
     """把一批事件折进进度完成态集合（``(节点状态表, 应跑总数)``）。
 
     写入侧（``mutate`` / ``record_events``）与重放侧（``_replay_snapshot``）共用这
-    一处折叠，避免两份口径：**``job.started`` 开新一次跑 → 清零**，``job.progress``
-    按节点名 upsert 状态（首次出现定次序，重复事件只改状态），``node_total`` 取最近
-    一次带值的事件。同一批事件重放两次与一次结果相同（upsert、绝对赋值），幂等靠这
-    两点而不是「只写一次」的调用方纪律。
+    一处折叠，避免两份口径：``job.progress`` 按节点名 upsert 状态（首次出现定次序，
+    重复事件只改状态），``node_total`` 取最近一次带值的事件。同一批事件重放两次与
+    一次结果相同（upsert、绝对赋值），幂等靠这两点而不是「只写一次」的调用方纪律。
+
+    **``job.started`` 不再清零（#437 retro 修正）**：原口径「开新一次跑就清空」把
+    「一次会话」误当成「一个 job」——现实里一个会话跨十几个 job（阶段 1 → 检查点
+    续跑 → 素材循环 → 阶段 2 → 段循环 → 交付），每个续段 job 一启动就把前面已跑完
+    的节点全抹成「未开始」：用户 2026-12-19 实跑 r2v 时，终审卡上只剩「续段执行
+    已完成」、节点进度显示 `1/0 · 0%`（证据截图
+    ``output/verify-workbench/20261219-director-r2v/evidence/
+    review-mainstream_prompt_review-approve-fac44328-before.png``）。改为跨 job 累计：
+    同一节点重跑时 ``started`` 覆盖旧 ``done``，状态永远是最新一次。此外
+    ``job.started`` 到达时把还挂着 ``waiting_checkpoint`` 的格子改记为 ``done``——
+    下一步能开跑说明那张检查点卡已裁定放行，节点本身的活早就干完了。
     """
     updated: list[dict[str, Any]] = [dict(entry) for entry in nodes]
     result_total = int(total)
     for event in events:
         if event.type == "job.started":
-            updated = []
-            result_total = 0
+            for entry in updated:
+                if entry.get("state") == "waiting_checkpoint":
+                    entry["state"] = "done"
             continue
         if event.type != "job.progress":
             continue

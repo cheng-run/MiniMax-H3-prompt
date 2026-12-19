@@ -15,6 +15,7 @@ function node(
     children: [],
     per_segment: false,
     skip_when: '',
+    director_modes: [],
     ...overrides,
   }
 }

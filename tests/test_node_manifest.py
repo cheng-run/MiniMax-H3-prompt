@@ -304,3 +304,47 @@ def test_handwritten_label_guard_reports_a_revived_table(tmp_path: Path) -> None
 
     hits = handwritten_label_hits(tmp_path / "frontend" / "src", ["producer"])
     assert len(hits) == 1 and "producer" in hits[0]
+
+
+# ---------------------------------------------------------------------------
+# 4. 导演台生成模式细分（#437 retro）：r2v 不列首帧/尾帧词，i2v/fl2v 不列素材循环
+# ---------------------------------------------------------------------------
+
+def test_director_modes_use_the_director_mode_vocabulary() -> None:
+    """``director_modes`` 空表=四模式共用；非空只许用导演台四模式词表。"""
+    known = {"t2v", "i2v", "fl2v", "r2v"}
+    for node in _manifest():
+        assert set(node["director_modes"]) <= known, (
+            f"{node['code']} 的 director_modes 不在导演台模式词表里：{node['director_modes']}")
+
+
+def test_r2v_never_lists_frame_prompt_nodes_but_keeps_asset_loop() -> None:
+    """r2v 节点面板不出现首帧/尾帧词（用户 2026-12-19 实跑当场指出），
+    但要保留 r2v 自己的素材循环与资产图提示词节点。"""
+    nodes = _by_code(_manifest())
+    frame_prompt_nodes = (
+        "fl2va_frame_prompts",
+        "director_firstframe_batch",
+        "director_firstframe",
+        "director_tailframe",
+    )
+    for code in frame_prompt_nodes:
+        dm = nodes[code]["director_modes"]
+        assert dm and "r2v" not in dm, f"{code} 不该对 r2v 列出（director_modes={dm}）"
+        assert "fl2v" in dm or code == "director_firstframe_batch", (
+            f"{code} 应在 fl2v 可见：{dm}")
+    for code in ("asset_write", "asset_proofread", "asset_replace", "parallel_image_prompts",
+                 "image_prompt_character", "image_prompt_prop", "image_prompt_scene",
+                 "reference_consistency"):
+        assert nodes[code]["director_modes"] == ["r2v"], (
+            f"{code} 只在导演台 r2v 出现，director_modes={nodes[code]['director_modes']}")
+    # 导演台共用的阶段 2/段循环/打包/交付节点四模式都列（空表=不限）。
+    for code in ("director_plan", "director_segment_write", "director_pack", "director_delivery"):
+        assert nodes[code]["director_modes"] == [], code
+
+
+def test_segment_loop_nodes_belong_to_ref_only() -> None:
+    """分段循环现行只走 ref；base 三档恒不进，面板不该永远挂四格未开始。"""
+    nodes = _by_code(_manifest())
+    for code in ("segment_plan", "segment_write", "segment_validate", "segment_assemble"):
+        assert nodes[code]["modes"] == ["ref"], f"{code} modes={nodes[code]['modes']}"

@@ -23,6 +23,7 @@ function node(
     children: [],
     skip_when: '',
     per_segment: false,
+    director_modes: [],
     ...overrides,
   }
 }
@@ -63,7 +64,7 @@ describe('buildNodeSteps：逐节点六态按清单与快照现推（#417）', (
     expect(byCode.get('storyboard')?.label).toBe('分镜')
   })
 
-  it('并行组合节点展开子项格，子项状态同样只看快照记录', () => {
+  it('并行组合节点展开子项格：有记录取记录，无记录且父格终端态时继承（#437 retro）', () => {
     const steps = buildNodeSteps(manifest, snapshot)
     const group = steps.find((step) => step.code === 'parallel_designers')!
 
@@ -72,7 +73,9 @@ describe('buildNodeSteps：逐节点六态按清单与快照现推（#417）', (
       'background_designer',
     ])
     expect(group.children[0]?.state).toBe('done')
-    expect(group.children[1]?.state).toBe('pending')
+    // background_designer 自身无快照记录，但组合节点已完成 → 继承「已完成」，
+    // 不再出现「人物与场景设计已完成、背景设计未开始」的自相矛盾。
+    expect(group.children[1]?.state).toBe('done')
   })
 
   it('清单未加载时为空表：没有清单就画不出格，不自建节点序表兜底', () => {
@@ -108,8 +111,8 @@ describe('buildNodeSteps：逐节点六态按清单与快照现推（#417）', (
   })
 })
 
-describe('buildProgress：逐节点字段只从快照取（#417）', () => {
-  it('nodeTotal 只读快照 total，nodeDoneCount 只数快照里的 done 格子', () => {
+describe('buildProgress：逐节点字段按过滤后的清单格现算（#417 / #437 retro）', () => {
+  it('nodeTotal/nodeDoneCount 数过滤后清单里的格子与其中 done 格', () => {
     const view = buildProgress({
       route: 'base',
       variant: 'T2VA',
@@ -127,9 +130,143 @@ describe('buildProgress：逐节点字段只从快照取（#417）', () => {
       now: Date.UTC(2026, 10, 14),
     })
 
-    expect(view.nodeTotal).toBe(4)
+    expect(view.nodeTotal).toBe(manifest.length)
     expect(view.nodeDoneCount).toBe(4)
     expect(view.nodeSteps?.length).toBe(manifest.length)
+  })
+})
+
+describe('buildNodeSteps：按路线与导演台生成模式过滤（#437 retro）', () => {
+  // 夹具覆盖 r2v 误列的那几族与 r2v 专属的素材族：判据取自清单契约字段
+  // （modes + director_modes），前端不另抄模式表。
+  const directorManifest: PipelineNode[] = [
+    node({ code: 'producer', label: '制片', modes: ['base', 'ref', 'director'] }),
+    node({
+      code: 'parallel_image_prompts',
+      label: '资产图提示词',
+      modes: ['base', 'ref', 'director'],
+      director_modes: ['r2v'],
+    }),
+    node({
+      code: 'fl2va_frame_prompts',
+      label: '首尾帧提示词',
+      modes: ['base', 'ref', 'director'],
+      director_modes: ['i2v', 'fl2v'],
+    }),
+    node({
+      code: 'asset_write',
+      label: '素材出词',
+      modes: ['ref', 'director'],
+      chain: 'asset',
+      director_modes: ['r2v'],
+    }),
+    node({
+      code: 'director_firstframe',
+      label: '第 {n} 段首帧词',
+      modes: ['director'],
+      per_segment: true,
+      director_modes: ['i2v', 'fl2v'],
+    }),
+    node({
+      code: 'director_tailframe',
+      label: '第 {n} 段尾帧词',
+      modes: ['director'],
+      per_segment: true,
+      director_modes: ['fl2v'],
+    }),
+    node({ code: 'director_plan', label: '段规划', modes: ['director'] }),
+  ]
+
+  it('r2v 不列首帧词/尾帧词，列 r2v 的素材循环与资产图提示词', () => {
+    const codes = buildNodeSteps(directorManifest, snapshot, [], {
+      route: 'director',
+      directorMode: 'r2v',
+    }).map((step) => step.code)
+
+    expect(codes).toContain('asset_write')
+    expect(codes).toContain('parallel_image_prompts')
+    expect(codes).toContain('director_plan')
+    expect(codes).not.toContain('fl2va_frame_prompts')
+    expect(codes).not.toContain('director_firstframe')
+    expect(codes).not.toContain('director_tailframe')
+  })
+
+  it('fl2v 列首帧/尾帧词与首尾帧提示词，不列 r2v 的素材循环与资产图提示词', () => {
+    const codes = buildNodeSteps(directorManifest, snapshot, [], {
+      route: 'director',
+      directorMode: 'fl2v',
+    }).map((step) => step.code)
+
+    expect(codes).toContain('fl2va_frame_prompts')
+    expect(codes).not.toContain('asset_write')
+    expect(codes).not.toContain('parallel_image_prompts')
+  })
+
+  it('t2v 既不列首尾帧提示词，也不列素材循环；r2v 专属节点全部隐藏', () => {
+    const codes = buildNodeSteps(directorManifest, snapshot, [], {
+      route: 'director',
+      directorMode: 't2v',
+    }).map((step) => step.code)
+
+    expect(codes).not.toContain('fl2va_frame_prompts')
+    expect(codes).not.toContain('asset_write')
+    expect(codes).not.toContain('parallel_image_prompts')
+    expect(codes).toContain('producer')
+  })
+
+  it('不带 scope 过滤时不做路线裁剪；带段号模板没有快照记录就不画', () => {
+    const codes = buildNodeSteps(directorManifest, snapshot).map((step) => step.code)
+    expect(codes).toContain('producer')
+    expect(codes).toContain('asset_write')
+    expect(codes).toContain('fl2va_frame_prompts')
+    // director_firstframe / director_tailframe 是 per_segment 模板且快照无记录 → 不画。
+    expect(codes).not.toContain('director_firstframe')
+    expect(codes).not.toContain('director_tailframe')
+  })
+})
+
+describe('buildNodeSteps：组合子项继承与段号展开（#437 retro）', () => {
+  it('组合节点已完成而子项无记录时，子项继承已完成而不是未开始', () => {
+    const steps = buildNodeSteps(manifest, snapshot)
+    const group = steps.find((step) => step.code === 'parallel_designers')!
+    // character_designer 有 own 记录 done；background_designer 无记录 → 继承 done。
+    expect(group.children.find((child) => child.code === 'background_designer')?.state).toBe('done')
+  })
+
+  it('组合节点仍在跑时子项无记录照旧显示未开始（不把进行中当完成）', () => {
+    const steps = buildNodeSteps(manifest, {
+      total: 1,
+      nodes: [{ code: 'parallel_designers', state: 'started' }],
+    })
+    const group = steps.find((step) => step.code === 'parallel_designers')!
+    expect(group.children.every((child) => child.state === 'pending')).toBe(true)
+  })
+
+  it('带段号模板按快照里实际出现的 -NN 代码逐段展开，未被展开的模板格不画', () => {
+    const withSegment: PipelineNode[] = [
+      node({
+        code: 'director_finalize',
+        label: '第 {n} 段收尾',
+        modes: ['director'],
+        per_segment: true,
+      }),
+      node({
+        code: 'director_rewrite',
+        label: '第 {n} 段改词',
+        modes: ['director'],
+        per_segment: true,
+      }),
+    ]
+    const steps = buildNodeSteps(
+      withSegment,
+      { total: 1, nodes: [{ code: 'director_finalize-01', state: 'done' }] },
+      [],
+      { route: 'director', directorMode: 'r2v' },
+    )
+
+    expect(steps.map((step) => [step.code, step.label, step.state])).toEqual([
+      ['director_finalize-01', '第 1 段收尾', 'done'],
+    ])
   })
 })
 

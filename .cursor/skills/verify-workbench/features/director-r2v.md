@@ -34,9 +34,10 @@ Preconditions:
 
 - **创建并起跑（零素材，无上传门槛）**：
   ```bash
-  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode r2v --duration 5 --canvas-ratio 9:16 --canvas-size 720x1280
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode r2v --duration 5 --canvas-ratio 16:9 --canvas-size 1280x720
   ```
   期望 `[create] PASS session_id=...`，赋值给 `$SID`，会话直接起跑（界面不出现上传框 `#asset-upload` / 语义名 `#asset-semantic-name`）。素材清单等阶段 1 通过后由系统派生，不要先 `upload-asset` / `start`。
+  **节点面板核对**（#437 retro）：create 后 `[data-testid="node-steps"]` 不得含「首尾帧提示词 / 段首帧词 / 段尾帧词」（r2v 没有帧槽），且必须含 `[data-node="asset_write"]`；通过两张主流卡后 `[data-node="producer"]` 与 `[data-node="mainstream_continue"]` 保持 `data-state="done"`（节点状态跨 job 累计，不得被续段 job 清空成未开始）。
 - **两审查卡**：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --timeout 1800
@@ -57,7 +58,7 @@ Preconditions:
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py evidence --run-id "$RUN" --session "$SID"
   ```
-  期望 `[wait] PASS status=awaiting_human pending=['segment_video']`；`session-<短哈希>-detail.json` 有 `segments`（含 `segment_type`、`export_frames`、`assets` 子集）；`manifest.json` 有 `director/plan.json` 与 `director/initial.mmxpack.zip`。r2v 不应出现 `director_start_image`。
+  期望 `[wait] PASS status=awaiting_human pending=['segment_video']`；`session-<短哈希>-detail.json` 有 `segments`（含 `segment_type`、`export_frames`、`assets` 子集）；`manifest.json` 有 `director/initial.mmxpack.zip`（`director/plan.json` 不在产物索引里，`artifact --name director/plan.json` 会报找不到——从会话盘 `director/plan.json` 读或复制进证据）。r2v 不应出现 `director_start_image`。
 - **逐段交视频**：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$SEG_MP4"
@@ -90,7 +91,7 @@ Preconditions:
 - **Q1**：r2v 没有任何首/尾帧提示词（无 `first-frame-prompt.md`/`last-frame-prompt.md`、无 `director/firstframe-NN.md`/`tailframe-NN.md`），每段只有参考素材槽。
 - **Q4 改词**：素材图提示词 `assets/picture-NN.md` 在 `asset_image` 待办上走 `reword_reroll`（按偏差改词重出，追加 `asset-rounds.jsonl`）或 `restore_prompt`（无账差异时恢复阶段 1 原文）、`accept_image_facts` / `keep_description` 改描述并定稿；段运动词 `director/segment-NN.md` 只对已通过段用 `reopen --segment N --feedback "……"`（带意见走 `director_rewrite` 改词重打包，空意见级联重跑 N..末段）。
 - r2v 的 `asset_image` 与 ref 的情况不同：没有后续补交口，全部素材定稿后直接进规划/打包，不需要 `resolve --kind asset_extra`。
-- 画布必选；缺了会在交付核对停。画布 `720x1280` 与实际成片宽高按对齐档走（界面可能有 `canvas-snapped` 提示），以计划/交付核对为准。**现有真实素材多数是 1280×736（16:9）**：r2v 成片画幅强制核对只对 r2v 生效，配方示例的 `9:16 720x1280` 与 1280×736 成片会对不上而 422 `final_film_mismatch`；用 1280×736 真实成片时选允许的 `--canvas-ratio 16:9 --canvas-size 1280x720`（32 网格对齐后即 1280×736），不要靠确认绕过。
+- 画布必选；缺了会在交付核对停。画布选 `16:9 1280x720`（32 网格对齐后即 1280×736，与仓内多数真实成片一致；配方示例已改为此档）。**现有真实素材多数是 1280×736（16:9）**：r2v 成片画幅强制核对只对 r2v 生效，若仍选 `9:16 720x1280`，交付会因与 1280×736 成片对不上而 422 `final_film_mismatch`；按真实成片选允许的画布，不要靠确认绕过。
 - 段为 `opening` 等无引导段时视频帧数要**精确等于** `declared_frames`（无容差）；现有真实 mp4 帧数不一定对得上，可在 `.scratch/verify-workbench/$RUN/derived/` 用 ffmpeg 从真实素材裁剪派生（原文件不动，证据里记派生 sha256）。
 - 素材规则（#448）：每段参考素材硬上限 **4 张**（更低目标推荐 2 张），选图优先级 人物 > 场景 > 道具；超预算或超限先舍道具、保留人物与场景，人物/场景本身仍超限才硬失败；道具按动作/剧情必需才立（非必要不立）。官方 9 图（≤9 图 + ≤3 视频 + ≤3 音频、总文件 ≤12）只是外部容量契约，不是产品每段上限。
 

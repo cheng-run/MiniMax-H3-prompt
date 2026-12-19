@@ -34,6 +34,9 @@ class PipelineNodeOut(BaseModel):
     children: list[str]
     skip_when: str
     per_segment: bool
+    # 导演台生成模式的可见性细分（#437 retro）：空＝四种导演台模式都列出；非空＝
+    # 只在这些生成模式下出现（r2v 看不见首帧词/尾帧词，i2v/fl2v 看不见素材循环）。
+    director_modes: list[str]
 
 
 class PipelineNodesOut(BaseModel):
@@ -61,6 +64,7 @@ def list_pipeline_nodes() -> PipelineNodesOut:
                 children=list(spec.children),
                 skip_when=spec.skip_when,
                 per_segment=spec.per_segment,
+                director_modes=list(spec.director_modes),
             )
             for spec in build_node_manifest()
         ],

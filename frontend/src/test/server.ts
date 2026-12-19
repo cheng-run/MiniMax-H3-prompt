@@ -107,6 +107,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'director',
@@ -116,6 +117,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'screenwriter',
@@ -125,6 +127,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'mainstream_shots',
@@ -134,6 +137,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'parallel_visual',
@@ -143,6 +147,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: ['cinematographer', 'reference_consistency'],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'segment_write',
@@ -152,6 +157,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: true,
+        director_modes: [],
       },
       {
         code: 'segment_validate',
@@ -161,6 +167,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: true,
+        director_modes: [],
       },
       {
         code: 'director_plan',
@@ -170,6 +177,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'director_segment_write',
@@ -179,6 +187,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: false,
+        director_modes: [],
       },
       {
         code: 'director_firstframe',
@@ -188,6 +197,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: true,
+        director_modes: [],
       },
       {
         code: 'director_tailframe',
@@ -197,6 +207,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: true,
+        director_modes: [],
       },
       {
         code: 'director_finalize',
@@ -206,6 +217,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: true,
+        director_modes: [],
       },
       {
         code: 'director_rewrite',
@@ -215,6 +227,7 @@ const minimalPipelineNodesHandler = http.get('http://localhost/api/v1/pipeline-n
         children: [],
         skip_when: '',
         per_segment: true,
+        director_modes: [],
       },
     ],
   }),

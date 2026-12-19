@@ -40,9 +40,10 @@ Preconditions:
 
 - **创建并起跑**：
   ```bash
-  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode fl2v --duration 14 --canvas-ratio 9:16 --canvas-size 720x1280
+  .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py create --run-id "$RUN" --route director --director-mode fl2v --duration 24 --canvas-ratio 16:9 --canvas-size 1280x720 --plot "清晨的竹林石阶上，橘猫醒来伸懒腰；上午它穿过街道走进咖啡店的玻璃窗前坐下；傍晚回到竹林石阶，安静地望向镜头"
   ```
   期望 `[create] PASS session_id=...`，赋值给 `$SID`。
+  **段数与 `--duration`**（#437 retro 修正）：screenwriter 首行 `形式：` 由时长决定——≤15s 判「单段」（只出 1 段 `opening`），要覆盖切镜段 `director_firstframe_review` / `director_segment_image` 双门与 `director_tailframe_review` 尾帧审批卡必须给 >15s（本例 24s）并写**多场**题面；只验单段流程时可改回 `--duration 14`，但必须接受本 run 不覆盖双门。
 - **两审查卡**：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind mainstream_shot_review --timeout 1800
@@ -121,6 +122,8 @@ Preconditions:
 - 旧 run `20261217-director-fl2v` 的「单段 opening 到 completed」记录属于旧验收 skill 错误流程产物（只作历史现场），**不能当现行正确流程物证**。
 
 - **段数与 `--duration`（实跑缺口）**：screenwriter 首行 `形式：` 由时长决定——≤15s 判 `单段`（1 段）、15–60s 判 `短叙事`（2–6 段）、>60s 判 `长叙事`（≥5 段）。配方示例的 `--duration 14` 必然只规划 1 段 `opening`，**触发不了**切镜段的 `director_firstframe_review` / `director_segment_image` 双门和 `director_tailframe_review` 尾帧审批卡；要实跑这些门必须给 >15s（如 24s）并写多场题面，让规划出多段。当前免费模型在 `短叙事` 下还会在逐镜词里夹带 `### 解题步骤` / `### 最终答案` 包装、语义自评波动报 `identity_break`（见 `-r3` 现场），多段实跑建议用稳定模型。
+
+- **无引导段帧数精确匹配**：单段 `opening`（无引导）要求段视频实际帧数精确等于 `plan.json` 的 `declared_frames`（fl2v-r2 为 328），现有真实 mp4 常不匹配；在 `.scratch/verify-workbench/$RUN/derived/` 用 ffmpeg 裁剪派生出精确帧数版本并记录派生 sha256，原文件不动（r2v 124、i2v 226 同口径）。
 
 现行流程实跑记录（2026-12-19，真实模型 `stealth/crux-alpha:free`、主树分支 `integration/spec-437`；先前 `output/verify-workbench/20261219-director-fl2v/` 因原模型周限额 429 `You've reached your weekly usage limit... resets at 2026-12-20T08:27:59.043Z` 失败，仅留 15 个失败现场文件，已 cleanup，不作通过物证）：
 - **run `20261219-director-fl2v-r2`：已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`，证据 `output/verify-workbench/20261219-director-fl2v-r2/evidence/` 45 个文件，cleanup PASS）。create 参数：`--director-mode fl2v --duration 14 --canvas-ratio 16:9 --canvas-size 1280x720`。

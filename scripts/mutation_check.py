@@ -4605,6 +4605,17 @@ MUTATIONS: tuple[Mutation, ...] = (
         "带段号节点漏标 per_segment＝段号模板不展开、进度条又回英文原名（#415）",
     ),
     Mutation(
+        "node_manifest_drops_director_mode_split",
+        # 删掉 fl2va_frame_prompts 的导演台模式细分：r2v 节点面板又列出首尾帧提示词
+        # （用户 2026-12-19 实跑当场指出「导演台 r2v 要什么首帧词」）。
+        "src/minimax_h3_prompt/node_manifest.py",
+        '    "fl2va_frame_prompts": DIRECTOR_MODES_FRAMES,\n',
+        '    "fl2va_frame_prompts": (),  # 变异：不按导演台模式细分（#437 retro）\n',
+        ("tests/test_node_manifest.py"
+         "::test_r2v_never_lists_frame_prompt_nodes_but_keeps_asset_loop",),
+        "导演台模式细分丢失＝r2v 面板重新列出首帧/尾帧词并永远显示未开始（#437 retro）",
+    ),
+    Mutation(
         "frontend_regrows_handwritten_node_labels",
         # 在前端生产代码里塞回一张「节点代码 → 中文标签」的手抄表：标签双写复活。
         "frontend/src/features/sessions/status.ts",
@@ -4628,19 +4639,34 @@ MUTATIONS: tuple[Mutation, ...] = (
         "拒绝、事件静默丢失——「三新状态可写」这条守卫必须咬住（#416）",
     ),
     Mutation(
-        "progress_start_does_not_reset_snapshot",
-        # 开新一次跑不清零：上一轮的完成态集合残留在快照里，刷新显示错的「走到了哪」。
+        "progress_new_job_clears_snapshot",
+        # 反方向变异（#437 retro 改写）：续段 job 一开又清零完成态——用户 2026-12-19
+        # 实跑 r2v 现场「阶段 1 早就跑完，终审卡上节点进度 1/0 · 0%」就是这条旧口径。
         "src/minimax_h3_prompt/workbench_store.py",
+        '        if event.type == "job.started":\n'
+        '            for entry in updated:\n'
+        '                if entry.get("state") == "waiting_checkpoint":\n'
+        '                    entry["state"] = "done"\n'
+        '            continue\n',
         '        if event.type == "job.started":\n'
         '            updated = []\n'
         '            result_total = 0\n'
         '            continue\n',
-        '        if event.type == "job.started":\n'
-        '            continue\n',
         ("tests/test_progress_nodes.py"
-         "::test_a_new_run_resets_the_completed_set",),
-        "job.started 不清零＝重跑时旧节点状态混进新一轮快照——"
-        "「一次开跑一个 job」这条折叠判据必须咬住（#416）",
+         "::test_new_job_keeps_prior_states_and_latest_state_wins",),
+        "续段 job 开跑清零＝跨 job 会话里阶段 1 的完成态被抹成未开始、"
+        "节点进度退化成 1/0（#437 retro 用户实跑 r2v 现场）",
+    ),
+    Mutation(
+        "mutation_classify_collection_error_as_killed",
+        # 把「非断言失败」的拒判拆掉（#437 retro）：收集/编译失败又会被记成「杀死」，
+        # 守不住的变异在报表上仍是绿。
+        "scripts/mutation_check.py",
+        "        if code in _PYTEST_INVALID_CODES:\n",
+        "        if False:  # 变异：收集错误不再判无效（#437 retro）\n",
+        ("tests/test_mutation_vitest.py"
+         "::test_pytest_collection_error_is_invalid_not_killed",),
+        "pytest 收集失败被当杀死＝变异体没跑用例也报绿（#437 retro 复审现场）",
     ),
     Mutation(
         "progress_plan_pins_legacy_chain",
@@ -4678,6 +4704,44 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("src/features/sessions/nodeSteps.spec.ts"
          "::素材循环格带整档件数（台账现算），不进节点分母（#423）",),
         "整档件数混数视频/音频＝「共几件」虚高、与台账 Picture 口径分家（#423）",
+        runner="vitest",
+    ),
+    Mutation(
+        "node_steps_skip_director_mode_filter",
+        # 把导演台生成模式过滤短路掉：r2v 面板又会列出首帧词/尾帧词（#437 retro）。
+        "frontend/src/features/sessions/progress.ts",
+        "  if (route === 'director' && directorModes.length > 0) {\n"
+        "    return directorModes.includes((directorMode ?? '').toLowerCase())\n"
+        "  }\n",
+        "  if (false && route === 'director' && directorModes.length > 0) {\n"
+        "    return directorModes.includes((directorMode ?? '').toLowerCase())  // MUTATED\n"
+        "  }\n",
+        ("src/features/sessions/nodeSteps.spec.ts"
+         "::r2v 不列首帧词/尾帧词，列 r2v 的素材循环与资产图提示词",),
+        "导演台模式过滤被短路＝r2v 面板重现首帧/尾帧词未开始格（#437 retro）",
+        runner="vitest",
+    ),
+    Mutation(
+        "node_steps_children_never_inherit",
+        # 子项不再继承组合节点终态：面板出现「组合已完成、子项三行未开始」自相矛盾。
+        "frontend/src/features/sessions/progress.ts",
+        "        const inherited =\n"
+        "          own === undefined && (state === 'done' || state === 'skipped') ? state : undefined\n",
+        "        const inherited = undefined  // MUTATED: 子项不继承组合终态（#437 retro）\n",
+        ("src/features/sessions/nodeSteps.spec.ts"
+         "::组合节点已完成而子项无记录时，子项继承已完成而不是未开始",),
+        "组合子项不继承终态＝面板父格已完成、子项恒未开始（#437 retro 用户截图现场）",
+        runner="vitest",
+    ),
+    Mutation(
+        "node_steps_ignore_suffixed_segment_codes",
+        # 带段号模板不按 -NN 快照代码展开：导演台段收尾格整族消失或不显示状态。
+        "frontend/src/features/sessions/progress.ts",
+        "      if (suffixed.length > 0) {\n",
+        "      if (false && suffixed.length > 0) {  // MUTATED: 不展开 -NN 段号（#437 retro）\n",
+        ("src/features/sessions/nodeSteps.spec.ts"
+         "::带段号模板按快照里实际出现的 -NN 代码逐段展开，未被展开的模板格不画",),
+        "段号后缀不匹配快照代码＝director_finalize-01 等格子永远显示未开始（#437 retro）",
         runner="vitest",
     ),
     Mutation(
@@ -5371,6 +5435,16 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「同名证据自动换 -r2/-r3」这条守卫必须咬住（2026-12-17）",
     ),
     Mutation(
+        "verify_helper_upload_evidence_overwrites_same_second",
+        # upload/resolve 证据名不走轮次后缀＝同一秒两次上传互相覆盖（2026-12-19 实跑缺陷）。
+        ".cursor/skills/verify-workbench/scripts/wb_verify.py",
+        "    return _free_stem(evidence_dir, f\"{prefix}-{_stamp()}\", (\".json\",))\n",
+        "    return f\"{prefix}-{_stamp()}\"  # 变异：不走轮次名（#437 retro）\n",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_upload_and_resolve_evidence_stems_never_overwrite_within_same_second",),
+        "upload/resolve 证据同秒覆盖＝前一份回执静默丢失（#437 retro 2026-12-19 实跑缺陷）",
+    ),
+    Mutation(
         "verify_helper_stage1_review_selector_dropped",
         # 删掉 ref 现行阶段 1 审查卡选择器＝``review`` 点不到 ref 的现行卡（#442）。
         ".cursor/skills/verify-workbench/scripts/wb_verify.py",
@@ -5714,22 +5788,26 @@ def _vitest_argv(nodes: tuple[str, ...], *, node: str, vitest: str) -> list[str]
     return argv
 
 
-def _run_vitest(nodes: tuple[str, ...]) -> int:
-    """跑前端 vitest 用例；依赖缺失时抛 ``MutationSkipped``，不误报成存活。"""
+def _run_vitest(nodes: tuple[str, ...]) -> tuple[int, str]:
+    """跑前端 vitest 用例；依赖缺失时抛 ``MutationSkipped``，不误报成存活。
+
+    返回 ``(退出码, 合并输出)``：输出要留给判定层区分「断言变红」与「变异体编译不过」。
+    """
     frontend = ROOT / "frontend"
     vitest = frontend / "node_modules" / "vitest" / "vitest.mjs"
     node = shutil.which("node")
     if node is None or not vitest.is_file():
         raise MutationSkipped(
             "前端依赖或 node 不可用：先 cd frontend && npx pnpm@11.7.0 install")
-    return subprocess.run(
+    proc = subprocess.run(
         _vitest_argv(nodes, node=node, vitest=str(vitest)),
         cwd=str(frontend), capture_output=True, text=True,
         encoding="utf-8", errors="replace",
-        env=dict(os.environ)).returncode
+        env=dict(os.environ))
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
-def _run_tests(nodes: tuple[str, ...], runner: str = "pytest") -> int:
+def _run_tests(nodes: tuple[str, ...], runner: str = "pytest") -> tuple[int, str]:
     if runner == "vitest":
         return _run_vitest(nodes)
     if runner != "pytest":
@@ -5746,10 +5824,43 @@ def _run_tests(nodes: tuple[str, ...], runner: str = "pytest") -> int:
     src = str(ROOT / "src")
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"]
                                if env.get("PYTHONPATH") else "")
-    return subprocess.run(
+    proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *nodes],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", env=env).returncode
+        errors="replace", env=env)
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+# 退出码非 0 但**不是用例断言变红**的信号（#437 retro）：变异体把语法改坏了、
+# 用例节点收集失败、测试框架自身报错——这些会被记成「杀死」，守卫其实从没断言过。
+# 2026-12-19 #437 复审实测：两条 vitest 变异体把 TS 注释写成 `#`，编译失败却
+# 被报成「用例变红（杀死）」。
+_PYTEST_INVALID_CODES = frozenset({2, 3, 4, 5})  # 中断/内部错/用法错/没收集到用例
+# vitest 编译/转换错误时退出码也是 1，只能从输出认。只认这几枚编译器专有短语，
+# 不拿「test failed」之类泛词——断言信息里出现 SyntaxError 字样不算编译失败。
+_VITEST_INVALID_MARKERS = ("Transform failed", "Failed to parse source",
+                           "Pre-transform error", "Error: Parse failure",
+                           "SyntaxError: ")
+
+
+def classify_mutation_result(runner: str, code: int, output: str) -> tuple[bool, str]:
+    """把一次变异跑的结果归成 ``(是否被杀死, 说明)``（#437 retro）。
+
+    只有「用例真的变红」才算杀死：pytest 退出码 1（断言失败）才算；退出码 2/3/4/5
+    （中断/内部错/用法错/没收集到用例）不算——否则收集失败会被记成杀死。vitest
+    退出码 1 且输出含编译/转换失败标记时也不算（#437 复审实测：两条 TS 变异体把
+    注释写成 `#`，编译失败却被报成「用例变红（杀死）」）。其余一律记「变异无效」——
+    按未杀死上报让整轮变红，迫使改变异体，而不是把永不为红的守卫当绿。
+    """
+    if code == 0:
+        return False, "用例仍然全绿（守卫是摆设）"
+    if runner == "pytest":
+        if code in _PYTEST_INVALID_CODES:
+            return False, f"变异无效：用例收集/用法错误（退出码 {code}），不是断言变红"
+        return True, "用例变红（杀死）"
+    if any(marker in output for marker in _VITEST_INVALID_MARKERS):
+        return False, "变异无效：前端测试编译/转换失败，不是断言变红"
+    return True, "用例变红（杀死）"
 
 
 def _drop_bytecode(path: Path) -> None:
@@ -5783,13 +5894,13 @@ def check(mutation: Mutation) -> tuple[bool, str]:
         mutated = mutated.replace("\n", "\r\n")
     try:
         path.write_bytes(mutated.encode("utf-8"))
-        code = _run_tests(mutation.tests, mutation.runner)
+        code, output = _run_tests(mutation.tests, mutation.runner)
     finally:
         path.write_bytes(raw)
         _drop_bytecode(path)
     if path.read_bytes() != raw:
         return False, f"还原失败：{mutation.path} 与原文不一致，请手动 git checkout"
-    return code != 0, "用例变红（杀死）" if code != 0 else "用例仍然全绿（守卫是摆设）"
+    return classify_mutation_result(mutation.runner, code, output)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -5816,8 +5927,9 @@ def main(argv: list[str] | None = None) -> int:
         selected = [m for m in selected
                     if not any(line.startswith(f"{m.name}：") for line in broken)]
 
-    survivors = []
-    skipped = []
+    survivors: list[str] = []
+    invalid: list[str] = []
+    skipped: list[str] = []
     total = len(selected)
     for index, mutation in enumerate(selected, start=1):
         started = time.monotonic()
@@ -5831,16 +5943,21 @@ def main(argv: list[str] | None = None) -> int:
             continue
         # 逐条打印序号与耗时（2026-11-13）：115 条串行约 8 分钟，没有进度只能靠
         # 查进程表猜「卡住还是慢」。
-        print(f"[{index}/{total}] [{'杀死' if killed else '存活'}] "
+        tag = "杀死" if killed else ("无效" if note.startswith("变异无效") else "存活")
+        print(f"[{index}/{total}] [{tag}] "
               f"{mutation.name}: {note}（{time.monotonic() - started:.1f}s）",
               flush=True)
         if not killed:
-            survivors.append(mutation.name)
+            (invalid if note.startswith("变异无效") else survivors).append(mutation.name)
 
     if broken:
         return 2
+    if invalid:
+        print(f"\n{len(invalid)} 条变异无效（编译/收集失败不是断言变红）："
+              f"{', '.join(invalid)}")
     if survivors:
         print(f"\n{len(survivors)} 条变异没被杀死：{', '.join(survivors)}")
+    if survivors or invalid:
         return 1
     if skipped:
         print(f"\n{len(selected)} 条变异中 {len(skipped)} 条因环境缺失跳过，"

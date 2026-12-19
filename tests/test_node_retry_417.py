@@ -129,9 +129,10 @@ def test_retry_from_failed_node_reruns_only_from_that_node(tmp_path, monkeypatch
         assert detail["progress"]["total"] == len(expected)
         states = {node["code"]: node["state"] for node in detail["progress"]["nodes"]}
         assert states["mainstream_shots"] == "done"
-        # 快照按「本次跑」清零（#416）：截断点之前已完成的节点不在本程表里，
-        # 它们没有被重跑正是这次截断的全部意义，不要求在表内出现。
-        assert set(states) == set(expected)
+        # 快照跨 job 累计（#437 retro 改口径，原 #416 按本次跑清零）：
+        # 截断点之前第一程跑过的节点仍留在表里（它们的状态是上一程的事实，
+        # 「没重跑」由上面 this_run 的 started 集合证明）；本程只追加下游节点。
+        assert set(states) == set(_MAIN_STREAM_STAGE1_CHAIN[:cut]) | set(expected)
 
 
 def test_retry_from_unknown_node_is_refused_loudly(tmp_path, monkeypatch):
