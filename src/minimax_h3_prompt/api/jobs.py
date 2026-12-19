@@ -363,6 +363,8 @@ def _resolve_fingerprint(item_id: str, decision: str | None,
 # 「要不要起任务」是安全的；「待办是否仍 pending」仍由 _decide 在存储层锁内判定。
 # 帧选择在决议时落进 ``session_store.FRAME_SUBMISSION_KEY``（为什么要先落盘见那里）。
 _BRANCH_REVIEW = "review"
+# legacy（#445 核查）：旧 base 帧链通过审查后的帧闸门与帧提交去向。现行八路线
+# 无生产者，只保留给旧会话已挂的 ``stage1_review``／``frame_submission`` 卡决议。
 _BRANCH_FRAME_GATE = "frame_gate"
 _BRANCH_FRAMES = "frames"
 # 第三个待办（D6 §8）：交本段视频。与帧提交同形——不是 approve/revise，靠 video_asset_id
@@ -378,6 +380,8 @@ _BRANCH_ASSET_EXTRA = step_machine.ACTION_ASSET_EXTRA
 # 审查通过后只挂待办（``_GATE``，不起任务，与 base 的帧闸门同形），交图之后才起阶段 2
 # （``_BRANCH_DIRECTOR_START_IMAGE``）。合成一个分支会让「刚挂出的待办」也被当成
 # 「要起任务的交图」，直接撞上「非闸门分支没有任务」的内部不一致。
+# 其中 ``_BRANCH_DIRECTOR_START_GATE`` 是 legacy（#445 核查）：现行导演台走主流
+# 检查点与开场首帧步（#427），不再从 ``stage1_review`` 批准转出这张闸门；保留给旧会话。
 _BRANCH_DIRECTOR_START_GATE = "director_start_gate"
 _BRANCH_DIRECTOR_START_IMAGE = step_machine.ACTION_DIRECTOR_START_IMAGE
 # 第六个去向（D8 §5.6 / #264）：切镜段的段首图。与开场首帧同形——交图之后起 job
@@ -2266,9 +2270,11 @@ class JobRunner:
         落盘里写进 ``user_revisions``——先记下用户说过的话，再花几分钟重跑；中途崩了
         也只是「没落地」，不会变成「系统没听见」。
 
-        帧链通过审查（``frame_gate``）是唯一**不起任务**的去向：它只把人推进到第二道
-        待办，返回 ``job=None``。这不是「没有发生任何事」——待办与事件都已落盘，只是
-        没有可等待的执行。
+        不起任务的去向是各闸门（``gate_branch``）：现行是导演台段首帧词／段尾帧词审批的
+        ``approve``（只把下一张待办准备好）；旧 base 帧闸门与旧导演台开场首帧闸门
+        （``_BRANCH_FRAME_GATE``／``_BRANCH_DIRECTOR_START_GATE``，legacy #445）同形。
+        它们只把人推进到下一道待办，返回 ``job=None``——这不是「没有发生任何事」：
+        待办与事件都已落盘，只是没有可等待的执行。
         """
         lock = self._locks.setdefault(session_id, asyncio.Lock())
         async with lock:
@@ -2295,10 +2301,10 @@ class JobRunner:
                 await asyncio.to_thread(
                     self._frame_hint_preview, session_id, frames)
                 if branch == _BRANCH_FRAMES and frames else "")
-            # 三道「只挂待办、不起任务」的闸门：base 的帧闸门、导演台的开场首帧与
-            # i2v 多段的段首帧词审批（approve）。三者都不产生可等待的执行，所以 job
-            # 为 None，会话停在 awaiting_human。#386 的审批只有 approve 是闸门；revise
-            # 要调一次模型重出词，仍走后台作业。
+            # 只挂待办、不起任务的闸门：旧 base 帧闸门／旧导演台开场首帧闸门（legacy #445）
+            # 与导演台段首帧词／段尾帧词审批（approve，现行）。它们都不产生可等待的执行，
+            # 所以 job 为 None，会话停在 awaiting_human。#386 的审批只有 approve 是闸门；
+            # revise 要调一次模型重出词，仍走后台作业。
             firstframe_review = (branch == _BRANCH_DIRECTOR_FIRSTFRAME_REVIEW)
             tailframe_review = (branch == _BRANCH_DIRECTOR_TAILFRAME_REVIEW)
             segment_tailframe = (
@@ -2446,6 +2452,9 @@ class JobRunner:
                 if target.kind == step_machine.ACTION_STAGE1_REVIEW:
                     # kind 与载荷强校验（D4 §9）：审查待办只认 approve/revise，
                     # 带了 frames 就是发错了端点之外的语义。
+                    # 可达性核查（#445）：``stage1_review`` 现行仍由 ref 的阶段 1 收尾
+                    # 产出（ref 的审查与设计级修订走本分支，不是 legacy）；旧会话兼容读
+                    # 与重放也认它。真正 legacy 的是下面 approve 挂第二张卡的转出分支。
                     if decision not in _STAGE1_REVIEW_DECISIONS:
                         raise FrameInvalid(
                             "stage1_review 待办需要 approve 或 revise。")
@@ -2459,8 +2468,11 @@ class JobRunner:
                     if (decision == step_machine.DECISION_APPROVE
                             and step_machine.needs_frame_submission_for_brief(
                                 current.brief)):
-                        # 同一判据、两种 kind：base 收关键帧（frame_submission），
-                        # 导演台 i2v/fl2v 收开场首帧（director_start_image，D8 §5.6）。
+                        # legacy（#445 核查）：旧链「帧链通过审查先收关键帧／导演台先收
+                        # 开场首帧」的转出（同一判据、两种 kind）。现行八路线走不到这里：
+                        # ``stage1_review`` 只由 ref 收尾产出，ref 的 variant 固定 T2VA
+                        # （判据为假），且 ref 批准先转素材循环（``_resolve_branch``）。
+                        # 保留给旧 base 帧链／旧导演台会话已挂的卡继续决议。
                         new_item = ActionItemOut(
                             item_id=created_item_id,
                             kind=(step_machine.ACTION_DIRECTOR_START_IMAGE
@@ -2468,6 +2480,10 @@ class JobRunner:
                                   else step_machine.ACTION_FRAME_SUBMISSION),
                             status="pending", created_at=now)
                 elif target.kind == step_machine.ACTION_FRAME_SUBMISSION:
+                    # legacy（#445 核查结论）：现行八路线无生产者——唯一挂出点是上面
+                    # ``stage1_review`` 批准分支，那条分支对现行 ref 恒假。本分支只
+                    # 服务旧 base 帧链会话里已挂的 pending ``frame_submission`` 卡，
+                    # 保留为旧会话决议与历史重放读法，不要当现行帧提交入口扩写。
                     if decision is not None:
                         raise FrameInvalid(
                             "frame_submission 待办不接受 approve/revise；请提交 frames。")
@@ -3666,6 +3682,7 @@ class JobRunner:
         if kind == step_machine.ACTION_SEGMENT_VIDEO:
             return _BRANCH_SEGMENT_VIDEO
         if kind == step_machine.ACTION_FRAME_SUBMISSION:
+            # legacy（#445 核查）：现行八路线无生产者（旧 base 帧链会话 pending 卡）。
             return _BRANCH_FRAMES
         if kind == step_machine.ACTION_ASSET_IMAGE:
             return _BRANCH_ASSET_LOOP
@@ -3693,10 +3710,13 @@ class JobRunner:
                 and decision == step_machine.DECISION_APPROVE):
             # 走素材台账的路线通过审查先走素材循环（D7 §5.3 / #268）：ref 与导演台
             # r2v 的参考素材要逐件出词、交图、校对，跑完才轮到阶段 2（r2v 是规划）。
+            # 现行八路线里 ``stage1_review`` 只由 ref 收尾产出——ref 在这里走上一支
+            # 进素材循环，下面两行是旧链兼容（legacy #445）：旧 base 帧链与旧导演台
+            # 会话的已挂 ``stage1_review`` 卡才按帧判据分去帧闸门／开场首帧闸门。
             if route_uses_asset_ledger(session.brief):
                 return _BRANCH_ASSET_LOOP
-            # 判据只有一份（D8 §6.4）：base 的帧链与导演台 i2v/fl2v 都从这里分流，
-            # 只是落到不同的待办 kind。
+            # 判据只有一份（D8 §6.4）：base 的旧帧链与导演台旧会话从这里分流，
+            # 只是落到不同的待办 kind（现行帧词路线改在阶段 1 收首帧词）。
             if step_machine.needs_frame_submission_for_brief(session.brief):
                 return (_BRANCH_DIRECTOR_START_GATE
                         if session.brief.is_director else _BRANCH_FRAME_GATE)
@@ -4260,11 +4280,15 @@ class JobRunner:
             await asyncio.to_thread(self._cleanup, session_id, job_id)
 
     def _resume_step(self, session_id: str) -> str:
-        """下次 advance 该跑阶段 1、阶段 2 还是分段规划：看**已落盘的事实**，不看内存。
+        """下次 advance 该跑阶段 1、阶段 2、素材循环/补交还是分段：看**已落盘的事实**，不看内存。
 
-        判据两条同时成立才进阶段 2：阶段 1 已过闸门（存在 stage1_review 待办）、
-        最新待办已被 approve 决议；有未决的新待办（revise 跑完会挂新待办）仍属阶段 1。
-        长片在阶段 2 成功之后、段表落盘之前是第三档（``segmenting``）。
+        阶段 1 是否过闸：主流路线（base 三档与导演台四模式）看两张主流检查点
+        （``mainstream_shot_review``／``mainstream_prompt_review``）是否都出现、都 approve
+        且无 pending；ref 与旧会话看 ``stage1_review`` 待办出现并 approve、无 pending
+        （ref 的阶段 1 审查至今仍用这张旧卡）。过闸后按路线分流：走台账的路线先素材
+        循环（未定稿件）→ 补交口；导演台按盘判打包或段循环；``_needs_segment_loop``
+        为真的会话（现行只有 ref；以及阶段 2 收尾已成功、有段表或收尾记录的旧 base
+        长片）进 ``segmenting``；其余落阶段 2。base 三档当前恒不进段循环。
         """
         directory = self.store.session_directory(session_id)
         # 续跑/恢复都在这里：阶段 1 已收尾却还没派生清单的会话，先把台账补齐再看进度
@@ -4289,9 +4313,11 @@ class JobRunner:
             and str(item.get("status")) == "resolved"
             and str(item.get("decision")) == step_machine.DECISION_APPROVE
             for item in session.action_items)
-        # #435 旧链删除后统一链是唯一阶段 1 链：阶段 1 闸门一律是镜头审＋词终审
-        # 两张卡，不再有 ``stage1_review`` 一卡。两卡都已批准且无 pending 即阶段 1
-        # 完成——续跑据此进入素材循环（r2v）或阶段 2，不因旧卡判据不存在而跌回重跑。
+        # #435 旧链删除后统一链是唯一阶段 1 链：主流 brief（base 三档与导演台）的
+        # 阶段 1 闸门一律是镜头审＋词终审两张卡，不再有 ``stage1_review`` 一卡（ref
+        # 仍走 stage1_review，见上面 reviewed/approved 的兼容读）。两卡都已批准且无
+        # pending 即阶段 1 完成——续跑据此进入素材循环（r2v）或阶段 2，不因旧卡判据
+        # 不存在而跌回重跑。
         if is_mainstream_brief(session.brief):
             _ms_kinds = (step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,
                          step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW)
@@ -4362,6 +4388,8 @@ class JobRunner:
             # 校验。两者都不能把收尾再跑一遍（D6 spec §5.3）。整片词锚点（原
             # ``final_prompt`` 非空判据）随 #410 整片出口删除退役，改判注入卡落盘
             # 这一既有事实——同一条接缝、同一份盘面事实当判据。
+            # legacy（#445 核查）：``_needs_segment_loop`` 现行只剩 ref（恒真）；下面
+            # 的 base 长片断点重试口径只服务旧 base 会话，base 三档不再进此支。
             if self._needs_segment_loop(session.brief):
                 if session.segments:
                     return step_machine.STEP_SEGMENTING
@@ -4427,7 +4455,7 @@ class JobRunner:
         """续跑判据（#410）：本会话有过成功的阶段 2 收尾 job（读 job 记录，不读整片词）。
 
         为什么不用盘面文件：收尾的确定性产物（注入卡只对 ref 写、取材文本不落盘）
-        没有一件对两条路线都成立——拿它当判据，base 长片断点重试会误判没收尾。
+        没有一件对两条路线都成立——拿它当判据，旧 base 长片断点重试会误判没收尾。
         job 记录是收尾发生过的同一份事实：``_finish_stage2`` 成功时同一次落盘写
         ``succeeded``。整片 ``final_prompt`` 键已随 #410 恒空，不再当锚点。
         """
@@ -4448,14 +4476,20 @@ class JobRunner:
 
     @staticmethod
     def _needs_segment_loop(brief: Any) -> bool:
-        """阶段 2 之后接不接段循环：门槛是**路线属性**，不是会话属性（D7 §5.4）。
+        """阶段 2 之后接不接段循环：门槛是**路线属性**，不是会话属性（D7 §5.4；#408/#410 收口）。
 
-        base 只在 >10 秒时进分段（D6 §3，不动）；ref 一律进——≤ 单次生成上限的会话
-        走「1 段」直出，它仍是同一个段循环（同一套待办、双闸门与拼接），不是长片。
+        - 主流 brief（base 三档与导演台）恒不进：``is_mainstream_brief`` 排除款住在这里
+          一处，所以 base 三档**不再**按 >10 秒进机械拆段循环（旧 D6 §3 阈值废止）；
+        - ref 一律进——≤ 单次生成上限的会话走「1 段」直出，它仍是同一个段循环（同一套
+          待办、双闸门与拼接），不是长片；
+        - 导演台**不在这里**：它的阶段 2 只做规划 + 写段，打包与段循环是后面的独立
+          步骤（#263 / #264）。返回 False 只表示「不归这个函数管」，不是「导演台没有
+          段循环」——照旧口径把它塞进 ``segmenting`` 会让还没规划过的会话走 base 的
+          分段规划器，那是另一张段表。
 
-        导演台**不在这里**：它的阶段 2 只做规划 + 写段，打包与段循环是后面的独立
-        步骤（#263 / #264）。照 base 的时长阈值把它塞进 ``segmenting``，会让还没
-        规划过的会话走 base 的分段规划器——那是另一张段表。
+        末尾表达式里的 ``step_machine.is_long_form(brief.duration)`` 是旧链遗留：
+        走到这一行时主流 brief 已被上面排除，非主流恒为 ref，``brief.is_ref`` 短路，
+        ``is_long_form`` 在生产路径上永不被调用（#445 核查，常量待单独清理）。
         """
         if brief.is_director:
             return False
@@ -4482,9 +4516,14 @@ class JobRunner:
     async def _run_decision(self, session_id: str, job_id: str,
                             cancel_event: threading.Event, decision: str,
                             entries: list[dict[str, Any]]) -> None:
-        """决议的后台执行：approve → 阶段 2；revise → 重跑阶段 1；交帧 → 阶段 2。
+        """决议的后台执行（旧链 approve／交帧 → 阶段 2；revise → 重跑阶段 1）。
 
-        帧链通过审查不走到这里（那条分支没有任务，见 ``resolve`` 的 ``frame_gate``）。
+        现行生产路径上只剩 ref 的 ``stage1_review`` revise（分支 ``_BRANCH_REVIEW`` →
+        重跑阶段 1）；approve／交帧进阶段 2 是旧链去向（旧 ``stage1_review`` 批准、
+        旧 base 帧链交帧，legacy #445）——现行八路线的批准走各自续段：主流检查点走
+        ``_run_mainstream_continue``、ref 批准转素材循环（``_BRANCH_ASSET_LOOP``）、
+        导演台开场首帧之后走通用 ``_run``，都不经这里。帧链通过审查的旧闸门没有任务，
+        也走不到这里（见 ``resolve`` 的 ``gate_branch``）。
         """
         try:
             if decision in _STAGE2_DECISIONS:
@@ -7281,12 +7320,14 @@ class JobRunner:
                                cancel_event: threading.Event, number: int) -> dict[str, Any]:
         """写第 ``number`` 段提示词并落成产物（D6 §5.3/§7，D7 §10 分叉）。
 
-        base：请求要带第 N-1 段视频的尾帧锚——它由上一段校验通过时写进
+        base（legacy #445 核查）：三档 mainstream 恒不进段循环，本支只剩旧 base 长片
+        会话兼容。请求要带第 N-1 段视频的尾帧锚——它由上一段校验通过时写进
         ``stage_state.bridge_frame_descriptions``，这里只把 state 原样交给写段器，
         不另抄一份锚。写词必须**逐段增量**，不能一次把所有段写完再收视频。
 
-        ref：没有桥接帧，段词落 ``segments/segment-NN.md``（与 base 的 ``shot-NN.md``
-        并列的两条模式），走 ``RefSegmentJob.write_segment``。
+        ref（现行非导演台段循环的唯一走法）：没有桥接帧，段词落
+        ``segments/segment-NN.md``（与旧 base 的 ``shot-NN.md`` 并列的两条模式），
+        走 ``RefSegmentJob.write_segment``。
         """
         directory = self.store.session_directory(session_id)
         session = load_session(directory)
@@ -7332,8 +7373,10 @@ class JobRunner:
         """多参写段（D7 §10 / #258）：从盘上重建作业，**不重新规划**。
 
         规划是慢速模型调用，重跑会得到另一套段边界，而已通过的段只对产出它的那一套
-        有意义。所以写段只读 ``segments/plan.json``（边界已定案）＋ ``video-prompt.md``
-        （写单段的取材素材），这条重建口与 CLI 续跑同源
+        有意义。所以写段只读 ``segments/plan.json``（边界已定案）＋从 state 现拼的
+        取材素材（``_ref_material_text(session)``，经 ``whole_prompt`` 传入）——整片
+        ``video-prompt.md`` 存档已于 #410 退役，这里不再读它（旧会话若仍有该文件由
+        续跑 loader 兼容）。这条重建口与 CLI 续跑同源
         （``load_ref_segments_for_resume``）。直出形态的段文件在规划时就写好了，
         ``reuse_written`` 让它零 LLM 直接复用。
         """
@@ -7378,6 +7421,10 @@ class JobRunner:
                                     cancel_event: threading.Event,
                                     number: int) -> dict[str, Any]:
         """剥尾帧 → 读图 → 与本段 ``end_hook`` 对照，产出一句**语义提示**（#270）。
+
+        现行非导演台段循环只有 ref 走此函数上面的 ``is_ref`` 早分支（
+        ``_validate_ref_segment``）；本段 base 分支是 legacy（#445 核查）：base 三档恒
+        不进段循环，只服务旧 base 长片会话兼容。
 
         语义检查从硬闸门降级为提示（ADR 0039）：``end_hook`` 是规划期的意图，不是成片的
         验收判据。于是这里只有两种返回：
@@ -8058,6 +8105,10 @@ class JobRunner:
             if checkpoint_kind else ""
         item = ActionItemOut(
             item_id=uuid.uuid4().hex,
+            # 主流路线（base 三档与导演台四模式）收尾挂两张主流检查点之一（#407），
+            # 都不落这里（``_mainstream_checkpoint_kind`` 返回 None 不算数）；能落回
+            # ``stage1_review`` 的是 ref（现行，阶段 1 审查）与缺 shot_table 的旧会话
+            # （legacy #445 核查）。别再把这句默认值当 base 检查点。
             kind=checkpoint_kind or step_machine.ACTION_STAGE1_REVIEW,
             status="pending", created_at=_now(), reason=qc_reason or "")
         # 资产清单的派生与「落齐 N 行」跟 stage1_review 待办**同一次 mutate**（#279
@@ -10759,10 +10810,15 @@ class JobRunner:
 
     def _finish_stage2(self, session_id: str, job_id: str,
                        result: dict[str, Any]) -> JobSummary | None:
-        """阶段 2 收尾：短视频 completed；长片改挂分段规划任务（D6 spec §5.3）。
+        """阶段 2 收尾：按路线把后续交给打包、分段规划或直接 completed（#263/#264/#408/#410）。
 
-        短视频这条路一个字段都不变（D4 的交付语义：阶段 2 成功即 completed，没有交付
-        确认）。长片不能落 completed——规划紧接着跑，会话仍是 running；新任务的摘要
+        导演台（i2v 多段先过段首帧词闸门）接打包任务（#263）；ref 经
+        ``_needs_segment_loop`` 接分段规划任务（恒真，含 1 段直出）；主流 base 三档
+        该判据恒假，落 completed。旧链「base 长片 >10 秒挂分段」已随 #410/#435 退役
+        （legacy #445 核查）。
+
+        只能落 completed 的会话没有后续任务，字段按 D4 交付语义：阶段 2 成功即
+        completed，没有交付确认。有后续任务的会话不能落 completed——新任务的摘要
         与旧任务的 ``succeeded`` **在同一次落盘**里写出，读者不会看到「两个任务同时
         running」或「已成功却没人接」的中间态。返回新任务给调用方起执行线程。
         """

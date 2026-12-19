@@ -1,10 +1,34 @@
 """生成会话的显式步骤机（D2 §4 / issue #216）。
 
-它只回答「下一步该干什么」：阶段 1 → 人工闸门（``stage1_review``）→ 阶段 2 → 交付。
-不提问、不画界面、不读写会话文件——那些是调用方的事（今天是向导，D2 之后还有执行器）。
+它只回答「下一步该干什么」：现行八路线（#435 / ADR 0045）共用统一阶段 1 链；base 三档
+与导演台四模式停两处主流检查点（``mainstream_shot_review``／``mainstream_prompt_review``），
+再按路线收尾（主流直出／阶段 2 规划写段／素材循环→段循环）；ref 在阶段 1 节点内早退，
+阶段 1 收尾仍停旧审查卡 ``stage1_review``。不提问、不画界面、不读写会话文件——那些是
+调用方的事（今天是旧终端向导，D2 之后还有执行器）。
 
 纯数据 + 纯函数：事实进、动作出。同一份声明接不同的执行器，这正是后续票能直接复用
 它、而不必再抄一遍顺序的原因（``ui/wizard_base`` 就是今天那个执行器适配层）。
+
+**legacy 口径（#445 可达性核查结论，下同）**：本模块保留的旧链词汇只作旧会话兼容读与
+历史事件重放，不是现行八路线的分叉：
+
+- ``ACTION_STAGE1_REVIEW``：现行唯一生产者是 ref 的阶段 1 收尾——``api.jobs`` 的
+  ``_finish_succeeded`` 在 ``_mainstream_checkpoint_kind`` 返回 None 时落回这张卡，而
+  现行八路线里只有 ref 走该分支（ref 的阶段 1 审查与设计级修订仍用这张卡，不是 legacy）；
+  base 三档与导演台四模式都由 ``_mainstream_checkpoint_kind`` 挂两张主流检查点。
+- ``ACTION_FRAME_SUBMISSION``：现行八路线**无生产者**，纯 legacy。唯一挂出点是
+  ``api.jobs._decide`` 的 ``stage1_review`` 批准分支（``needs_frame_submission_for_brief``
+  为真时）；现行只 ref 持 ``stage1_review``，创建口把 ref 的 variant 固定成 T2VA
+  （``api.routes.sessions.REF_VARIANT``），该判据为假，且 ref 批准先转素材循环。旧 base
+  帧链会话里已挂的 ``frame_submission`` 待办仍由 ``_decide`` 的 ``frame_submission``
+  分支决议，保留为旧会话兼容读。
+- ``next_action``：生产调用方只剩旧终端向导适配层 ``ui.wizard_base.drive``；工作台的
+  续跑判据住在 ``api.jobs._resume_step``，不经这里。
+- ``resolve``：生产代码无调用方，只有 ``tests/test_step_machine.py`` 直接调用钉旧链转移
+  形状；不要在新生产路径上接这条转移。
+- ``LONG_FORM_MIN_SECONDS``／``is_long_form``：旧链 base「>10 秒进分段」阈值。现行
+  ``api.jobs._needs_segment_loop`` 对 mainstream brief 恒返回 False，末项 ``is_long_form``
+  被 ``brief.is_ref`` 短路，生产路径已无实际消费者。
 """
 from __future__ import annotations
 
@@ -57,9 +81,23 @@ ADVANCEABLE_STATUSES = (
 # ---------------------------------------------------------------------------
 # 人工待办与步骤（spec §4.3）
 # ---------------------------------------------------------------------------
+# legacy 口径（#445 核查）：旧链的阶段 1 审查卡。现行八路线下唯一生产者是 ref 的
+# 阶段 1 收尾（``api.jobs._finish_succeeded`` 在 ``_mainstream_checkpoint_kind`` 返回
+# None 时落到这张卡，而现行路线里只有 ref 走该分支）；base 三档与导演台四模式停
+# ``mainstream_shot_review``／``mainstream_prompt_review`` 两张卡（见下）。
+# 这张卡对 ref 仍是现行能力（审查与设计级修订），不是 legacy 别名；旧会话兼容读与
+# 历史事件重放也认它（``workbench_store.ensure_asset_manifest_derived`` 等按它认阶段
+# 1 完成事实）。真正 legacy 的是从它批准转出 ``frame_submission``／
+# ``director_start_image`` 的旧分支（见下一条）。
 ACTION_STAGE1_REVIEW = "stage1_review"
-# 第二个人工待办（D4 spec §9）：帧链会话通过审查后先收关键帧，再进阶段 2。
+# 第二个人工待办（D4 spec §9）：旧链帧链「通过审查后先收关键帧」的待办。
 # 它不是新事件类型——仍走既有的 ``action_item.created``（十种闭合不变）。
+# legacy（#445 核查结论）：现行八路线**无生产者**。唯一挂出点在 ``api.jobs._decide``
+# 的 ``stage1_review`` 批准分支（``needs_frame_submission_for_brief`` 为真时）；
+# 现行只 ref 持 ``stage1_review``，创建口把 ref 的 variant 固定为 T2VA（``REF_VARIANT``），
+# 该判据为假，且 ref 批准先转素材循环。保留给旧 base 帧链会话已挂的 pending 卡决议与
+# 重放读法；新链帧路线收的是首帧词（``fl2va_frame_prompts`` 节点产词）而不是交图，
+# 不要把这句当现行帧提交入口宣传。
 ACTION_FRAME_SUBMISSION = "frame_submission"
 # 第三个人工待办（D6 spec §8）：长片每段一次「交本段视频」。每段恰好一个，载荷带段号；
 # 等待期间会话是 ``awaiting_human``。同样复用既有 ``action_item.created``。
@@ -128,8 +166,10 @@ STEP_STAGE2 = "stage2"
 # 它有独立产物（zip）、独立失败路径与独立 job kind（``pack``），且是唯一写二进制
 # 产物的步骤——所以单独占一档阶段标签，不挤进 ``stage2``。
 STEP_PACKING = "packing"
-# 长片在阶段 2 之后追加的段循环（D6 spec §5.2）：只用于 ``job.progress`` 与任务记录，
-# **不是**会话状态——会话仍是既有七态里的 ``running``/``awaiting_human``。
+# 段循环的阶段标签（D6 spec §5.2）：现行用于 ref（素材循环后恒走分段，含 1 段直出）与
+# 导演台打包后的段循环（#263 / #264）；base 三档已恒不进段循环（#408/#410）。只用于
+# ``job.progress`` 与任务记录，**不是**会话状态——会话仍是既有七态里的
+# ``running``/``awaiting_human``。
 STEP_SEGMENTING = "segmenting"
 # ref 在阶段 1 与阶段 2 之间的素材循环（D7 spec §5.2）：同样是阶段标签而不是会话状态。
 # 注入卡不单独占一档（它是进阶段 2 前的最后一件产物）。
@@ -145,15 +185,20 @@ STEP_ASSET_EXTRA = "asset_extra"
 STEPS = (STEP_STAGE1, STEP_ASSET_LOOP, STEP_ASSET_EXTRA, STEP_STAGE2, STEP_PACKING,
          STEP_SEGMENTING)
 
-# 长片是产品阈值（D6 spec §3：>10 秒），不是领域概念；判定只在这一处，执行器与
-# 界面不各写一个 ``duration > 10``。
+# 长片阈值（D6 spec §3 的历史口径：>10 秒）：**legacy（#445 核查）**——旧链「base
+# 超过 10 秒才进机械拆段」的产品阈值，集中在这里一处判定。现行统一链下 base 三档恒
+# 不进段循环（``api.jobs._needs_segment_loop`` 对 mainstream brief 返回 False），该函数
+# 末尾只剩 ref 一支（``brief.is_ref or is_long_form(...)`` 中 ``is_long_form`` 被
+# ``brief.is_ref`` 短路），本常量与 ``is_long_form`` 在生产路径上已无实际消费者；保留
+# 只为 tests 回归钉与旧读法。前端 ``progress.ts`` 另有一份同值展示常量，不是这条阈值
+# 的第二真源。确认无消费者后可单独删除本常量与谓词，不与注释修正混做。
 LONG_FORM_MIN_SECONDS = 10.0
 
-# 需要人工提交关键帧的变体。只有帧链（FL2VA）走第二道待办；T2VA 通过即进阶段 2，
-# I2VA/L2VA 是降级产物、不是创建时可选的变体。集中在这里，落盘与判定不各写一份。
-#
-# I2VA 加入（#419）：创建三档放行后，I2VA 不再只是降级产物——与 FL2VA 同样要先收
-# 首帧再进逐镜交付。L2VA 已决定去除仍不在集内（它没有创建档，收帧待办无从挂起）。
+# 需要人工提交关键帧的变体。D4 spec §9 原本只有帧链（FL2VA）走第二道待办；#419 放行
+# I2VA 后它入集（与 FL2VA 同样先收帧再进逐镜交付）；L2VA 已决定去除仍不在集内（它没有
+# 创建档，收帧待办无从挂起）。集中在这里，落盘与判定不各写一份。现行统一链（#435）
+# 下「通过审查先收帧」这张待办已退役——base 帧路线改收首帧词（``fl2va_frame_prompts``
+# 节点），旧会话兼容见 ACTION_FRAME_SUBMISSION。
 FRAME_CHAIN_VARIANTS = frozenset({"FL2VA", "I2VA"})
 
 # 触发词：合法转移表的键。裸字符串会被打错字且无处对账，按本仓 ``STATUS_*`` 的口径走常量。
@@ -348,31 +393,45 @@ def can_advance(status: str) -> bool:
 
 
 def is_long_form(duration: float) -> bool:
-    """这个时长要不要走分段陪跑：>10 秒即长片（D6 spec §3）。"""
+    """legacy（#445 核查）：旧链长片阈值谓词（>10 秒，D6 spec §3）。
+
+    现行统一链下 base 三档恒不进段循环（``api.jobs._needs_segment_loop`` 对 mainstream
+    返回 False）；该函数末项 ``is_long_form`` 被 ``brief.is_ref`` 短路，生产路径已无
+    调用方——保留只为 ``tests/test_step_machine.py`` 钉旧判据形状，不是现行分叉。
+    """
     return float(duration) > LONG_FORM_MIN_SECONDS
 
 
 def needs_frame_submission(variant: str) -> bool:
-    """这个变体通过审查后是否要先收关键帧（D4 spec §9 的分叉判据）。
+    """legacy（#445 核查）：变体层面的旧判据——该变体是否属于帧链（D4 spec §9）。
 
-    未知变体按非帧链处理：D4 的创建表单只给 T2VA/FL2VA 两档，把拼写错误默默当成
-    帧链会让一个笔误多出一道待办。
+    现行生产路径上只有 ``needs_frame_submission_for_brief`` 的非导演台分支间接调它
+    （现行走到那里的只有 ref 的 ``stage1_review`` 批准；ref variant 固定 T2VA，恒为
+    False）。未知变体按非帧链处理：拼写错误默默当成帧链会让一个笔误多出一道待办。
     """
     return str(variant).upper() in FRAME_CHAIN_VARIANTS
 
 
 def needs_frame_submission_for_brief(brief: "Brief") -> bool:
-    """该 brief 通过阶段 1 审查后是否要先收关键帧（D8 §6.4 的唯一入口）。
+    """该 brief 是否需要帧向人工卡（D8 §6.4 的一行判据）。
 
     为什么不能直接读 ``brief.variant``：导演台的 variant 恒为 T2VA 占位（ADR 0024），
     帧形态住在 ``director_mode`` 里。照读 variant 会让 i2v/fl2v **静默不出帧待办**，
     用户要等到导入导演包才发现段里没图。非导演台路线的返回值与
-    ``needs_frame_submission(brief.variant)`` 逐位相同——base/ref 行为一字不变。
+    ``needs_frame_submission(brief.variant)`` 逐位相同。
 
     导演台这一支的集合是 ``FRAME_VARIANTS``（三种帧变体全收）而不是
-    ``FRAME_CHAIN_VARIANTS``（base 只认 FL2VA）：base 的 I2VA/L2VA 是降级产物、
-    不是创建时能选的档位，导演台的 i2v 却**本来就要**开场首帧，两个问题不同。
-    判据仍只从 ``director_frame_variant`` 派生，不另写一份模式名单。
+    ``FRAME_CHAIN_VARIANTS``。判据仍只从 ``director_frame_variant`` 派生，不另写
+    一份模式名单。
+
+    **可达性核查（#445）**：生产调用点三处——
+    1. ``api.jobs._execute_director_stage2`` 的开场首帧步恒列判定（现行：为真时
+       i2v/fl2v 不报跳过，为假时 t2v/r2v 报已跳过）；
+    2. ``api.jobs._resolve_branch`` 与 ``api.jobs._decide`` 的 ``stage1_review`` 批准
+       分支（legacy：现行八路线里 ``stage1_review`` 只由 ref 收尾产出，ref 判为假且先转
+       素材循环；只有旧 base 帧链／旧导演台会话才会经这里挂 ``frame_submission``／
+       ``director_start_image``）。
+    不要把这条判据当成「base 帧链通过审查先收帧」的现行分叉来扩写。
     """
     if is_director_mode(brief.mode):
         return director_frame_variant(brief) in FRAME_VARIANTS
@@ -388,10 +447,15 @@ def next_status(status: str, trigger: str) -> str:
 
 
 def next_action(facts: Facts) -> Action:
-    """回答「下一步该干什么」。
+    """回答「下一步该干什么」（旧链闸门词汇）。
 
     ``running`` 不在处理范围内：那个状态的含义是「有 job 正持有会话」，调用方不该在
     那时来问（spec §4.1 的 409）。其余状态各有一条明确的去路。
+
+    **legacy（#445 核查）**：生产路径上唯一调用方是旧终端向导的适配层
+    （``ui.wizard_base.drive``，旧向导只作历史兼容入口）；工作台续跑判据住在
+    ``api.jobs`` 的 ``_resume_step``，不经这里，也不经下面 ``awaiting_human`` 未决时
+    回旧审查卡 gate 的分支（现行主流/ref 的人工待办由 ``resolve`` 与路线分支处理）。
     """
     status = facts.status
     if status == STATUS_COMPLETED:
@@ -426,10 +490,12 @@ class Decision:
 
 
 def revision_rerun_from(layer: str) -> str:
-    """用户声明的层次 → 阶段 1 的重跑起点。
+    """用户声明的层次 → 阶段 1 的重跑起点（旧链 ``resolve`` 的配套纯函数）。
 
     起点只有一张表（``user_revisions.LAYER_SPECS``）：这里不另写一份节点名，否则
-    链一变就有两处不同步，且不会报错。
+    链一变就有两处不同步，且不会报错。现行工作台的修订重跑由
+    ``api.jobs._execute_revise`` 直接读同一张 ``LAYER_SPECS`` 表，不经本函数（#445
+    核查：生产代码无调用方，仅 ``tests/test_step_machine.py`` 经 ``resolve`` 调用）。
     """
     if not layer or layer == LAYER_FRAME:
         return FRAME_PROMPT_NODE
@@ -440,7 +506,13 @@ def revision_rerun_from(layer: str) -> str:
 
 
 def resolve(status: str, decision: str, *, layer: str = "") -> Decision:
-    """人工闸门上的两个决定：通过 → 阶段 2；修订 → 从声明层次重跑阶段 1 再回闸门。"""
+    """人工闸门上的两个决定（旧链词汇）：通过 → 阶段 2；修订 → 从声明层次重跑阶段 1 再回闸门。
+
+    **legacy（#445 核查）**：生产代码无调用方——工作台决议走 ``api.jobs.JobRunner.resolve``
+    与 ``_decide`` 分支表，不经这条纯函数转移。唯一调用方是
+    ``tests/test_step_machine.py``（钉旧链转移形状的声明表回归）；不要在新生产路径上
+    接这条转移——它回的旧审查卡 gate 在现行链上不存在。
+    """
     if decision == DECISION_APPROVE:
         target = next_status(status, TRIGGER_RESOLVE_APPROVE)
         return Decision(status=target, step=STEP_STAGE2)

@@ -913,8 +913,10 @@ _PROGRESS_STAGES = frozenset(step_machine.STEPS)
 _PROGRESS_STATUSES = frozenset({
     "started", "done", "failed", "skipped", "waiting_checkpoint"})
 _SUCCEEDED_NEXT = frozenset(
-    # ``running`` 自 D6 起合法：长片阶段 2 成功不落 completed，服务端立刻接上分段
-    # 规划任务，会话仍是 running（事件类型不变，只是同一事件多一个合法去向）。
+    # ``running`` 自 D6 起合法：阶段 2 成功接上后续任务时不落 completed（现行 ref
+    # 接分段规划任务、导演台接打包任务；旧链「base 长片 >10 秒挂分段」已随
+    # #410/#435 退役，legacy #445 核查），会话仍是 running（事件类型不变，只是
+    # 同一事件多一个合法去向）。
     {step_machine.STATUS_AWAITING_HUMAN, step_machine.STATUS_COMPLETED,
      step_machine.STATUS_RUNNING})
 _DECISIONS = frozenset({
@@ -2912,8 +2914,9 @@ class WorkbenchSessionStore:
         if (legacy or session.asset_manifest_derived
                 or not route_uses_asset_ledger(session.brief)):
             return
-        # 「阶段 1 已完成」看**审查待办存在**：旧链是 stage1_review，统一主干链（#435
-        # 起 r2v 也走）是镜头审/词终审两张卡——任一出现都说明阶段 1 已收尾，最终
+        # 「阶段 1 已完成」看**审查待办存在**：这里只对走台账的路线跑（ref 与导演台
+        # r2v）。ref 阶段 1 收尾落 ``stage1_review``（现行，阶段 1 审查）；导演台 r2v
+        # 走统一链落镜头审／词终审两张主流卡。三张任一出现都说明阶段 1 已收尾，最终
         # state 里没有 ``_progress`` 这类续跑元数据。
         stage1_cards = (step_machine.ACTION_STAGE1_REVIEW,
                         step_machine.ACTION_MAINSTREAM_SHOT_REVIEW,

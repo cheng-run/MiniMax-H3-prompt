@@ -75,8 +75,10 @@ class VideoOutputIn(BaseModel):
     multiple: int
 
 
-# D6 起时长放开到 4–60 秒（D6-AC1）：越过 10 秒的会话走长片分段陪跑，表单与校验
-# 共用同一个上界。范围写在常量里而不是塞进 ``Field(ge=, le=)``：pydantic 的校验失败
+# D6 起时长放开到 4–60 秒（D6-AC1），表单与校验共用同一个上界；旧链「越过 10 秒
+# 走长片分段陪跑」已随 #410/#435 退役——现行 base 三档恒不进段循环，ref 恒走分段
+# （含 1 段直出），两者都与时长无关（legacy #445 核查，数值常量沿用不变）。范围写
+# 在常量里而不是塞进 ``Field(ge=, le=)``：pydantic 的校验失败
 # 走通用 422（没有 ``code``），前端只能靠解析文案分支；这个范围是一条**产品规则**，
 # 要有自己的稳定错误码。
 DURATION_MIN_SECONDS = 4.0
@@ -315,9 +317,15 @@ class FrameSelection(BaseModel):
 class ActionItemResolve(BaseModel):
     """决议载荷（spec §7 / D4 §9 / D6 §8 / D7 §6.3 / D8 §7.1）。
 
-    五类人工待办各收一种载荷：
-    - ``stage1_review`` 收 ``decision``（approve/revise，revise 带 ``revisions``）；
-    - ``frame_submission`` 收 ``frames``；
+    各类人工待办各收一种载荷（现行八路线与旧会话兼容读共用同一个入口）：
+    - ``stage1_review`` 收 ``decision``（approve/revise，revise 带 ``revisions``）：
+      现行只剩 ref 的阶段 1 审查与设计级修订；旧会话兼容读（legacy #445 核查）；
+    - ``mainstream_shot_review`` / ``mainstream_prompt_review``（#407）收
+      ``decision``（approve/revise，revise 带 ``revisions``）：现行主流路线
+      （base 三档与导演台四模式）的阶段 1 两张检查点；approve 先复核已落盘 QC
+      报告，有阻断项回 422 ``qc_blocked``；
+    - ``frame_submission`` 收 ``frames``：legacy（#445 核查）——现行八路线无生产者，
+      只服务旧 base 帧链会话已挂的 pending 卡；
     - ``segment_video`` 收 ``video_asset_id``（本段视频素材）；
     - ``asset_image`` 收 ``asset_id``（这一件资产图的生成结果，普通素材上传得到），
       或 ``decision="abandon_asset"`` 放弃这一件（#282：模型怎么都画不出来时的出口），
@@ -901,8 +909,10 @@ def list_action_items(session_id: str, request: Request) -> list[ActionItemOut]:
             # 202 的响应体形状由返回类型注解派生（``JobSummary | None``）；这里只补
             # 语义说明与幂等头，别再写一份 ``model``——两份会拼出重复的 anyOf。
             "description": (
-                "决议已受理，重跑在后台执行（异步）。帧链通过审查不启动任务"
-                "（等待帧提交），此时响应体为 null。"),
+                "决议已受理，需要重跑的决议在后台执行（异步），响应体为任务摘要；"
+                "只挂待办的闸门不启动任务，此时响应体为 null。现行闸门是导演台"
+                "段首帧词／段尾帧词审批的 approve；旧链帧链通过审查等闸门为 "
+                "legacy 兼容（#445）。"),
             "headers": {
                 "Idempotency-Replayed": {
                     "description": "重放标记；首次决议不返回该头",
@@ -921,13 +931,18 @@ async def resolve_action_item(
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> JobSummary | None:
-    """提交人工决定：``approve`` 走后续步骤（base 进阶段 2，ref 先进素材循环），
-    ``revise`` 从声明层次重跑阶段 1。
+    """提交人工决定：主流路线（base 三档与导演台四模式）的阶段 1 检查点
+    （``mainstream_shot_review``／``mainstream_prompt_review``）``approve`` 续段、
+    ``revise`` 按点名镜定向返工或单帧重出；ref 的 ``stage1_review`` ``approve``
+    转素材循环、``revise`` 从声明层次重跑阶段 1（旧会话 ``stage1_review`` 批准走
+    阶段 2 是 legacy 兼容 #445）。
 
-    其余人工待办复用同一个端点、靠 body 分型（D4 §9）：带 ``frames`` 即帧提交；段视频
-    （``video_asset_id``，D6 §8）、素材图（``asset_id``，D7 §6.3）与导演台开场首帧
-    （``decision=submit_start_image`` + ``start_asset_id``，D8 §7.1）同理。kind 与载荷
-    错配一律 422（``frame_invalid`` / ``segment_video_invalid`` / ``asset_image_invalid``）。
+    其余人工待办复用同一个端点、靠 body 分型（D4 §9）：带 ``frames`` 即帧提交
+    （legacy #445：现行八路线无生产者，只服务旧 base 帧链会话已挂的 pending 卡）；
+    段视频（``video_asset_id``，D6 §8）、素材图（``asset_id``，D7 §6.3）与导演台
+    开场首帧（``decision=submit_start_image`` + ``start_asset_id``，D8 §7.1）同理。
+    kind 与载荷错配一律 422（``frame_invalid`` / ``segment_video_invalid`` /
+    ``asset_image_invalid``）。
 
     状态判定与「决议 + 起任务」的原子性都在 ``JobRunner.resolve`` 的会话临界区里，
     这里只把请求体归一成内部词汇，不先查一遍状态（两处判据会在并发下各说各话）。
@@ -1043,12 +1058,15 @@ async def resolve_action_item(
 
 
 class SegmentReopenIn(BaseModel):
-    """换一段载荷（#397）：``feedback`` 是用户对本段成片的原话意见。
+    """换一段载荷（#397 导演台／#425 ref）：``feedback`` 是用户对本段成片的原话意见。
 
-    空/缺省＝现行换一段（原词重掷，逐字不变）；非空＝带意见改词（后台 job
-    按「改词→重打包→记账→作废→删缓存」走）。只在导演台路线有意义：ref 的
-    换一段只换视频、不动段词（#265），带意见同样回 409
-    ``segment_resubmit_unsupported``——不在段视频待办决议里另开意见口（spec #394）。
+    空/缺省＝换一段：ref 清本段 ``video_asset_id``、重挂 ``segment_video`` 待办，
+    段词与段内参考素材子集不动（#265）；导演台级联作废第 N..末段（i2v 只本段 #384）
+    并删缓存。非空＝带意见改词（后台任务：#397 导演台按「改词→重打包→记账→作废→
+    删缓存」走；#425 ref 起 ``ref_rewrite`` 任务，只换段词 ``detailed_description``，
+    其余保留面经 ``assert_ref_rewrite_preserved`` 强制断言，成功后才只废本段视频并
+    挂新 ``segment_video`` 待办、不级联）。base 会话两档都不开，回 409
+    ``segment_resubmit_unsupported``（中间段换掉会断开下一段帧锚，ADR 0023）。
     """
 
     feedback: str = ""
@@ -1057,8 +1075,10 @@ class SegmentReopenIn(BaseModel):
 _REOPEN_RESPONSES = {
     **_SESSION_ERROR_RESPONSES,
     200: {
-        "description": "段已打回：ref 返回新挂出的 segment_video 待办；"
-                       "导演台级联后没有立刻可返回的待办，响应体为 null",
+        "description": "段已打回（或改词已受理）：ref 空 feedback 返回新挂出的 "
+                       "segment_video 待办；带 feedback（#397 导演台／#425 ref）"
+                       "返回改词 job 摘要；导演台空 feedback 级联后没有立刻可返回"
+                       "的待办，响应体为 null",
         "headers": {
             "Idempotency-Replayed": {
                 "description": "重放标记；首次换段不返回该头",
@@ -1089,17 +1109,22 @@ async def reopen_segment(
     """把一条**已通过**的段打回，重建下一步（D7 §5.5 / #258；D8 §11 / #265）。
 
     spec §12 原本写「不新增端点」，用户 2026-11-13 裁定新增这条段级端点。两条新路线
-    语义不同构：ref 只换本段视频（段词与段内参考素材子集不动，重交后重过双闸门）；
-    导演台是**级联**——第 N..末段的通过行作废、插件段缓存与旧末帧派生件一并删除，
-    段状态回到 ``pending``，按需词由随后起的段 job 重生成，所以这次没有待办可返回
-    （``null``）。base 会话回 409 ``segment_resubmit_unsupported``（中间段换掉会断掉
-    下一段的帧锚，ADR 0023）；未通过的段回 409 ``segment_not_passed``；级联路径越界
-    回 400 ``cache_out_of_root`` 且一个文件都没删。
+    语义不同构：ref 空 ``feedback`` 只换本段视频（段词与段内参考素材子集不动，重交后
+    重过双闸门）；导演台空 ``feedback`` 是**级联**——第 N..末段的通过行作废（i2v 只
+    回滚本段，#384）、插件段缓存与旧末帧派生件一并删除，段状态回到 ``pending``，按需
+    词由随后起的段 job 重生成，所以这次没有待办可返回（``null``）。base 会话两档都
+    回 409 ``segment_resubmit_unsupported``（中间段换掉会断掉下一段的帧锚，ADR 0023）；
+    未通过的段回 409 ``segment_not_passed``；级联路径越界回 400
+    ``cache_out_of_root`` 且一个文件都没删。
 
-    带意见（#397，``feedback`` 非空）是同一端点的第二条走法，只对导演台开放：
-    响应体是改词 job 的摘要（同步起 job 不等改词跑完），job 失败时段仍 ``passed``
-    且失败原因在 job 详情里——请求本身仍是 200，因为「已受理」与「改词成功」
-    是两件事，混成一个码会让前端把受理失败和改词失败画成同一个状态。
+    带意见（``feedback`` 非空）是同一端点的第二条走法，对导演台（#397）与 ref
+    （#425）开放：响应体是改词 job 的摘要（同步起 job 不等改词跑完）。导演台按
+    「改词→重打包→记账→作废→删缓存」走；ref 起 ``ref_rewrite`` 任务，只换段词画面
+    正文（``detailed_description``，其余保留面经 ``assert_ref_rewrite_preserved``
+    强制断言），成功后才只废本段视频并挂新 ``segment_video`` 待办（不级联）。改词
+    job 失败时段仍 ``passed``（ref 段词保持原样），失败原因在 job 详情里，可重新提交
+    意见——请求本身仍是 200，因为「已受理」与「改词成功」是两件事，混成一个码会让
+    前端把受理失败和改词失败画成同一个状态。
 
     状态判定与落盘在 ``JobRunner.reopen_segment`` 的会话临界区里完成，这里不先查
     一遍状态——两处判据会在并发下各说各话。

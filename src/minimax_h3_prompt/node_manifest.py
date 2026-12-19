@@ -43,7 +43,9 @@ MODES_BASE = ("base", "director")
 # ref 的逐镜/QC 节点在节点内早退，进度按跳过不计。
 MODES_CHAIN = ("base", "ref", "director")
 MODES_DIRECTOR = ("director",)
-# 分段循环覆盖长片 base 与（恒走分段的）ref；导演台有自己的段循环节点。
+# 分段循环现行只有 ref（恒走分段，含 1 段直出）；导演台有自己的段循环节点。
+# ``MODES_SEGMENT`` 仍含 base 是旧链遗留（#445 核查）：本票只对齐说明、不改成员，
+# 免得顺手改掉清单投影与前端可见行为（base 三档已恒不进段循环，见 #408/#410/#435）。
 MODES_SEGMENT = ("base", "ref")
 # 素材循环只在素材台账路线（ref 与导演台 r2v）里发生。
 MODES_ASSET = ("ref", "director")
@@ -92,7 +94,7 @@ _LABELS: dict[str, str] = {
     "qc_sequence": "QC 序列检",
     # 新主干检查点之后的续段（写镜 / 收尾；#407）
     "mainstream_continue": "续段执行",
-    # 分段循环（base 长片 / ref）
+    # 分段循环（现行只有 ref；``MODES_SEGMENT`` 仍含 base 是旧链遗留 #445）
     "segment_plan": "分段规划",
     "segment_write": "第 {n} 段写词",
     "segment_validate": "第 {n} 段校验",
@@ -137,13 +139,14 @@ _SKIP_WHEN: dict[str, str] = {
     "mainstream_continue":
         "仅新主干会话在镜头表审/词终审决议后续跑时出现（写镜或收尾）",
     "segment_plan":
-        "短视频（≤10 秒）没有分段循环，跳过",
+        "仅走分段循环的路线出现（现行只有 ref，恒走分段、含 1 段直出）；"
+        "base 三档恒不进（旧链 >10 秒阈值已退役，legacy #445 核查）",
     "segment_write":
-        "仅长片分段循环出现（base >10 秒、ref 恒走分段）",
+        "仅分段循环出现（现行只有 ref，恒走分段、含 1 段直出；base 三档恒不进）",
     "segment_validate":
-        "仅长片分段循环出现（base >10 秒、ref 恒走分段）",
+        "仅分段循环出现（现行只有 ref，恒走分段、含 1 段直出；base 三档恒不进）",
     "segment_assemble":
-        "仅长片分段循环收尾出现（base >10 秒、ref 恒走分段）",
+        "仅分段循环收尾出现（现行只有 ref，恒走分段、含 1 段直出；base 三档恒不进）",
     "asset_write":
         "仅素材台账路线（ref 与导演台 r2v）执行",
     "asset_proofread":
@@ -224,8 +227,8 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     add_chain(_MAIN_STREAM_STAGE1_CHAIN, MODES_CHAIN, "stage1_mainstream")
     # 新主干检查点决议后的续段 job（写镜或收尾）：名字不在链常量里，但同样发进度。
     add(_spec(jobs.MAINSTREAM_CONTINUE_NODE, MODES_BASE, "stage1_mainstream"))
-    # 分段循环（base 长片 / ref）。代码名带段号的前缀在 jobs 里用常量拼，这里标
-    # per_segment，前端按事件里的两位段号展开模板。
+    # 分段循环（现行只有 ref；模板仍列 base 是旧链遗留 #445）。代码名带段号的前缀
+    # 在 jobs 里用常量拼，这里标 per_segment，前端按事件里的两位段号展开模板。
     add(_spec(jobs.SEGMENT_PLAN_NODE, MODES_SEGMENT, "segment"))
     add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=True))
     add(_spec(jobs.SEGMENT_VALIDATE_NODE, MODES_SEGMENT, "segment", per_segment=True))
