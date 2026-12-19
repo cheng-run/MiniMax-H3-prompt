@@ -4173,12 +4173,54 @@ MUTATIONS: tuple[Mutation, ...] = (
         # （端坐/面朝/stands facing）被判 missing_action——「位姿类词才算有
         # 动作」这条守卫当场红（#420）。
         "src/minimax_h3_prompt/qc_gates.py",
-        "ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS + _POSE_ACTION_WORDS",
-        "ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS  # 变异：位姿词出表（#420）",
+        "ACTION_WORDS: tuple[str, ...] = (\n"
+        "    _ACTION_WORDS + _POSE_ACTION_WORDS + _INFRAME_MOTION_WORDS)",
+        "ACTION_WORDS: tuple[str, ...] = (\n"
+        "    _ACTION_WORDS + _INFRAME_MOTION_WORDS)  # 变异：位姿词出表（#420）",
         ("tests/test_qc_gates_407.py"
          "::test_pose_words_count_as_action_in_pre_and_post",),
         "位姿词出表＝纯姿态合法条目整类误杀——"
         "「位姿类词在表内才算有动作」这条守卫必须咬住（#420）",
+    ),
+    Mutation(
+        "qc_camera_motion_not_action",
+        # 运镜分支关掉：真实第 4 镜「Pan Right…摇向…进入画面」又被判静态阻断——
+        # 2026-12-19 第三次复发回归用例当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    if _CAMERA_MOTION_RE.search(lowered):\n"
+        "        return True",
+        "    if False:  # 变异：运镜词不算动作（2026-12-19）\n"
+        "        return True",
+        ("tests/test_qc_gates_407.py"
+         "::test_camera_motion_counts_as_action_and_static_compounds_do_not",),
+        "运镜分支关掉＝纯运镜镜头判静态阻断——"
+        "「运镜也算这一镜在动什么」这条守卫必须咬住（2026-12-19）",
+    ),
+    Mutation(
+        "qc_static_compounds_not_stripped",
+        # 不再剥「保持」这类静态合成词：单字「持」把纯静态句误判成有动作——
+        # 反例当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "    stripped = lowered\n"
+        "    for compound in _NON_ACTION_COMPOUNDS:\n"
+        "        stripped = stripped.replace(compound, \"□\" * len(compound))",
+        "    stripped = lowered  # 变异：静态合成词不再剥离（2026-12-19）",
+        ("tests/test_qc_gates_407.py"
+         "::test_camera_motion_counts_as_action_and_static_compounds_do_not",),
+        "不剥静态合成词＝「保持」里的「持」把静态句判成有动作——"
+        "「静态合成词不算动作」这条守卫必须咬住（2026-12-19）",
+    ),
+    Mutation(
+        "storyboard_motion_requirement_dropped",
+        # 分镜提示词丢掉「每镜写清在动什么」这条铁律：产出端又不知道判据——
+        # 判据/产出端口径一致守卫当场红。
+        "src/minimax_h3_prompt/prompts/storyboard.md",
+        "**每镜必须写清「这一镜在动什么」**",
+        "**镜头要求**",
+        ("tests/test_qc_gates_407.py"
+         "::test_storyboard_prompt_states_shot_motion_requirement",),
+        "提示词丢动作要求＝产出端不知道判据、静态镜反复被拦返工——"
+        "「产出端与判据同口径」这条守卫必须咬住（2026-12-19）",
     ),
     Mutation(
         "qc_downstream_invalidation_disabled",
@@ -4282,6 +4324,30 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_prompt_review_approve_recomputes_stale_qc_report",),
         "批准门读旧报告＝代码已修的旧会话仍被过期误报拦死——"
         "「词终审按当前词面重算」这条守卫必须咬住（2026-12-16）",
+    ),
+    Mutation(
+        "qc_shot_review_uses_stale_pre_report",
+        # 镜头审批准退回只读落盘旧 PRE 快照：旧规则误报的会话永远过不去——
+        # 镜头审现算 PRE 守卫当场红（2026-12-19 第三次复发后补）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                        if (_qc_session is not None\n"
+        "                                and target.kind\n"
+        "                                == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW):\n"
+        "                            _record_fresh_pre_report(\n"
+        "                                _qc_state,\n"
+        "                                str(_qc_state.get(\"shot_table\") or \"\"))\n"
+        "                            reports = dict(_qc_state.get(\"qc_reports\") or {})\n"
+        "                            report = reports.get(gate) or {}",
+        "                        if False:  # 变异：镜头审读旧 PRE（2026-12-19）\n"
+        "                            _record_fresh_pre_report(\n"
+        "                                _qc_state,\n"
+        "                                str(_qc_state.get(\"shot_table\") or \"\"))\n"
+        "                            reports = dict(_qc_state.get(\"qc_reports\") or {})\n"
+        "                            report = reports.get(gate) or {}",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_shot_review_approve_recomputes_stale_pre_qc_report",),
+        "镜头审读旧 PRE＝判据修好后旧会话仍被过期误报拦死——"
+        "「镜头审按当前镜头表现算 PRE」这条守卫必须咬住（2026-12-19）",
     ),
     Mutation(
         "director_r2v_asset_cells_drop_director_mode",

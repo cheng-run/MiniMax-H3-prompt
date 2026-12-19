@@ -275,6 +275,39 @@ def test_prompt_review_approve_recomputes_stale_qc_report(workbench):
     assert done["status"] == "completed"
 
 
+def test_shot_review_approve_recomputes_stale_pre_qc_report(workbench):
+    """镜头审批准也按当前镜头表现算 PRE（2026-12-19 实跑复发后补）。
+
+    动作判据重做前落盘的旧会话，qc_reports.pre 里留着旧规则报的
+    missing_action；若镜头审 approve 只读旧快照，代码修好后这份会话仍被
+    过期误报拦死。这里把盘面 PRE 改回旧误报，批准必须重算并放行。
+    """
+    root, _model = workbench
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        state_path = Path(root, session_id, SESSION_FILENAME)
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        reports = data["stage_state"]["qc_reports"]
+        reports["pre"]["issues"] = [{
+            "code": "missing_action", "shot": 1,
+            "message": "旧动作词表误报", "blocking": True}]
+        reports["pre"]["blocked"] = True
+        state_path.write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        resp = _resolve(client, session_id, "mainstream_shot_review",
+                        decision="approve")
+        assert resp.status_code == 202, resp.text
+        _wait_job(client, session_id, resp.json()["job_id"])
+        detail = client.get(f"/api/v1/sessions/{session_id}").json()
+
+    kinds = [i["kind"] for i in detail["action_items"]
+             if i["status"] == "pending"]
+    assert kinds == ["mainstream_prompt_review"]
+
+
 def test_prompt_revise_rewrites_only_the_named_shot(workbench):
     """返工只动被点名镜：意见点名第 2 镜；第 1 镜逐字节不变，第 2 镜按意见重掷。
 
