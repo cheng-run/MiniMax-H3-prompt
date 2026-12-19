@@ -1,6 +1,7 @@
 # 等待判定：首字节线、块间线与调用预算
 
 > **状态（2026-11-02 复核）**：仍生效。证据：`model_factory.py` 三条线常量、`agents/__init__.py:574`（判据分派）。**已知缺口 1、2 已关闭**：圆桌改走 `run_direct_call`（`graph/roundtable.py:53`），读图改流式（`tools/reference_auditor.py:63-70`）。
+> **状态（2026-12-18 追加）**：部分失效——三条线与直调唯一入口 `run_direct_call`（`agents/__init__.py:598`）仍现行；但上行「圆桌改走 `run_direct_call`（`graph/roundtable.py:53`）」已随圆桌子图本体删除（#435，ADR 0045 决定 3）失效，`graph/roundtable.py` 已删，`src` 里 `roundtable_max_rounds` 只剩配置死键注记（`config.py:127`）。现行直调调用方是资产图、澄清、导演台规划与段写词等（见 `agents/__init__.py` 的 `run_direct_call` 与各调用点）。
 
 走向导跑阶段 1 / 阶段 2 时，终端上只有一行 `▶ art_director 正在处理……`，之后**完全沉默**；而 `run_agent` 的旧策略是「等满 900 秒 → 自动重试一次 → 再等满 900 秒 → 抛错退出」。用户既不知道第一次的 900 秒是白等，也不知道第二次还会白等。2026-10-21 的一次真实运行把这笔代价量了出来：两轮向导合计墙钟约 **67 分钟**，其中 **45 分钟纯粹花在等超时上**，产出为零——三次 900 秒全部是**卡住的连接**。
 

@@ -1,6 +1,8 @@
 # 多参分段的留存分析只带本段镜头——整片重复会把别的段演一遍
 
 > **状态（2026-11-02 复核）**：仍生效。证据：`ref_segments.py:295`（写段前裁留存分析）。
+> **状态（2026-12-18 追加）**：仍现行，证据行号已漂移——上行 `ref_segments.py:295` 现为 `ref_segments.py:305`（`scope_retention_to_shots` 写段前调，调用点在 `RefSegmentJob._generate` 的 `:305-307`）；行号会漂，正文的调用点描述仍准。ref 每段 4 张新口径（#441）尚未落地，不影响本文裁定。
+> **状态（2026-12-19 追加）**：上条「ref 每段 4 张新口径（#441）尚未落地」已过期——该口径（每段硬上限 4 张、人物＞场景＞道具、超限先舍道具）已由 **#448** 落地并接入 ref 规划/写段预算（`material_rules.py`、`segment_refs.py`）；本文「留存分析只带本段镜头」的裁定不受影响。
 
 多参（ref2va）每段的 `retention_analysis` 从「逐段原样重复整片定义」改为「只带本段镜头涉及的条目」（`segment_refs.scope_retention_to_shots`，写段前在 `RefSegmentJob._generate` 里裁）。`subject_definitions` 不变，仍逐段重复整片定义——ADR 0011 的理据（标签语义一致）只适用于它。
 

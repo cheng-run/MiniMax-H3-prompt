@@ -1,6 +1,7 @@
 # 导演台成片画幅只有一处真源：向导问一次，包与节点都照它
 
 > **状态（2026-11-04 复核）**：仍生效。证据：`director/film_canvas.py`（判定与派生）、`ui/wizard.py` 的 `_choose_film_canvases`（唯一问答）、`ui/wizard_director.py` 的 `node_setup_lines` 调用点（打包后交代节点）。
+> **状态（2026-12-18 追加）**：部分失效——「一处真源」（`director/film_canvas.py` 派生、打包取 `film_canvas.film_settings`、`film_canvas.node_setup_lines` 节点交代）仍现行；但上行说的「唯一问答在 `ui/wizard.py` 的 `_choose_film_canvases`」只对已冻结的终端向导成立，工作台现行问答是创建会话时的 `canvas`／`canvases` 字段归一（`api/routes/sessions.py` 的 `_canvases_from_payload` → `film_frame_canvases(snap_film_size(...))`），再经 `director/film_canvas.py` 的 `film_settings` 落到导演包。
 
 日期：2026-11-04。关系：落实 #161（#157 的范围外跟进项）；修正
 `docs/adr/0024-director-route-native-semantics.md` 之后仍然存在的「画幅三处声明」；

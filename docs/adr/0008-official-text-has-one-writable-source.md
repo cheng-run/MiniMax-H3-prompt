@@ -1,6 +1,7 @@
 # 官方原文只有一处可写来源：references 是给人读的对照物，原文由加载处注入
 
 > **状态（2026-11-02 复核）**：仍生效。证据：`agents/__init__.py:50`（`OFFICIAL_VERBATIM_ROLES`）与 `:55`（`OFFICIAL_VERBATIM_MARKER`）。
+> **状态（2026-12-18 追加）**：仍现行（角色提示词加载处从常量注入官方原文、`OFFICIAL_VERBATIM_ROLES` 显式白名单与 `OFFICIAL_VERBATIM_MARKER` 单处定义不变）；但白名单成员已换代——整片提示词工程师角色 `prompt_engineer` 及其 `prompts/prompt_engineer.md` 已随 #410 整片出口删除，现行 `OFFICIAL_VERBATIM_ROLES` 只有 `per_shot_writer`（`agents/__init__.py:53`），标记在 `:58`；上行 `:50`/`:55` 的行号已漂。正文「当前只有整片提示词工程师要」指旧口径。
 
 2026-09-27（issue #35）。
 

@@ -1,6 +1,7 @@
 # base 段写动机不再投料：三臂实验结论与边界
 
 > **状态（2026-11-20 复核）**：已接受；随 #355 收口，父 spec #349。本文把「base 段写动机」这条线的结论与证据边界就地记下，供下一轮不必重开。**不改任何代码**——`MOTIVE_DISCIPLINE_BASE` 文本原样留仓。
+> **状态（2026-12-18 追加）**：仍为历史实验结论（不再投料）；`MOTIVE_DISCIPLINE_BASE` 仍在 `writing_disciplines.py` 并由 `segment_prompts.py` 注入 base 写段模板，但工作台新会话的 base 主流三档不进段循环（`api/jobs.py` 的 `_needs_segment_loop` 对 `is_mainstream_brief` 返回 False），该模板现行只剩旧 base 长片与已冻结的终端向导消费（#435；见 ADR 0036/0041 的 2026-12-18 追加行）；ref 与导演台写段请求不受影响的结论不变。
 
 ## 背景
 

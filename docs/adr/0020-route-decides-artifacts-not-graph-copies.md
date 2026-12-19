@@ -1,6 +1,7 @@
 # 路线决定产物集，不复制管线图
 
 > **状态（2026-11-02 复核）**：仍生效；判据在 issue #103 泛化成路线能力函数（导演台路线加入后 `Brief.mode` 不再是唯一输入）。证据：`brief_parser.py:202`（`route_emits_asset_prompts`）。
+> **状态（2026-12-18 追加）**：原则仍现行（路线由 `brief_parser` 的能力函数决定产物集，共用一条阶段 1 链、不复制管线图）；但正文与证据里的旧链名已换代：`_STAGE1_CHAIN` 已随旧链删除（#435，ADR 0045）换成 `_MAIN_STREAM_STAGE1_CHAIN`，`_STAGE2_CHAIN` 已随整片组装出口删除（#410）。路线判据已从 `Brief.mode` 扩到 base/ref/director 与导演台四模式，见 `brief_parser.py` 的 `route_emits_asset_prompts` / `route_emits_frame_prompts` / `route_uses_asset_ledger` 等函数。
 
 2026-10-23 回滚之后，仍有一个反复被提出的选项：既然首尾帧路线不该产出「资产图提示词」、多参路线必须有它们，为什么不**复制一份管线图**（base 图 / ref 图），让每条路线各走一张？本记录写下否决「两套图」的三条证据，以及取而代之的决定：**路线（`Brief.mode`）决定产物集**，两条路线继续共用同一张管线图、同一套设计节点。父票为 issue #77。
 
