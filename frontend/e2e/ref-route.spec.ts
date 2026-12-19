@@ -244,7 +244,7 @@ test('多参 20 秒：零素材起跑 → 派生两件 → 循环（拒→改词
     deliverable.locator('article', { hasText: 'injection-card.md' }).getByRole('button'),
   ).toHaveText('复制')
 
-  // -- 段分区：两段、段内参考素材只读且不含放弃件，第 1 段等交视频 ------------------
+  // -- 段分区：两段、段内参考素材只读；第 1 段等交视频 --------------------------------
   await page.getByRole('tab', { name: '分段' }).click()
   await expect(page.getByText('已通过 0 / 总数 2')).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('[data-segment-index]')).toHaveCount(2)
@@ -252,11 +252,22 @@ test('多参 20 秒：零素材起跑 → 派生两件 → 循环（拒→改词
   const segmentAssets = page.locator('[data-segment-index="1"] [data-segment-assets]')
   await expect(segmentAssets).toContainText('本段参考素材')
   await expect(segmentAssets).toContainText(ASSET_ONE)
-  // 定义逐段重复：两段都带同一个 Subject 的接线，但放弃件不进任何一段的子集。
-  await expect(page.locator('[data-segment-index="2"] [data-segment-assets]')).toContainText(
-    ASSET_ONE,
-  )
-  await expect(page.getByRole('tabpanel')).not.toContainText(ASSET_TWO)
+  // 第 2 件已放弃：它不进 _ref_plan_inputs（只收 passed），所以段内子集不许把它
+  // 映射成已定稿的桩素材2。但阶段 1 的镜头表原文仍带 `<Picture 2>`（#279：放弃
+  // 「不自动改写已定稿的文本」，分镜表与段词里的指称变成无图指称），
+  // compute_segment_scope 会把登记表里没有的这个标签收成「（未登记素材）」占位
+  // （没有语义名与正本路径）。因此两段子集都可能出现该占位；旧断言「两段都带
+  // 桩素材1」来自 #410 之前的桩形态（旧 final_prompt 只喂已定稿件 → 整片只有
+  // Shot 1，被机械拆成两段后各自复用它），不是现行不变量。
+  await expect(segmentAssets).toContainText('（未登记素材）')
+  await expect(segmentAssets).not.toContainText(ASSET_TWO)
+  const secondAssets = page.locator('[data-segment-index="2"] [data-segment-assets]')
+  await expect(secondAssets).toContainText('（未登记素材）')
+  await expect(secondAssets).not.toContainText(ASSET_ONE)
+  await expect(secondAssets).not.toContainText(ASSET_TWO)
+  // 段摘要取自阶段 1 镜头表原文，放弃件的名字仍以无图指称留在文字里（#279 明说
+  // 不改写已定稿文本）；它只出现在摘要引用中，不进上面的素材子集，也不进注入卡。
+  await expect(page.locator('[data-segment-index="2"] .segment__summary')).toContainText(ASSET_TWO)
 
   // -- 逐段交视频（按快照里的段长现造）→ 拼接 ------------------------------------
   const detail = (await (await page.request.get(`/api/v1/sessions/${sessionId}`)).json()) as {

@@ -1,19 +1,21 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { skipClarifications } from './clarification'
 
-// D8-7（#266）：导演台整条路线的浏览器证据。
+// #437 / #444：导演台路线的浏览器证据。
 //
 // 真实浏览器 + 真实 FastAPI + 确定性桩管线（serve-e2e.mjs 注入 MINIMAX_FAKE_PIPELINE=1）。
-// 走完整闭环：建 director 会话 → 阶段 1 → 开场首帧 + 画幅 → 规划/写段 → 打包下载 →
-// 段回交（一条合并导出、一条单段导出）→ 改一段级联 → 交付归档。
+// fl2v 走现行统一主干：阶段 1 两主流卡 → 阶段 2 规划与首批写词 → 开场首帧 → 段循环
+// 双门（第 2 段首帧词审批卡、段图卡、段尾帧词审批）→ 三段落盘 → 初始包下载 → 交付归档。
+// r2v 复用 D7 素材台账与素材循环，经素材循环后进入导演台规划/交付。
 //
-// 造件一律调仓库 `.venv` 里的桩函数（与 longfilm.spec.ts 同形）：帧数从桩计划现算，
-// 不在 TS 里重写一套 ffmpeg 逻辑，也不手抄「第几段多少帧」。
+// 造件一律调仓库 `.venv` 里的桩函数：帧数从桩计划现算，不在 TS 里重写一套 ffmpeg
+// 逻辑，也不手抄「第几段多少帧」。
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..', '..')
 const python = resolve(
@@ -24,12 +26,144 @@ const python = resolve(
 
 const PLOT = 'E2E 导演台三段闭环与交付'
 
+/** 深链里的会话路径段（保持百分号编码）：API 路径参数要用它逐字拼。 */
+function rawSessionPathFromUrl(rawUrl: string): string {
+  return new URL(rawUrl).pathname.replace(/^\/sessions\//, '')
+}
+
+/** 会话标识的解码形态：目录名按逐段解码拼回，含 `/` 的标识也不丢段。 */
+function decodedSessionIdFromUrl(rawUrl: string): string {
+  return rawSessionPathFromUrl(rawUrl).split('/').map(decodeURIComponent).join('/')
+}
+
+/** 会话目录：数据根（``H3_DATA_ROOT``，未设则仓库根）下的 ``output/sessions/<标识>``。 */
+function sessionDirectory(sessionId: string): string {
+  const root = process.env.H3_DATA_ROOT ? resolve(process.env.H3_DATA_ROOT) : repoRoot
+  return join(root, 'output', 'sessions', sessionId)
+}
+
+/** 读会话盘面文本；文件尚未落盘时返回 null，交给 expect.poll 等到出现。 */
+function readSessionText(sessionId: string, relativePath: string): string | null {
+  try {
+    return readFileSync(join(sessionDirectory(sessionId), relativePath), 'utf-8')
+  } catch {
+    return null
+  }
+}
+
+/** 等文件落盘并返回正文（导演台阶段 2 / 段循环各步都是异步 job，不能凭固定睡眠）。 */
+async function waitForSessionFile(sessionId: string, relativePath: string): Promise<string> {
+  await expect
+    .poll(() => readSessionText(sessionId, relativePath), { timeout: 30_000 })
+    .not.toBeNull()
+  const text = readSessionText(sessionId, relativePath)
+  if (text === null) {
+    throw new Error(`会话文件未落盘：${relativePath}`)
+  }
+  return text
+}
+
+interface DirectorItem {
+  item_id: string
+  kind: string
+  status: string
+  segment_index?: number | null
+}
+
+async function sessionActionItems(page: Page, rawSessionPath: string): Promise<DirectorItem[]> {
+  const response = await page.request.get(`/api/v1/sessions/${rawSessionPath}`)
+  if (!response.ok()) {
+    return []
+  }
+  const detail = (await response.json()) as { action_items?: DirectorItem[] }
+  return detail.action_items ?? []
+}
+
+async function pendingDirectorItemId(
+  page: Page,
+  rawSessionPath: string,
+  kind: string,
+): Promise<string> {
+  const items = await sessionActionItems(page, rawSessionPath)
+  return items.find((item) => item.kind === kind && item.status === 'pending')?.item_id ?? ''
+}
+
+/** 等某类待办出现并返回 item_id（空串表示还没出现）。 */
+async function waitForPendingDirectorItem(
+  page: Page,
+  rawSessionPath: string,
+  kind: string,
+): Promise<string> {
+  let itemId = ''
+  await expect
+    .poll(
+      async () => {
+        itemId = await pendingDirectorItemId(page, rawSessionPath, kind)
+        return itemId
+      },
+      { timeout: 30_000 },
+    )
+    .not.toBe('')
+  return itemId
+}
+
+/** 等某段某类待办出现并返回 item_id（导演台帧词审批按段挂，可能多段同 kind）。 */
+async function waitForPendingSegmentDirectorItem(
+  page: Page,
+  rawSessionPath: string,
+  kind: string,
+  segmentIndex: number,
+): Promise<string> {
+  let itemId = ''
+  await expect
+    .poll(
+      async () => {
+        const items = await sessionActionItems(page, rawSessionPath)
+        itemId =
+          items.find(
+            (item) =>
+              item.kind === kind &&
+              item.status === 'pending' &&
+              Number(item.segment_index) === segmentIndex,
+          )?.item_id ?? ''
+        return itemId
+      },
+      { timeout: 30_000 },
+    )
+    .not.toBe('')
+  return itemId
+}
+
+/**
+ * 段尾帧词审批（主流 fl2v 双批准门的第二道）：前端当前只给段首帧词审批卡，段尾帧词
+ * 审批卡没有界面入口，所以经生产 API 的同一 resolve 端点批准「文字裁定事实」。
+ * 这里只做生产接口调用，不绕过任何门——待办必须真的 pending 才发请求。
+ */
+async function approveDirectorSegmentReview(
+  page: Page,
+  rawSessionPath: string,
+  kind: string,
+  segmentIndex: number,
+): Promise<void> {
+  const itemId = await waitForPendingSegmentDirectorItem(page, rawSessionPath, kind, segmentIndex)
+  const response = await page.request.post(
+    `/api/v1/sessions/${rawSessionPath}/action-items/${itemId}/resolve`,
+    {
+      data: { decision: 'approve' },
+      headers: {
+        'Idempotency-Key': `e2e-${kind}-${segmentIndex}-${Date.now()}`,
+      },
+    },
+  )
+  expect(response.status(), await response.text()).toBe(202)
+}
+
 interface Assets {
   exports: number[]
   merged: number[]
 }
 
-/** 用桩函数的真实计划造件：三张图 + 三段段视频 + 一条成片。 */
+/** 用桩函数的真实计划造件：两张图 + 三段单段视频 + 一条整片成片。 */
 function buildAssets(outDir: string): Assets {
   mkdirSync(outDir, { recursive: true })
   const code = [
@@ -43,7 +177,7 @@ function buildAssets(outDir: string): Assets {
     'Image.new("RGB", (736, 1280), (30, 40, 60)).save(out / "start.png")',
     'Image.new("RGB", (736, 1280), (60, 30, 40)).save(out / "cut.png")',
     'write_director_segment_video(out / "seg1.mp4", segs[0].export_frames)',
-    'write_director_segment_video(out / "seg2-merged.mp4", segs[1].end_frame)',
+    'write_director_segment_video(out / "seg2.mp4", segs[1].export_frames)',
     'write_director_segment_video(out / "seg3.mp4", segs[2].export_frames)',
     'write_director_segment_video(out / "film.mp4", plan.total_frames)',
     'print(json.dumps({',
@@ -96,11 +230,10 @@ async function submitSegmentVideo(
   await page.getByRole('button', { name: '提交视频' }).click()
 }
 
-test('导演台三段：阶段 1 → 首帧 → 打包下载 → 两种段回交 → 级联 → 交付归档', async ({
+test('导演台 fl2v 现行三段：两主流卡 → 开场首帧 → 双门段循环 → 打包下载 → 交付归档', async ({
   page,
 }, testInfo) => {
-  // 这条闭环比别的 spec 长：四个桩视频 + 三张图 + 五段回交 + 打包 + 交付。60 秒是
-  // 为单步交互写的默认值，覆盖不了一次全片。
+  // 这条闭环长：四个桩视频 + 两张图 + 三阶段审批与回交 + 打包 + 交付，60 秒默认值不够。
   test.setTimeout(300_000)
   const outDir = testInfo.outputPath('assets')
   const assets = buildAssets(outDir)
@@ -114,63 +247,123 @@ test('导演台三段：阶段 1 → 首帧 → 打包下载 → 两种段回交
   await page.locator('textarea[name="plot"]').fill(PLOT)
   await page.getByRole('radio', { name: '导演台（director）' }).check()
   await page.locator('select[name="director_mode"]').selectOption('fl2v')
-  await page.locator('input[name="director_node_id"]').fill('e2e-node-266')
+  await page.locator('input[name="director_node_id"]').fill('e2e-node-444')
   await page.locator('input[name="duration"]').fill('14')
   await page.getByRole('button', { name: '创建并开始' }).click()
   // 起步澄清（#339）：桩管线也会问，面板展开后跳过，创建照旧一步到位。
   await skipClarifications(page)
   await expect(page).toHaveURL(/\/sessions\/.+/)
-
-  // --- 阶段 1 审查通过 ---
   await expect(page.getByText('等待人工').first()).toBeVisible({ timeout: 20_000 })
-  await page.getByRole('tab', { name: '审查与待办' }).click()
-  await expect(page.getByText('分场剧本（桩管线第 1 稿）')).toBeVisible()
-  await page.getByRole('button', { name: '通过' }).click()
 
-  // --- 开场首帧（画幅与配置的 736×1280 一致，不需要确认勾选）---
+  const raw = rawSessionPathFromUrl(page.url())
+  const decoded = decodedSessionIdFromUrl(page.url())
+
+  // --- 阶段 1 现行两主流卡：镜头审 → 词终审 → 转阶段 2 ---
+  await page.getByRole('tab', { name: '审查与待办' }).click()
+  const shotCard = page.locator('[data-mainstream-shot-review]')
+  await expect(shotCard).toBeVisible({ timeout: 20_000 })
+  await expect(shotCard).toContainText('分镜镜头表（桩管线第 1 稿）')
+  await expect(page.locator('.review-card')).toHaveCount(0)
+  await shotCard.getByRole('button', { name: '通过，开始逐镜写词' }).click()
+
+  const promptCard = page.locator('[data-mainstream-prompt-review]')
+  await expect(promptCard).toBeVisible({ timeout: 30_000 })
+  await expect(promptCard).toContainText('终审逐镜词（语义项由你裁定）')
+  await expect(promptCard).toContainText('（桩管线第 1 稿逐镜词）')
+  await promptCard.getByRole('button', { name: '通过，交付' }).click()
+
+  // --- 阶段 2 已落规划与首批词，开场图缺失先停交图卡 ---
   await expect(page.getByRole('heading', { name: '提交开场首帧' })).toBeVisible({
-    timeout: 20_000,
+    timeout: 30_000,
   })
+  const planText = await waitForSessionFile(decoded, 'director/plan.json')
+  expect(planText).toContain('"opening"')
+  expect(planText).toContain('"camera_cut"')
+  expect(planText).toContain('"ending"')
+  const firstframe2 = await waitForSessionFile(decoded, 'director/firstframe-02.md')
+  expect(firstframe2).toContain('第 2 段段首帧（桩管线）')
+  // 未过段首帧词审批门前：第 2 段运动词与尾帧词都不得落盘（先图后词闸）。
+  expect(readSessionText(decoded, 'director/segment-02.md')).toBeNull()
+  expect(readSessionText(decoded, 'director/tailframe-02.md')).toBeNull()
+
   await page.locator('#director-start-upload').setInputFiles(resolve(outDir, 'start.png'))
   // 上传是异步的：选中值落进下拉之后才算交得上（不然点提交只会被客户端拦成「请先选」）。
   await expect(page.locator('#director-start-asset')).not.toHaveValue('')
   await page.getByRole('button', { name: '提交开场首帧并继续' }).click()
 
-  // --- 规划 / 写段 / 打包：三段表落盘，第 1 段等视频 ---
+  // --- 段表就位：三段，第 1 段等视频；阶段 2 已写第 1/3 段运动词、第 2 段仍缺 ---
   await page.getByRole('tab', { name: '分段' }).click()
   await expect(page.getByText('已通过 0 / 总数 3')).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('[data-segment-index="1"]')).toContainText('等待交视频')
+  expect(
+    (await waitForSessionFile(decoded, 'director/segment-01.md')).trim().length,
+  ).toBeGreaterThan(0)
+  expect(
+    (await waitForSessionFile(decoded, 'director/segment-03.md')).trim().length,
+  ).toBeGreaterThan(0)
+  expect(readSessionText(decoded, 'director/segment-02.md')).toBeNull()
 
-  // --- 第 1 段（开场）：单段导出 107 ---
+  // --- 第 1 段：单段导出 107 → 挂第 2 段首帧词审批卡 ---
   await submitSegmentVideo(page, 1, resolve(outDir, 'seg1.mp4'))
   await expect(page.getByText('已通过 1 / 总数 3')).toBeVisible({ timeout: 30_000 })
 
-  // --- 第 2 段（切镜）：先交本段首帧图，再交**合并导出**（前 2 段累计 214）---
   await page.getByRole('tab', { name: '审查与待办' }).click()
-  await expect(page.getByRole('heading', { name: '第 2 段的段首帧' })).toBeVisible({
+  const firstframeCard = page.locator('[data-director-firstframe-review]')
+  await expect(firstframeCard).toBeVisible({ timeout: 30_000 })
+  await expect(firstframeCard.getByRole('heading', { name: '第 2 段的段首帧词' })).toBeVisible()
+  await expect(firstframeCard).toContainText('第 2 段段首帧（桩管线）')
+  // 未批首帧词前不挂段图卡、不写第 2 段运动词。
+  await expect(page.locator('#director-segment-image-upload')).toHaveCount(0)
+  expect(readSessionText(decoded, 'director/segment-02.md')).toBeNull()
+  await firstframeCard.getByRole('button', { name: '通过', exact: true }).click()
+
+  // --- 第 2 段（切镜）：先交本段首帧图 → 段尾帧词写盘并挂审批（无界面卡） ---
+  await expect(page.getByRole('heading', { name: '第 2 段的段首帧', exact: true })).toBeVisible({
     timeout: 30_000,
   })
   await page.locator('#director-segment-image-upload').setInputFiles(resolve(outDir, 'cut.png'))
   await expect(page.locator('#director-segment-image')).not.toHaveValue('')
   await page.getByRole('button', { name: '提交段首帧并继续' }).click()
 
-  await submitSegmentVideo(page, 2, resolve(outDir, 'seg2-merged.mp4'))
+  const tail2 = await waitForSessionFile(decoded, 'director/tailframe-02.md')
+  expect(tail2).toContain('变换指令（第 2 段，桩管线）')
+  // 尾帧词未批前挂审批待办、不得挂第 2 段交视频待办（双批准门第二道）。
+  await waitForPendingSegmentDirectorItem(page, raw, 'director_tailframe_review', 2)
+  expect(
+    (await sessionActionItems(page, raw)).filter(
+      (item) => item.kind === 'segment_video' && item.status === 'pending',
+    ),
+  ).toEqual([])
+  await approveDirectorSegmentReview(page, raw, 'director_tailframe_review', 2)
+
+  const seg2Text = await waitForSessionFile(decoded, 'director/segment-02.md')
+  expect(seg2Text.trim().length).toBeGreaterThan(0)
+  // 批准尾帧词后才挂第 2 段交视频待办：交该段单段导出 107。
+  await submitSegmentVideo(page, 2, resolve(outDir, 'seg2.mp4'))
   await expect(page.getByText('已通过 2 / 总数 3')).toBeVisible({ timeout: 30_000 })
 
-  // --- 第 3 段（收尾）：单段导出 119 ---
+  // --- 第 3 段（收尾）：尾帧词审批（无界面卡）→ 交单段导出 119 ---
+  const tail3 = await waitForSessionFile(decoded, 'director/tailframe-03.md')
+  expect(tail3).toContain('变换指令（第 3 段，桩管线）')
+  await waitForPendingSegmentDirectorItem(page, raw, 'director_tailframe_review', 3)
+  expect(
+    (await sessionActionItems(page, raw)).filter(
+      (item) => item.kind === 'segment_video' && item.status === 'pending',
+    ),
+  ).toEqual([])
+  await approveDirectorSegmentReview(page, raw, 'director_tailframe_review', 3)
   await submitSegmentVideo(page, 3, resolve(outDir, 'seg3.mp4'))
   await expect(page.getByText('已通过 3 / 总数 3')).toBeVisible({ timeout: 30_000 })
 
-  // --- 改一段级联：换掉第 3 段，下游只有它自己；重出按需词后再交一次 ---
-  const thirdSegment = page.locator('[data-segment-index="3"]')
-  await expect(thirdSegment).toContainText('已通过')
-  await thirdSegment.getByRole('button', { name: '换一段' }).click()
-  await expect(page.getByText('已通过 2 / 总数 3')).toBeVisible({ timeout: 30_000 })
-  await submitSegmentVideo(page, 3, resolve(outDir, 'seg3.mp4'))
-  await expect(page.getByText('已通过 3 / 总数 3')).toBeVisible({ timeout: 30_000 })
+  // 三段全通过：挂出唯一一道交付待办，初始包产物就绪。
+  const deliveryPending = await waitForPendingDirectorItem(page, raw, 'director_delivery')
+  expect(deliveryPending.length).toBeGreaterThan(0)
 
   // --- 打包下载：把初始包下载下来，改一段 prompt 造成最终包 ---
   await page.getByRole('tab', { name: '产物' }).click()
+  await expect(page.locator('[data-download="director/initial.mmxpack.zip"]')).toBeVisible({
+    timeout: 30_000,
+  })
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.locator('[data-download="director/initial.mmxpack.zip"]').click(),
@@ -178,7 +371,7 @@ test('导演台三段：阶段 1 → 首帧 → 打包下载 → 两种段回交
   const initialPack = testInfo.outputPath('initial.mmxpack.zip')
   await download.saveAs(initialPack)
   const finalPack = testInfo.outputPath('final.mmxpack.zip')
-  makeFinalPack(initialPack, finalPack)
+  makeFinalPack(initialPack, finalPack, 1)
 
   // --- 交付归档：成片 + 最终包 ---
   await page.getByRole('tab', { name: '交付' }).click()

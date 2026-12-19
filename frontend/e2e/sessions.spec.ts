@@ -13,6 +13,14 @@ function encodePath(value: string): string {
   return value.split('/').map(encodeURIComponent).join('/')
 }
 
+// 详情页头部 p.status-line 里唯一的 StatusBadge 标签（会话七态的唯一展示口）。
+// 不用裸 getByText(/运行中|等待人工|已完成/)：统一链进度节点的 .node__state 也会
+// 出现多个「已完成」（实测 10 个命中），严格模式会冲突；而 `.first()` 又会让节点
+// 状态替会话状态作证，把「状态已离开已创建」这条语义偷换掉。
+function statusBadge(page: Page) {
+  return page.locator('.status-line .badge__label')
+}
+
 // 绕过表单直接建一个会话、但**不起跑**：用来制造卡在 created 的会话，验证兜底按钮。
 // 令牌在头里、幂等键唯一；与 media.spec 的页面内请求同一套路。
 async function createSessionWithoutJob(page: Page, plot: string): Promise<string> {
@@ -69,16 +77,16 @@ test('表单创建即自动起跑，跳转工作台且刷新可恢复', async ({
   expect(eventsResponse?.status()).toBe(200)
   expect(eventsResponse?.headers()['content-type']).toContain('text/event-stream')
 
-  // 自动起跑确实发生：状态离开「已创建」，否则会看到兜底「开始」按钮。
-  await expect(page.getByText(/运行中|等待人工|已完成/)).toBeVisible()
-  await expect(page.getByText('已创建')).toHaveCount(0)
+  // 自动起跑确实发生：状态徽标离开「已创建」，否则会看到兜底「开始」按钮。
+  await expect(statusBadge(page)).toHaveText(/运行中|等待人工|已完成/)
+  await expect(statusBadge(page)).not.toHaveText('已创建')
 
   // 深链刷新恢复：同一 URL 重载后仍按 session id 重拉快照（不是回列表）。
   const url = page.url()
   await page.reload()
   await expect(page).toHaveURL(url)
   await expect(page.getByRole('heading', { level: 1 })).toContainText(AUTO_PLOT)
-  await expect(page.getByText(/运行中|等待人工|已完成/)).toBeVisible()
+  await expect(statusBadge(page)).toHaveText(/运行中|等待人工|已完成/)
 })
 
 test('created 兜底：刷新不丢，「开始」能把它推起来', async ({ page }) => {
@@ -87,18 +95,16 @@ test('created 兜底：刷新不丢，「开始」能把它推起来', async ({ 
   await page.goto(`/sessions/${encodePath(sessionId)}`)
 
   await expect(page.getByRole('heading', { level: 1 })).toContainText(CREATED_PLOT)
-  await expect(page.getByText('已创建')).toBeVisible()
+  await expect(statusBadge(page)).toHaveText('已创建')
   await expect(page.getByRole('button', { name: '开始' })).toBeVisible()
 
   // 刷新后会话仍是 created，兜底按钮还在（不会卡死、也不会丢）。
   await page.reload()
-  await expect(page.getByText('已创建')).toBeVisible()
+  await expect(statusBadge(page)).toHaveText('已创建')
   await expect(page.getByRole('button', { name: '开始' })).toBeVisible()
 
   await page.getByRole('button', { name: '开始' }).click()
-  await expect(page.getByText('运行中').or(page.getByText('等待人工'))).toBeVisible({
-    timeout: 15_000,
-  })
+  await expect(statusBadge(page)).toHaveText(/运行中|等待人工/, { timeout: 15_000 })
 })
 
 test('四分区：页内 tab 切换不进 URL，刷新回概览', async ({ page }) => {
@@ -142,10 +148,10 @@ test('SSE 订阅失败会重试：可见提示，恢复后自动重订阅且状�
 
   // 连接失败 → 订阅器按间隔重试并给出可见提示；会话状态仍来自快照，不丢。
   await expect(page.getByText('正在重连')).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByText('已创建')).toBeVisible()
+  await expect(statusBadge(page)).toHaveText('已创建')
 
   // 放行后下一次重试成功：提示消失（重新订阅，继续接收失效信号）。
   await page.unroute('**/events')
   await expect(page.getByText('正在重连')).toBeHidden({ timeout: 10_000 })
-  await expect(page.getByText('已创建')).toBeVisible()
+  await expect(statusBadge(page)).toHaveText('已创建')
 })
