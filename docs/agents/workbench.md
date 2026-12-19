@@ -41,10 +41,8 @@
 | `ref_capacity.py` | 多参容量外部契约 9/3/3/12；`asset_ledger.py` / `asset_loop.py` / `asset_proofread.py` 是 CLI 侧台账、循环与校对实现——工作台复用校对判据，不读 CLI 的 `asset-ledger.json` |
 | `frontend/src/features/sessions/` | 工作台五分区：`SessionDetailView`（壳/SSE/运行控制）、`ReviewTab`（审查与修订）、`AssetsTab` + `FrameSubmissionCard` + `FrameSubmissionReceipt` + `DirectorStartImageCard` / `DirectorSegmentImageCard`（素材与帧/段首图提交；`FrameSubmissionReceipt` 把已决议 `frame_submission` 待办的 `reason` 常驻在审查分区——帧卡提交后即消失，尺寸提示需要提交后仍可见的落点，#368）、`SegmentsTab` + `SegmentCard` + `DirectorPromptBlock`（长片分段只读展示、`segment_video` 回交、按需词复制、ref 段内素材只读回显与「换一段」）、`ArtifactsTab`（产物查看/复制/下载/通用媒体播放） |
 | `frontend/src/api/client.ts` | 生成契约的类型出口与唯一 API 门面：令牌注入、媒体/产物 URL、错误归一成 `ApiError` |
-| `scripts/accept_d2.py` | 真实 HTTP 验收驱动器（手动，不进 CI；启动时先取令牌） |
-| `scripts/accept_d3.py` | 媒体与素材的真实验收驱动器（手动；真实照片上传 + 真实 `final.mp4` 的 Range 与字节核对，报告落 `output/accept-d3/`） |
-| `scripts/accept_d4.py` | D4 真实浏览器验收驱动器（手动；Playwright + 真实 LLM 走审查/修订/帧提交/阶段 2/复制，报告落 `output/accept-d4/`） |
-| `scripts/accept_d6.py` | D6 真实长片验收驱动器（手动；真实 LLM + 用户 ComfyUI 生成的真段视频走分段规划/回交/读图/拼接，报告落 `output/accept-d6/`） |
+| `scripts/accept_d3.py` | 媒体与素材的真实验收驱动器（手动；真实照片上传 + 真实 `final.mp4` 的 Range 与字节核对，报告落 `output/accept-d3/`）；旧 `accept_d2/d4/d5/d6/accept_138` 已随 #443 退役 |
+| `.cursor/skills/verify-workbench/SKILL.md` | 八条路线现行真实验收 skill（纪律 + helper 命令 + 八份 `features/` 配方），默认验收入口；旧脚本步骤不再当现行流程（#442） |
 
 ## 不变量（改这些之前先读）
 
@@ -82,8 +80,12 @@
 - 取消是协作式：只在节点边界生效，job 记 `cancelled_at_node`；**不要承诺立即停止**。
 - 启动对账只把 `running` 收成 `interrupted`，**不自动续跑**。
 - 阶段 2 中断后再 `advance`：按盘上事实续跑阶段 2（`_resume_step`），不回人工闸门。
-  **2026-12-18 现状**：base 主流没有阶段 2（阶段 1 终审即终态；`stage1_review` 只存在于旧会话）；
-  ref 是素材循环→`stage1_review`→段循环；导演台是阶段 2 先规划与批产首帧词，再按开场首帧卡等人工待办推进。
+  **2026-12-18 现状**：阶段 1 审查卡按路线分流——base 主流三档与导演台四模式走两张主流卡
+  （`mainstream_shot_review` → `mainstream_prompt_review`）；**ref 现行走 `stage1_review` 一张卡**
+  （`_finish_succeeded` 在 `_mainstream_checkpoint_kind` 返回 `None` 时回退挂出，**不是旧会话残留**）。
+  base 主流终审即终态（无阶段 2）；ref 的现行顺序是 `stage1_review` → 素材循环 → 补交口 →
+  注入卡 → 段循环；导演台终审后进阶段 2 规划与写段（r2v 先过素材循环再规划打包），
+  i2v/fl2v 再按开场首帧卡等人工待办推进。
 - **长片的段状态住快照**（`session.segments`，D6 §10）：段号、状态、提示词产物 id 与已交
   视频素材 id 都是快照字段，**每次段落定（通过/被拒/重建待办）立刻落盘**；事件重放不补它。
   重启后从第一条未通过的段继续——已通过段不重跑、不重收视频，`validating` 重跑校验
@@ -149,7 +151,7 @@
     条目上是同名**不同层**的字段——条目上存 `{model, source, keyword, evidence}` 对象，
     台账行上只存键；别把台账行交给 `model_of`。显示名不在台账里存第二份：详情响应按
     `image_config.IMAGE_MODEL_LABELS` 现渲染成 `RefOut.image_model_label`，卡片与素材
-    分区都读这一个字段。没有这个键的旧行（含早期预上传的 r2v 行）**回落到阶段 1 条目**
+    分区都读这一个字段。没有这个键的旧行（含早期版本遗留的 r2v 行）**回落到阶段 1 条目**
     （同一份 `generation.asset_image_models`）：验收现场整批旧会话的台账行都缺这个字段，
     只读台账会让 12 件全显示「未知」（#294）。两处都没有记录才读成「未知」，不编造一档。
   - **三档/四档**（`image_model_label`）在卡片上显示为「生图档：<显示名>」。想在工作台
@@ -284,7 +286,7 @@
 > 不进段循环**（`JobRunner._needs_segment_loop` 对 `is_mainstream_brief` 返回 False，
 > `api/jobs.py`）：阶段 1 终审即终态，逐镜词 `shots/shot-NN.md`（与 base I2VA 逐镜首帧词
 > `shots/firstframe-NN.md`）就是最终产物。现行分段只属于 **ref 段循环**（下节）与
-> **导演台段循环**（再下节）；`scripts/accept_d6.py` 与 `output/accept-d6/` 只作历史现场，
+> **导演台段循环**（再下节）；旧 D6 验收器与 `output/accept-d6/` 只作历史现场，
 > 不作现行验收配方（现行八条路线见 `.cursor/skills/verify-workbench/` 与
 > `docs/research/2026-12-18-工作台八条验收路线流程.md`）。旧链细节不再作为现行判据复述。
 
@@ -344,12 +346,14 @@
 - 判帧**只有一份判据**（companion）：合并导出（前 N 段/整片）与单段导出都认；有引导段
   允许少 ≤ `DIRECTOR_FRAME_TOLERANCE`，无引导段必须等于声明帧。
 - 被拒的段回到 `waiting_video`、同一待办保持，**绝不落 passed**。
-- **容量在规划期硬失败**（spec §8）：段内子集超 9 图或单请求超 12 文件时 job 失败并点名
-  超限素材（`ref_segments._check_segment_capacity`；工作台把 `SessionState.asset_ledger`
-  当另一个台账来源传进去，9/3/3/12 的判据只有一份）。
+- **容量在规划期硬失败**（spec §8）：每段产品硬上限 4 张（#448，共用 `material_rules.py` 的
+  `SEGMENT_PICTURE_HARD_LIMIT = 4`；超限按「人物＞场景＞道具」先舍道具，人物/场景仍超限才报错并
+  点名），官方单次请求 9 图 / 3 视频 / 3 音频 / 总文件 12 仍是外部容量契约
+  （`ref_segments._check_segment_capacity`；工作台把 `SessionState.asset_ledger` 当另一个台账来源
+  传进去，9/3/3/12 的判据只有一份）。
 - **路线错配 409**（spec §13）：ref 会话带 `frames` 或 `frame_submission` →
   `route_mismatch`（ref 不走帧链，ADR 0011）。
-- **r2v 零素材起跑**（`96981ed`）：r2v 没有开场首帧待办，也不要求预上传素材；规划走台账
+- **r2v 零素材起跑**（`96981ed`）：r2v 没有开场首帧待办，也不要求先上传参考素材；规划走台账
   派生路径，段循环与 t2v 同形；`DIRECTOR_ASSET_MODES=("r2v",)` 才走素材台账。
 - **base 主流不进此段循环**：`_needs_segment_loop` 对 `is_mainstream_brief` 返回 False；
   桥接帧/尾帧剥取/`end_hook` 只属于旧链与旧会话盘面。
@@ -391,20 +395,11 @@ i2v 规划出 N≥2 段时，第 2..N 段是 `hard_cut`、各自需要一张起�
   （静态读码；未实跑验证）；`classify_frame_redo` 只认 base FL2VA，`director_start_image`
   拒 `revisions`。不满意只能回阶段 1 重跑或新建会话（执行前需确认）。
 
-**历史验收脚本（旧链 D6，不作现行流程配方）**：
-
-```bash
-# 阶段 A：真实 LLM 跑完阶段 1/2/规划，写出第 1 段提示词与 handoff.md
-PYTHONIOENCODING=utf-8 PYTHONPATH=src .venv/Scripts/python.exe scripts/accept_d6.py --prepare
-# 用户按提示词在 ComfyUI 生成 segment-01.mp4… 放进 videos/ 后
-PYTHONIOENCODING=utf-8 PYTHONPATH=src .venv/Scripts/python.exe \
-    scripts/accept_d6.py --submit-dir output/accept-d6/<戳>/videos
-```
-
-CI 侧由桩管线覆盖三段闭环（`tests/test_api_fake_pipeline_segments.py`、
-`frontend/e2e/longfilm.spec.ts`）；真实档的历史证据落 `output/accept-d6/`。驱动器拒绝桩模式
-（`MINIMAX_FAKE_PIPELINE=1` / `--fake` 一律 FAIL）。**现行八条路线的验收配方改走
-`.cursor/skills/verify-workbench/`**。
+**旧链 D6 验收器已退役（#443 / #444，不作现行流程配方）**：旧 base 长片的两阶段脚本流程
+（`--prepare` / `--submit-dir`）与旧 base 长片 E2E 都属已删旧链，历史证据落 `output/accept-d6/`；
+驱动器原本拒绝桩模式（`MINIMAX_FAKE_PIPELINE=1` / `--fake` 一律 FAIL），这一纪律由现行
+verify-workbench skill 的 `launch` 继承（剥掉桩开关并断言配置来源）。**现行八条路线的验收配方
+改走 `.cursor/skills/verify-workbench/`**，现行浏览器回归见 `frontend/e2e/`。
 
 ## 导演台换段（D8-5，#265；带 feedback 改词 #397/#425，2026-12-18 现状）
 
@@ -503,9 +498,8 @@ base 主流 409 `segment_resubmit_unsupported`。
 - 真实与桩是**互斥的执行分支**（`JobRunner.fake_pipeline` 为真时根本不调 `run_stage1` / `run_stage2`），
   不是真实路径里换一段回复。桩产出的状态与产物仍走真实落盘路径，浏览器看到的形状一致。
 - `frontend/scripts/serve-e2e.mjs` 在 `playwright test` 的 webServer 里注入它；真实验收
-  （`scripts/accept_d4.py`）必须对着**没有这个变量**的服务跑。驱动器的 `--self-check`
-  会把 `--fake` 与本进程开着该变量两种误标判成 FAIL，并以非零退出码收场——桩模式
-  不允许「自检通过」。
+  必须对着**没有这个变量**的服务跑（现行 skill 的 `launch` 已剥掉桩开关并拒绝桩模式），
+  桩模式不允许「自检通过」。
 
 ## 冻结形态（EXE）（D5，ADR 0035）
 
@@ -536,27 +530,38 @@ base 主流 409 `segment_resubmit_unsupported`。
 
 ## 验收
 
-### 当前验收基线（2026-12-18 用户更正）
+### 当前验收基线（2026-12-19 更新，承 2026-12-18 用户更正）
 
-- **用户亲验基线只有两条**：base T2VA（proof run `20261217-base-t2va-proof`，40 件证据）与
+- **用户亲验基线仍是两条**：base T2VA（proof run `20261217-base-t2va-proof`，40 件证据）与
   base I2VA（用户主树真实会话 `卜算子-我住长江头-李之仪李之仪-宋代-f24befff/GEN001`，
-  11 镜 11 首帧词、`completed`）。其余旧 run（base-fl2va / base-ref / director-t2v / i2v /
-  fl2v / r2v）都是旧验收 skill 的错误流程产物，**只作历史现场，不作现行流程物证**，须按修正
-  后的配方重验。
+  11 镜 11 首帧词、`completed`）。
+- **其余六条路线已于 2026-12-19 重验**：在含 #454 修复的 `integration/spec-437` 代码上按现行
+  配方真实模型端到端实跑，base-fl2va / base-ref / director-t2v / director-i2v / director-fl2v /
+  director-r2v 六条均有 `completed` 记录（run-id、证据与绕行见 `.cursor/skills/verify-workbench/features/README.md`
+  「2026-12-19 六路线实跑记录与验收 skill 评估」与 #453 证据）。**仍未实跑的分支**：director-fl2v
+  只跑到单段 `opening`，多段 `director_firstframe_review` / `director_segment_image` 双门与
+  `director_tailframe_review` 尾帧审批卡未覆盖；i2v/t2v/r2v 多段、界面交付上传、ref 带反馈改段词
+  与校对通过分支同样未覆盖。旧 `20261217-*` run 与 `20261219-director-fl2v`（429）/
+  `director-fl2v-r3`（多段语义自评阻断）/ `base-fl2va`（修前 BF-3 现场）/ `director-i2v`（修前
+  混形状 QC 现场）只作历史或失败现场，不作通过物证。
 - 八条路线现行流程、四问核实（Q1 首尾帧提示词、Q2 开场首帧闸门、Q3 `identity_break` 重复重出、
   Q4 首帧图词/段词能否改）的唯一汇总：
   `docs/research/2026-12-18-工作台八条验收路线流程.md`。现行验收配方在
   `.cursor/skills/verify-workbench/SKILL.md`、`.cursor/skills/verify-workbench/features/README.md`
-  与 8 个 feature；`director_tailframe_review` 是**唯一无前端卡**的待办（只能生产 API resolve）。
-- **未修代码缺陷（只报告，未改代码；详见研究文档 Q3/Q4）**：①
-  `tools/h3_validator.py` 的 `_find_sections` 与 `film_lock.py` 的 `_section_span`
-  只认行首裸 `integrated_multimodal_description:`，markdown 装饰节头（反引号/代码围栏/前置句）
-  让 `scope_len=0`、`apply_film_lock` 确定性注入失效、`identity_break`；②
-  `qc_gates.evaluate_post` 对 `lock_clauses=tuple(card.appearance)`
-  要求每镜逐字含全 17 条，首缺即报，缺少相关性子集或确定性注入兜底；③ 锁定句重复出现
-  （`[Shot N] ` 注入句 + 模型自写）没有逐条去重（`_insert_into_section` 只整句级幂等）；
-  ④ 镜头表审 `mainstream_shot_review` 的普通 revise 落逐镜写词支路、不改 `shot-table.md`
-  且直接挂终审卡，与「按镜改镜头表」文案不一致（`api/jobs.py`、`user_revisions.py`）。
+  与 8 个 feature；现行待办均已接界面卡（含 `director_tailframe_review` 的
+  `DirectorTailframeReviewCard.vue`），五张审查卡由 `wb_verify.py review` 驱动、其余交图/视频/
+  交付/开场首帧用 `resolve` 作脚本等价驱动。
+- **流程缺陷修复状态（#449/#450/#451/#452/#454 已修，#437 收尾，2026-12-19）**：
+  ① markdown 装饰节头（反引号/代码围栏/前置句）下 `tools/h3_validator.py` 的 `_find_sections`
+  与 `film_lock.py` 的 `_section_span` 共用同一份装饰容忍节头定位，确定性锁定句注入恢复，
+  `_missing_parts` 按目标节逐条去重；`evaluate_post` 仍保留「每镜逐字含全量锁定句」硬要求
+  （#449）。② 镜头表审 `mainstream_shot_review` 的普通 revise 只重写被点名镜的
+  `shot-table.md` 条目（未点名则整表逐镜重写）、复算 PRE 预检并仍挂回镜头表审，逐镜词与终审卡
+  等 approve 后才出现（#450；`api/jobs.py`、`graph/nodes.py`）。③ 导演台阶段 2 写段请求
+  注入终审定稿的逐镜词（#451）。④ 尾帧词审批界面卡 `DirectorTailframeReviewCard.vue` 与整片根
+  首/尾帧词单帧重出改词入口已补齐（#452；见上文段循环表、改词入口节）。⑤ 单帧重出本轮反馈
+  注入帧节点并落定向台账，混形状逐镜词 QC 按各自形状取锁定范围（#454；`tests/test_single_frame_redo_feedback_454.py`、
+  `tests/test_mixed_shape_identity_break_454.py` 固化了 #453 真实失败现场）。
 
 ### 真实验收分工与阅读路径（retro 2026-12-13，#400 实测）
 
@@ -565,8 +570,8 @@ base 主流 409 `segment_resubmit_unsupported`。
 
 | 阶段 | 代理读什么（主树 `output/sessions/<会话>/GEN001/`） | 判据 |
 |---|---|---|
-| base 主流阶段 1（`mainstream_shot_review` → `mainstream_prompt_review`） | `shots/shot-NN.md`（+ base I2VA `shots/firstframe-NN.md`）、`film_lock`、`qc_reports`、`session-state.json`、`events.jsonl` | 逐镜词与锁定句/首帧锚一致；I2VA 每镜首帧词在卷；QC 非阻断项与阻断项分栏（现行 bug 见上） |
-| ref 阶段 1 审查（`stage1_review` 待办；旧链/ref） | `session-state.json` 的 `stage_state`（`script`/`script_objections`/`creative_lock` 末尾判据核对段/`film_lock` 登记）＋`events.jsonl` 事件链 | 编剧自补逐条标来源且异议块不漏正文；核对段七项齐；镜头表有独立叙事弧行 |
+| base 主流阶段 1（`mainstream_shot_review` → `mainstream_prompt_review`） | `shots/shot-NN.md`（+ base I2VA `shots/firstframe-NN.md`）、`film_lock`、`qc_reports`、`session-state.json`、`events.jsonl` | 逐镜词与锁定句/首帧锚一致；I2VA 每镜首帧词在卷；QC 非阻断项与阻断项分栏（#449/#454 修复后无已知假阳性） |
+| ref 阶段 1 审查（`stage1_review` 待办；ref 现行卡） | `session-state.json` 的 `stage_state`（`script`/`script_objections`/`shot_table`/`film_lock` 登记）＋顶层派生台账（`asset_ledger` 每行 `source=derived`、`asset_manifest_derived=true`）＋`events.jsonl` 事件链 | 剧本正文与 `shot_table` 非空；编剧异议条目逐条带来源且异议块不混入正文；派生台账与 `shot-table.md` 的资产图词对账一致（名字逐字对得上） |
 | 段首帧词审批（`director_firstframe_review` 待办） | `director/firstframe-NN.md`＋同名 `.meta.json`（`firstframe_prompt_sha256`）＋`director/plan.json` | 每段一张词、哈希与正文实算一致、只写本段起点一帧 |
 | 提交视频（`segment_video` 待办） | `director/initial.mmxpack.zip`（`timeline.json`、`asset_groups/NN/group.json`+`start.png`）与盘上段词比对 | 帧数拼满时间线、包内提示词与段词逐字一致、图源哈希可追溯 |
 
@@ -579,27 +584,26 @@ base 主流 409 `segment_resubmit_unsupported`。
 2. 再看触发链：段步进只在段 job 里跑（`api/jobs.py` 的 `_director_segment_step`），段 job 只由收尾连锁启动；`advance` 接口在 `awaiting_human` 时被闸门拒（停在人工待办上），不会自启段 job。所以别指望「再推一次」或重启后进程自己补挂——启动对账（`lifespan` → `JobRunner.reconcile`）只处理 `running` 会话，`awaiting_human` 无待办是 #394 后才补的唤醒点。
 3. 只读核快照：先 `GET /api/v1/auth/token` 取令牌，带 `X-Workbench-Token` 头调 `GET /api/v1/sessions/{id}`（id 为目录相对路径、需 URL 编码）。无头直调是 401。
 
-真实跑：主树、`python -m minimax_h3_prompt.api` 另开终端，再跑 `scripts/accept_d2.py`
-（会话生命周期）与 `scripts/accept_d3.py`（真实素材上传 + 真实成片 Range）。浏览器侧
-由 `frontend/e2e/media.spec.ts` 覆盖上传与 `<video>` seek 206（CI 用入库的
-`tests/fixtures/tiny.webm`；真实照片/成片那条由 `ACCEPT_D3_PHOTO` / `ACCEPT_D3_ARTIFACT`
-门控（`ACCEPT_D3_REPORT` 可把浏览器侧事实另存一份 JSON），手动跑）。确定性全链路在
-`tests/test_api_*.py` 与 `tests/workbench_deterministic.py`。
+真实跑按 `.cursor/skills/verify-workbench/SKILL.md` 的现行八路线流程：先读
+`.cursor/skills/verify-workbench/features/README.md`，再用其 helper
+`.cursor/skills/verify-workbench/scripts/wb_verify.py` 依次 `launch`（隔离数据根起真实服务、
+断言配置来源）→ `doctor` → `create` → `wait` / `review` / `upload-asset` / `resolve` →
+`artifact` / `evidence` / `shot` → `cleanup`；每条路线的停点与可观察结果见 feature 配方。
+真实验收服务进程一律由 skill 的 `launch` 起（已剥 `MINIMAX_FAKE_PIPELINE` 与
+`PYTHONIOENCODING`）；媒体专项的既有驱动 `scripts/accept_d3.py` 保留（真实照片上传 + 真实
+`final.mp4` Range）。确定性全链路在 `tests/test_api_*.py` 与
+`tests/workbench_deterministic.py`。
 
-D4 的浏览器闭环（旧链/旧会话口径，保留为历史测试说明）：CI 由 `frontend/e2e/delivery.spec.ts`
-（T2VA 直通 + FL2VA 帧提交，桩管线）与 `sessions.spec.ts`（SSE 重连）覆盖；真实 LLM 不进 CI，
-由 `scripts/accept_d4.py` 手动跑（Playwright + 真实审查/修订 + 真实图片帧 + 真实读图，报告落
-`output/accept-d4/`）。完成态还会读会话文件核对帧证据（首/尾读图描述非空、
-`frame_images[].target` 的文件存在），不以「页面显示已完成」代替「读图真的发生过」。
-证据评论里**不出现令牌**。
+旧的交付/帧提交浏览器闭环（旧链口径）已随旧验收脚本退役（#443 / #444），只作历史现场；
+现行浏览器回归见 `frontend/e2e/` 的现行路线用例（桩管线）。真实 LLM 不进 CI，由上面的
+verify-workbench skill 手动跑；完成态还要读会话文件核对产物与状态，不以「页面显示已完成」
+代替「真实验收过」。证据评论里**不出现令牌**。
 
-D6 的分段闭环（旧 base 长片链历史，现行配方见上）：CI 由
-`frontend/e2e/longfilm.spec.ts`（桩管线的段列表与回交表单）与
-`tests/test_api_fake_pipeline_segments.py`（规划→写词→回交→校验→拼接）覆盖；真实档由
-`scripts/accept_d6.py` 两阶段手动跑（`--prepare` / `--submit-dir`，报告落
-`output/accept-d6/`）。驱动器在**起被测程序之前**断言配置来源（绝对路径、`sha256`、
-端点/模型），并拒绝桩模式；`--submit-dir` 用服务端同一个技术档函数本地复核，把
-服务端不回的 `warning`（7–10 秒档 `unknown tier`）如实写进证据。
+D6 的旧 base 长片分段闭环（旧链历史，现行 ref/导演台段循环配方见 skill 的 `base-ref` 与
+导演台四份 feature）只作历史现场；旧脚本与旧 E2E 已退役（#443 / #444），不再作现行验收配方。
+现行验收驱动器在**起被测程序之前**断言配置来源（绝对路径、`sha256`、端点/模型），并拒绝
+桩模式（`MINIMAX_FAKE_PIPELINE` 被剥掉、helper 不走桩管线）；这些纪律由 verify-workbench
+skill 继续承担。
 
 - **验收服务进程不继承 CLI 的编码环境**：服务按用户真实启动方式起（`python -m
   minimax_h3_prompt.api`），**不要**给它设 `PYTHONIOENCODING`——驱动脚本自己的环境变量

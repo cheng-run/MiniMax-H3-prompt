@@ -58,7 +58,7 @@ Preconditions:
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_start_image --decision submit_start_image --start-asset-id "$OPENING"
   ```
   `$OPENING` 是该次 `upload-asset` 的 `asset_id`。要同时交全片尾帧：先 `upload-asset --file "$FILM_END_PNG"` 得到 `$END`，再在 `resolve` 末尾加 `--end-asset-id "$END"`；不交就不传。画幅超差回 409 `aspect_mismatch_unconfirmed` 时，在 `resolve` 末尾加 `--confirm-aspect-mismatch` 重发。
-- **第 1 段交视频**（阶段 2 落盘后，opening 段先挂视频卡）：
+- **第 1 段交视频**（开场首帧提交后，opening 段直接挂视频卡；阶段 2 规划已在开场首帧卡之前落盘，不重跑规划）：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py pending --run-id "$RUN" --session "$SID"
@@ -84,7 +84,7 @@ Preconditions:
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py resolve --run-id "$RUN" --session "$SID" --kind director_tailframe_review --decision revise --layer 只改画面 --text "第 2 段尾帧：……"
   ```
-  之后会重出词并重新挂一张 `director_tailframe_review`，回到 `wait`。批准后（步进机补写运动词后）才出现该段的 `segment_video` 待办：
+  之后会重出词并重新挂一张 `director_tailframe_review`，回到 `wait`。段首帧图交回后步进机补写该段运动词、出尾帧词并挂这张审批卡；尾帧词批准后才出现该段的 `segment_video` 待办：
   ```bash
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py wait --run-id "$RUN" --session "$SID" --kind segment_video --timeout 1800
   .venv/Scripts/python.exe .cursor/skills/verify-workbench/scripts/wb_verify.py upload-asset --run-id "$RUN" --session "$SID" --file "$SEG_MP4"

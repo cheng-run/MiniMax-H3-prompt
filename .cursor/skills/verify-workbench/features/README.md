@@ -21,7 +21,7 @@
 - 命令都是仓库根目录的原文；`$RUN` 是本次 run-id，`$SID` 是 `create` 打印的 `[create] PASS session_id=...`（含中文与 `/`，始终加双引号）。
 - 一份路线配方从 `launch` + `doctor` 开始，`create` 出 `$SID`，按配方 `wait`/`review`/`resolve` 推进，最后 `evidence`、`cleanup`。一个 run-id 只建一条会话。
 - 有真实 UI 卡片的审查走 `review`（`mainstream_shot_review`、`mainstream_prompt_review`、`stage1_review`、`director_firstframe_review`）；交图/交视频/交付/开场首帧等有 UI 卡但需要先 `upload-asset` 的走 `resolve`（与页面点按等价的生产决议 API，载荷见 SKILL.md「Drive」）；唯一**前端没有卡片**的待办是 `director_tailframe_review`，只能用 `resolve` 并如实标注。
-- 上传真实文件走 `upload-asset`（`asset_id` 从它的 PASS 行取）；参考素材带 `--name` 语义名，用户交回的产物图/视频/包不带语义名。
+- 上传真实文件走 `upload-asset`（`asset_id` 从它的 PASS 行取）；`--name` 语义名只给 ref 补交口 `asset_extra` 的 Video/Audio 补交素材用（ref/r2v 的参考素材由阶段 1 派生素材台账，零素材起跑、不上传带语义名的素材），用户交回的产物图/视频/包不带语义名。
 - 所有命令、selector、ARIA 名字都当作字面量，不改写；`--headed` 只排障用。
 - 证据统一落 `output/verify-workbench/$RUN/evidence/`，cleanup 后仍在。
 

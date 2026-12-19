@@ -5104,6 +5104,80 @@ MUTATIONS: tuple[Mutation, ...] = (
         "证据轮次后缀失效＝同一天多轮修订只留最后一轮物证——"
         "「同名证据自动换 -r2/-r3」这条守卫必须咬住（2026-12-17）",
     ),
+    Mutation(
+        "verify_helper_stage1_review_selector_dropped",
+        # 删掉 ref 现行阶段 1 审查卡选择器＝``review`` 点不到 ref 的现行卡（#442）。
+        ".cursor/skills/verify-workbench/scripts/wb_verify.py",
+        "    \"stage1_review\": {\n"
+        "        \"section\": \"section[aria-label='阶段 1 审查']\",\n"
+        "        \"approve_button\": \"通过\",\n"
+        "        \"textarea\": \"textarea[name='revision-text']\",\n"
+        "        \"revise_submit\": \"提交意见\",\n"
+        "    },\n",
+        "    # 变异：把 ref 现行 stage1_review 当作旧会话残留删掉（#442）\n",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_review_selectors_cover_the_four_live_review_cards",),
+        "把 ref 现行 ``stage1_review`` 从 helper 审查卡表删掉＝真实验收点不到现行卡；"
+        "「四张现行审查卡」守卫必须咬住（#442）",
+    ),
+    Mutation(
+        "workbench_manual_restores_stage1_review_legacy_contradiction",
+        # 把「ref 现行 stage1_review」改回「只存在于旧会话」＝手册自相矛盾回归（#442）。
+        "docs/agents/workbench.md",
+        "（`_finish_succeeded` 在 `_mainstream_checkpoint_kind` 返回 `None` 时回退挂出，**不是旧会话残留**）。",
+        "（`stage1_review` 只存在于旧会话）。  # 变异：回退旧口径矛盾（#442）\n",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_workbench_manual_states_ref_stage1_review_is_live",),
+        "手册把 ``stage1_review`` 说回「只存在于旧会话」＝手册自相矛盾；"
+        "「ref 现行卡」守卫必须咬住（#442）",
+    ),
+    Mutation(
+        "workbench_manual_restores_creative_lock_acceptance",
+        # 已删的 ``creative_lock`` 核对段回到验收表＝验收项又指向不可达产物（#442）。
+        "docs/agents/workbench.md",
+        "剧本正文与 `shot_table` 非空；编剧异议条目逐条带来源且异议块不混入正文；"
+        "派生台账与 `shot-table.md` 的资产图词对账一致（名字逐字对得上） |",
+        "剧本正文含 `creative_lock` 末尾判据核对段；核对段七项齐；"
+        "派生台账与 `shot-table.md` 的资产图词对账一致（名字逐字对得上） |",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_workbench_manual_drops_unreachable_creative_lock_acceptance",),
+        "验收表重新把 ``creative_lock`` 核对段当现行可核项＝用户照表验不到；"
+        "「已删核对段不进验收表」守卫必须咬住（#442）",
+    ),
+    Mutation(
+        "workbench_manual_points_acceptance_back_at_legacy_scripts",
+        # 验收入口改回旧脚本步骤＝手册又教人跑已退役的 ``accept_d2.py``（#442）。
+        "docs/agents/workbench.md",
+        "真实跑按 `.cursor/skills/verify-workbench/SKILL.md` 的现行八路线流程：先读",
+        "真实跑：主树、`python -m minimax_h3_prompt.api` 另开终端，再跑 `scripts/accept_d2.py`"
+        "（变异：回退旧脚本步骤；#442）",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_workbench_manual_points_acceptance_at_live_skill_not_legacy_scripts",),
+        "手册验收入口回到旧脚本步骤＝用户照手册找不到现行 helper 流程；"
+        "「验收入口指向现行 skill」守卫必须咬住（#442）",
+    ),
+    Mutation(
+        "verify_workbench_recipe_restores_pre_upload_residue",
+        # 配方重新出现「预上传门槛」＝r2v 零素材起跑口径回归（#442）。
+        ".cursor/skills/verify-workbench/features/director-r2v.md",
+        "（零素材起跑，无上传门槛；素材清单由阶段 1 派生）。",
+        "（零素材起跑，保留预上传门槛；素材清单由阶段 1 派生）。",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_verify_workbench_docs_drop_pre_upload_residue",),
+        "配方残留「预上传」旧口径＝验收按错流程先上传素材；"
+        "「配方无预上传残句」守卫必须咬住（#442）",
+    ),
+    Mutation(
+        "verify_workbench_recipe_restores_stale_stage2_timing",
+        # 把阶段 2 写回「开场首帧之后才跑」＝旧阶段 2 时序表述回归（#442）。
+        ".cursor/skills/verify-workbench/features/director-fl2v.md",
+        "（开场首帧提交后，opening 段直接挂视频卡；阶段 2 规划已在开场首帧卡之前落盘，不重跑规划）：",
+        "（开场首帧提交后，opening 段直接挂视频卡；阶段 2 规划在开场首帧之后才跑）：",
+        ("tests/test_verify_workbench_helper.py"
+         "::test_verify_workbench_docs_pin_zero_asset_start_and_stage2_timing",),
+        "配方把阶段 2 时序写回「开场首帧之后才跑」＝用户按错顺序空等；"
+        "「阶段 2 先于开场首帧卡」守卫必须咬住（#442）",
+    ),
 )
 
 
