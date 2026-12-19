@@ -211,11 +211,50 @@ def timestamps_seconds(text: str) -> list[float]:
     return [_time_to_seconds(m) for m in _TIME_RE.finditer(text)]
 
 
+# 官方字段节头行的唯一识别口径（#449）：2026-12-17 真实 r2v 会话第 7/10 镜
+# 写成 `` `integrated_multimodal_description:` ``（整行反引号包裹）或前置说明句 +
+# ``---`` 再接反引号节头；旧正则只认行首裸 ``header:``，没有装饰的节头一多，
+# 切节为空 → 锁定句查面 scope_len=0、注入落空、evaluate_post 误报 identity_break。
+# 放宽的只是行首 markdown 装饰（列表/引用/标题前缀与反引号/粗斜体/删除线包边）；
+# 字段名和冒号仍必须同处一行，正文里的行内提及不会因此冒充节头。
+# ``_section_span``（film_lock）与 ``_find_sections`` 必须同一口径——两处各写一份
+# 正则时改一处漏一处就是又一轮「同一契约两处口径」，所以都从这里派生。
+_MD_BLOCK_PREFIX = r"[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+)?"
+_MD_WRAP = r"[`*_~]*"
+_MD_WRAP_TAIL = r"(?:[`*_~]+(?=[ \t\r]|$))?"
+
+
+def _field_header_re(label_pattern: str) -> re.Pattern[str]:
+    """一行「字段名:」的装饰容忍正则（#449）：冒号前后的 markdown 包边可收尾。
+
+    ``_MD_WRAP_TAIL`` 只在包边后紧跟空白/行尾时吃掉它（`` `header: ` ``），
+    否则整组跳过——裸节头同行后接以 ``*``/``_`` 起笔的正文不能被错当装饰。
+    """
+    return re.compile(
+        rf"^{_MD_BLOCK_PREFIX}{_MD_WRAP}(?:{label_pattern})"
+        rf"{_MD_WRAP}[ \t]*[:：]{_MD_WRAP_TAIL}",
+        re.MULTILINE)
+
+
+def _section_header_re(header: str) -> re.Pattern[str]:
+    """单个官方字段节头的定位正则（装饰容忍，见上方口径说明）。"""
+    return _field_header_re(re.escape(header))
+
+
+def _section_headers_re(headers: Sequence[str]) -> re.Pattern[str]:
+    """一组官方字段节头的定位正则（film_lock 找「下一节头」的界标用）。"""
+    return _field_header_re("|".join(map(re.escape, headers)))
+
+
 def _find_sections(text: str, headers: list[str]) -> dict[str, tuple[str, int]]:
-    """定位各段头，返回 {header: (内容, 起始行号)}。内容为段头到下一段头之间。"""
+    """定位各段头，返回 {header: (内容, 起始行号)}。内容为段头到下一段头之间。
+
+    节头识别统一走 ``_section_header_re``（#449）：行首 markdown 装饰节头照样定位，
+    ``film_lock._section_span`` 与这里共用同一份口径。
+    """
     positions: list[tuple[int, int, str]] = []
     for h in headers:
-        m = re.compile(rf"^{re.escape(h)}\s*[:：]", re.MULTILINE).search(text)
+        m = _section_header_re(h).search(text)
         if m:
             positions.append((m.start(), m.end(), h))
     positions.sort()

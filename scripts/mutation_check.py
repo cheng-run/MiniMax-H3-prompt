@@ -5178,6 +5178,44 @@ MUTATIONS: tuple[Mutation, ...] = (
         "配方把阶段 2 时序写回「开场首帧之后才跑」＝用户按错顺序空等；"
         "「阶段 2 先于开场首帧卡」守卫必须咬住（#442）",
     ),
+    # --- #449 硬核 bug：装饰节头定位、逐条去重与全量锁定句硬要求 ---
+    Mutation(
+        "identity_break_decorated_header_not_recognized",
+        # 节头识别退回「不认 markdown 装饰包边」的旧口径：``_find_sections`` 与
+        # ``film_lock._section_span`` 共用这一份正则，两边同时退回只认行首裸节头。
+        "src/minimax_h3_prompt/tools/h3_validator.py",
+        "_MD_WRAP = r\"[`*_~]*\"\n",
+        "_MD_WRAP = \"\"  # 变异：不认 markdown 装饰节头（#449）\n",
+        ("tests/test_identity_break_decorated_headers_449.py"
+         "::test_find_sections_and_section_span_locate_markdown_decorated_headers",),
+        "装饰节头识别失效＝切节为空 scope_len=0、组装器注入落空、真实 r2v 会话"
+        "第 7/10 镜误报 identity_break——「同一份装饰容忍口径」必须咬住（#449）",
+    ),
+    Mutation(
+        "identity_break_lock_clauses_stacked_when_model_wrote_them",
+        # 去重退回「整句未命中也照注」：目标节已有条目仍被注入叠第二份。
+        "src/minimax_h3_prompt/film_lock.py",
+        "        if text and text not in section:\n"
+        "            missing.append(text)\n",
+        "        if text:  # 变异：目标节已有条目也再注入（#449）\n"
+        "            missing.append(text)\n",
+        ("tests/test_identity_break_decorated_headers_449.py"
+         "::test_film_lock_does_not_stack_clauses_the_model_already_wrote",),
+        "锁定句不去重＝模型自写条目与注入整句叠两份（真实会话 clause 0 出现两次）"
+        "——「重复锁定句逐条去重」这条守卫必须咬住（#449）",
+    ),
+    Mutation(
+        "identity_break_post_checks_only_first_clause",
+        # POST 锁定句判据退回只查首条：缺后面的锁定句也放行，把全量硬要求降级。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "            if clause and clause not in check_text:\n",
+        "            if clause == lock_clauses[0] and clause not in check_text:  "
+        "# 变异：只查首条锁定句（#449）\n",
+        ("tests/test_identity_break_decorated_headers_449.py"
+         "::test_post_still_requires_every_clause_under_decorated_header",),
+        "锁定句只查首条＝缺任意后面的全量锁定句也放行，身份破裂硬要求被降级成"
+        "相关性子集——「每镜逐字含全量锁定句」这条守卫必须咬住（#449）",
+    ),
 )
 
 

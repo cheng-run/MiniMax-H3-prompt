@@ -271,6 +271,10 @@ FAST_TESTS=(
   # verify-workbench helper 证据轮次命名（retro 2026-12-17）：同名证据换 -r2/-r3
   # 不覆盖前一轮——纯函数毫秒级守卫，漏挂则旧证据被覆盖的老缺陷只能靠实跑撞见。
   tests/test_verify_workbench_helper.py
+  # identity_break 装饰节头与重复锁定句（#449 硬核 bug 回归）：纯函数毫秒级，
+  # 钉住真实 r2v 会话的装饰节头定位、确定性注入、逐条去重与全量锁定句硬要求；
+  # 漏挂则修复回退只能等真实验收会话才露头（#370 同族）。
+  tests/test_identity_break_decorated_headers_449.py
   # 旧终端向导退役提示（#447）：无参向导 / --brief / 子命令三面启动 stdout 冒烟+
   # 退役提示变异专属用例所在文件——毫秒级，漏挂则提示被删只能在全量才露头（#370 同族）。
   tests/test_legacy_wizard_retirement_447.py

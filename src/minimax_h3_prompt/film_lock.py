@@ -31,6 +31,15 @@ import json
 import re
 from dataclasses import dataclass
 
+# 节头行的识别口径（#449）只住校验器一份：字段节头允许 markdown 装饰（反引号/
+# 粗体/标题），``_find_sections`` 与这里的 ``_section_span`` 必须认出同一批行，
+# 否则「QC 认不出、注入也落空」或反过来只修一边，装饰节头仍会误报 identity_break。
+from .tools.h3_validator import (
+    _field_header_re,
+    _section_header_re,
+    _section_headers_re,
+)
+
 __all__ = [
     "LOCK_FENCE", "NO_MUSIC", "N_A",
     "FilmLockCard", "build_film_lock_card", "split_lock_block",
@@ -61,8 +70,8 @@ _SECTION_HEADERS = (
     "overall_soundscape",
     "non_diegetic_music",
 )
-_HEADER_RE = re.compile(
-    r"^(?:" + "|".join(map(re.escape, _SECTION_HEADERS)) + r")\s*:", re.MULTILINE)
+# 下一节头的界标与单个节头定位共用校验器那份装饰容忍正则（#449）。
+_HEADER_RE = _section_headers_re(_SECTION_HEADERS)
 
 # 无配乐只认**显式**表达（Q4）：「不要/不用/无需/不加/没有/无 + 音乐/配乐」「只要/仅
 # 现场声/环境声/同期声」以及英文同义句。**刻意不匹配**「现场实录感」「DV 质感」这类
@@ -272,7 +281,12 @@ def render_readonly_block(card: FilmLockCard, segment_index: int = 0) -> str:
 # ---------------------------------------------------------------------------
 
 def _section_span(text: str, header: str) -> tuple[int, int] | None:
-    match = re.search(rf"^{re.escape(header)}\s*:", text, re.MULTILINE)
+    """节头到下一官方节头之间的字符区间；节头识别走校验器同一份装饰容忍口径。
+
+    #449：真实 r2v 会话第 7/10 镜的 ``integrated_multimodal_description`` 带反引号
+    或前置说明句 + ``---``；旧正则只认裸节头，注入在这里直接返回 None（落空）。
+    """
+    match = _section_header_re(header).search(text)
     if match is None:
         return None
     nxt = _HEADER_RE.search(text, match.end())
@@ -289,8 +303,9 @@ def _ensure_sentence(text: str) -> str:
 # 配乐字段之后另起一段的界标：官方字段头之外，还要认本仓可能出现的蛇形字段
 # （如 ``continuity_and_negative:``）与自创尾段头（``NEGATIVE:``）。#400 复审实测：
 # 只认官方字段头时，非末位的 ``non_diegetic_music`` 连同其后正文被整段吞掉。
-_MUSIC_NEXT_FIELD_RE = re.compile(
-    r"^(?:[a-z][a-z0-9_]*_[a-z0-9_]*|[A-Z][A-Z0-9_]*)\s*:", re.MULTILINE)
+# 蛇形/大写尾字段也走同一份装饰容忍正则（#449），不另抄一份包边规则。
+_MUSIC_NEXT_FIELD_RE = _field_header_re(
+    r"[a-z][a-z0-9_]*_[a-z0-9_]*|[A-Z][A-Z0-9_]*")
 _MUSIC_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
@@ -329,7 +344,7 @@ def _force_music_na(text: str) -> str:
     ``continuity_and_negative:`` 整段吞掉（#400 复审实测）——值替换与段内插入
     是两种操作，不能共用一个段界。
     """
-    match = re.search(r"^non_diegetic_music\s*:", text, re.MULTILINE)
+    match = _section_header_re("non_diegetic_music").search(text)
     if match is None:
         return text
     start = match.end()
@@ -339,26 +354,45 @@ def _force_music_na(text: str) -> str:
     return text[:start] + f" {N_A}" + trailing + text[boundary:]
 
 
-def _insert_into_section(text: str, header: str, sentence: str,
+def _missing_parts(section: str, parts) -> list[str]:
+    """目标节正文里还没逐字出现的条目（#449：逐条去重，不叠写）。
+
+    为什么只看目标节、不看全文：身份判据按条目形状只查查面节
+    （``qc_gates._LOCK_SCOPE_BY_SHAPE``）；锁句若只在声音节或别节出现，全文命中
+    就跳过注入，``evaluate_post`` 照样报 ``identity_break``——那种「去重」把误报
+    留着。2026-12-17 真实 r2v 会话里模型自写条目（clause 0 在 5 镜里各出现两次）
+    与注入整句叠成两份，旧的整句级幂等只认「整串是否已在全文」，挡不住局部重叠。
+    """
+    missing: list[str] = []
+    for part in parts:
+        text = str(part or "").strip()
+        if text and text not in section:
+            missing.append(text)
+    return missing
+
+
+def _insert_into_section(text: str, header: str, parts,
                          *, after_marker: str = "") -> str:
-    """把一句锁句插进官方字段内部；已逐字在场则不动（幂等）。
+    """把缺失的锁句条目插进官方字段内部；已逐字在目标节内的条目不重复写（幂等）。
 
     base/director：插在 ``[Shot 1] `` 标记之后，成为正文首句（官方要求标记紧跟字段名，
     所以只能插在标记**后面**）；ref：插在 detailed_description 首个非空行（时间轴注记）
-    之后，不破坏「注记在顶部」的切点。
+    之后，不破坏「注记在顶部」的切点。装饰节头（#449）由 ``_section_span`` 统一识别。
     """
-    body = _ensure_sentence(sentence)
-    if not body or body in text:
-        return text
     span = _section_span(text, header)
     if span is None:
         return text
     start, end = span
     section = text[start:end]
+    missing = _missing_parts(section, parts)
+    if not missing:
+        return text
+    body = _ensure_sentence(" ".join(missing))
     if after_marker and after_marker in section:
         pos = section.index(after_marker) + len(after_marker)
         return text[:start] + section[:pos] + " " + body + section[pos:] + text[end:]
-    # 无标记（ref / 异常产出）：插在首个非空行之后，否则紧跟字段名。
+    # 无标记（ref / 异常产出 / 逐镜第 N 镜的 [Shot N] 标记）：插在首个非空行之后，
+    # 否则紧跟字段名。
     rest = section
     leading_nl = len(rest) - len(rest.lstrip("\n"))
     prefix = rest[:leading_nl]
@@ -371,16 +405,19 @@ def _insert_into_section(text: str, header: str, sentence: str,
     return text[:start] + new_section + text[end:]
 
 
-def _append_to_section(text: str, header: str, sentence: str) -> str:
-    body = _ensure_sentence(sentence)
-    if not body or body in text:
-        return text
+def _append_to_section(text: str, header: str, parts) -> str:
+    """把缺失的排除句条目追加到目标节末尾；逐条去重同样限定在目标节内（#449）。"""
     span = _section_span(text, header)
     if span is None:
         return text
     start, end = span
-    section = text[start:end].rstrip()
-    trailing = text[start:end][len(section):]
+    raw = text[start:end]
+    missing = _missing_parts(raw, parts)
+    if not missing:
+        return text
+    body = _ensure_sentence(" ".join(missing))
+    section = raw.rstrip()
+    trailing = raw[len(section):]
     return text[:start] + section + (" " + body if section else body) + trailing + text[end:]
 
 
@@ -394,19 +431,25 @@ def _audio_exclusions(card: FilmLockCard) -> list[str]:
             if any(hint in item.lower() for hint in _AUDIO_HINTS)]
 
 
-def _visual_sentence(card: FilmLockCard, segment_index: int) -> str:
+def _visual_parts(card: FilmLockCard, segment_index: int) -> list[str]:
+    """画面描述节要注入的逐条锁定项（造型句 + 视觉排除 + 本段缺陷）。
+
+    返回条目列表而非拼串：``_insert_into_section`` 需要逐条比对目标节已有内容，
+    模型自写过的条目才不会被注入叠第二份（#449）。
+    """
     parts = list(card.appearance) + _visual_exclusions(card)
     defect = card.defect_for(segment_index)
     if defect:
         parts.append(defect)
-    return " ".join(part for part in parts if part)
+    return [part for part in parts if part]
 
 
-def _audio_sentence(card: FilmLockCard) -> str:
+def _audio_parts(card: FilmLockCard) -> list[str]:
+    """声音节要追加的逐条排除句（同样保留条目边界供逐条去重，见上）。"""
     parts = _audio_exclusions(card)
     if card.music_intent == NO_MUSIC:
         parts.append("No non-diegetic music")
-    return " ".join(part for part in parts if part)
+    return [part for part in parts if part]
 
 
 def apply_film_lock(text: str, card: FilmLockCard, *, route: str,
@@ -424,13 +467,13 @@ def apply_film_lock(text: str, card: FilmLockCard, *, route: str,
     out = text
     if card.music_intent == NO_MUSIC:
         out = _force_music_na(out)
-    visual = _visual_sentence(card, segment_index)
+    visual = _visual_parts(card, segment_index)
     if visual:
         header = "detailed_description" if route == "ref" else "integrated_multimodal_description"
         out = _insert_into_section(
             out, header, visual,
             after_marker="" if route == "ref" else "[Shot 1]")
-    audio = _audio_sentence(card)
+    audio = _audio_parts(card)
     if audio:
         out = _append_to_section(out, "overall_soundscape", audio)
     if tail_validator is not None and card.exclusions:
