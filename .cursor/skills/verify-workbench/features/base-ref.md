@@ -88,4 +88,10 @@ Preconditions:
 - 全部段通过后自动拼 `final.mp4` 并转 `completed`，没有 `director_delivery` 卡；ref 也没有 `mainstream_shot_review` / `mainstream_prompt_review`（审的是 `stage1_review`），别等错待办 kind。
 - 真实素材图和段视频由用户在 ComfyUI/剪辑侧产出；验收不得用桩管线生成数充作真实证据。
 
+现行流程实跑记录（2026-12-19，run `20261219-base-ref`，真实模型、主树分支 `integration/spec-437`、证据 `output/verify-workbench/20261219-base-ref/evidence/` 48 个文件、cleanup PASS）：
+- 结果：**已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`）。launch/doctor PASS；`stage1_review` 走界面 `review approve`（事件 `#24 created → #26`，动作为 `submit_image`，是界面卡通过走的生产端点决议）。
+- 素材循环 3 件全部真实不同 PNG（`1874c17184ea2210.png`、`2a1698c55d9af07c.png`、`46ec9d50982ff9b1.png`，均 1920×1088）：`#31/#33 submit_image → #37` 校对偏差 5 处 → `#39 keep_description` 定稿；`#44/#46 → #50` 偏差 → `#52 keep_description`；`#57/#59 → #63` 偏差 → `#65 keep_description`（三次都走合法出口「明知故犯保留原描述」）。`#67 asset_extra created → #69 no_extras`（没有补交素材）。
+- 单段 4.0s：`#84 segment_video created → #86 submit_video`（`f7237fbd03a9015c`，真实 4.456s/107 帧/1280×736）→ 自动拼接 `final.mp4`，`#93` 产物 sha256 `f7237fbd03a9015cc07a7eea75d64afebde622014b73bec672d417a3035c6e58`（1165686 bytes，与上传视频同字节，见 `artifact-final.mp4.txt.meta.json`）；`segments/segment-01.md` `106881516dd937badf7a17047993933a8fe638fef6e5c04adb972ef084b4af8a`（40893 bytes）。
+- 绕行/说明：本 run 素材循环的 3 次校对都因真实图与描述有偏差走 `keep_description` 定稿，未出现「校对通过」分支；段视频用真实资产 mp4（107 帧 ≥ `export_frames`）。未覆盖：带 feedback 的改段词（仅代码/测试）、真实 ComfyUI 出图/出片（归用户）。
+
 旧验收 skill 流程的实跑记录（2026-12-17，run `20261217-base-ref`，**仅历史现场，不作现行正确流程物证**）：当时走到 `completed`、证据 49 个文件、cleanup PASS（素材 1/2 用旧会话真实图校对不通过，走 `keep_description` 定稿；素材 3 通过；全部段视频交回后自动拼接 `final.mp4`）。用户 2026-12-18 更正该 run 是旧错误流程产物；路线配方已按现行零素材口径与 #425 改词分支对齐，**按现行流程重验待做**。未覆盖分支：真实 ComfyUI 出图/出片（按验收边界归用户）、带 feedback 改段词（仅代码/测试）。

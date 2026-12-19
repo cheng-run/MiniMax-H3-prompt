@@ -101,4 +101,10 @@ Preconditions:
 - 没有 `director_tailframe_review`（i2v 不要求段尾帧词审批）；`stage1_review` 也不出现在导演台路线（导演台用两张主流卡）。
 - 真实规划决定段数；`--duration 14` 只是更容易出现多段，不保证。段数/时长/导出帧数以 `detail.segments` 与 `director/plan.json` 为准。
 
+现行流程实跑记录（2026-12-19，run `20261219-director-i2v`，真实模型、主树分支 `integration/spec-437`、证据 `output/verify-workbench/20261219-director-i2v/evidence/` 49 个文件、cleanup PASS）：
+- 结果：**已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`，`--duration 9.4`）。launch/doctor PASS；两主流卡走界面：`#28 shot_review created → #30 approve`；`#40 prompt_review created`；**混形状 QC 假阳性现场（已由 #454 `0dcd39d` 修）**：`#42 revise` 提交的意见要求第 1 镜改三字段冒号节头并逐字引用 `film_lock.appearance` 全句——此时第 1 镜 Markdown 节头 `## ` 被判成 `shot` 形状，第 2/3 镜冒号三字段判成 `base_segment` 形状，整组按 `base_segment` 取锁定范围时 `_base_segment_lock_scope(shot1)` 得空串，误报 `identity_break`；真实首轮数据已钉为 `tests/fixtures/mixed_shape_454/director_i2v_first_round.json`，修复是逐镜按自身形状取锁定范围（`tests/test_mixed_shape_identity_break_454.py`）。修订后 `#52 prompt_review created → #54 approve`。
+- 阶段 2：`#60 director/segment-01.md` → `#62 director_start_image created → #64 submit_start_image`（上传真实 `shot-01-start.png` 1280×736，asset `2fbdc842ea7c533a`，无 409）→ `#66 director/initial.mmxpack.zip`（1016905 bytes，sha256 `58f4e54f981dd906e8a23862e38b7787b096bd614481d87ee0d1ebd3ccf918ab`）；`first-frame-prompt.md` `a75f29793577b15bf74a89930a4c5c83a09da42a288638e4725353926f1a6a34`（3194 bytes）。
+- 段视频 `#72 created → #74 submit_video`（真实 `2ce25bf796f36116`，9.4167s/226 帧/1280×736，与单段 `opening` `export_frames=226` 一致）；交付 `#78 director_delivery created → #80 submit_delivery`（成片同文件 + 最终包 zip）→ `#83 final.mp4`、`#84 final.mmxpack.zip`、`#85 final-film.json` → `completed`（事件 86 条）。
+- 绕行/说明：本 run 是单段 `opening`（`--duration 9.4` 落 `单段`），未触发多段 `hard_cut` 的 `director_firstframe_review` / `director_segment_image` 双门；修好的混形状 QC 路径由「修订第 1 镜后重评通过」真实走过。未覆盖：多段双门（仅桩用例）。
+
 旧验收 skill 流程的实跑记录（2026-12-17，run `20261217-director-i2v-r3`，**仅历史现场，不作现行正确流程物证**）：当时只走了单段 `opening`（export 107 帧）到 `completed`（43 文件，cleanup PASS）；多段 `director_firstframe_review` / `director_segment_image` **未覆盖**，仅桩用例覆盖。同日 `-r2` 因语义自评阻断留证，同样是旧流程现场。用户 2026-12-18 更正旧 run 是旧流程产物；本配方已按阶段 2 时序与 Q1 对齐，**按现行流程重验待做**（尤其多段双门）。

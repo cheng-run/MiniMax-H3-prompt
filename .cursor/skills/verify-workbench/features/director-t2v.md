@@ -98,4 +98,10 @@ Preconditions:
 - 阶段 2（规划 + 写段 + 打包）会真实调用模型并消耗时间；`wait` 超时给足。
 - 两审查卡与 base 同 selector、同轮按镜修订；t2v 没有 `director_start_image`，也没有 `director_firstframe_review` / `director_segment_image` / `director_tailframe_review`，别等错 kind。
 
+现行流程实跑记录（2026-12-19，run `20261219-director-t2v`，真实模型、主树分支 `integration/spec-437`、证据 `output/verify-workbench/20261219-director-t2v/evidence/` 40 个文件、cleanup PASS）：
+- 结果：**已到 `completed`**（会话 `清晨的竹林里-一只橘猫从石阶上醒来-伸了-01f420e8/GEN001`），`--duration 4.5`，未给画布（按默认画布 qwen 1280×736 落计划）。launch/doctor PASS；两主流卡走界面：`#27 shot_review created → #29 approve`，`#36 prompt_review created → #38 approve`（无 QC 阻断）。
+- 阶段 2：`#45 director/segment-01.md` → `#49 director/initial.mmxpack.zip`（6469 bytes，sha256 `714213848fbc43f46a85dd9b5e030f42e3c409d45309ded234bad5e41d6ccdff`）→ `#50` 打包完成；单段 `opening`，`export_frames=107`。
+- 段视频：`#55 segment_video created → #57 submit_video`（真实 `f7237fbd03a9015c`，4.456s/107 帧/1280×736）；交付：`#61 director_delivery created → #63 submit_delivery`（成片 `5544bfebd0a7c588` 真实 30.29s/727 帧/1280×736 + 最终包 zip，走 `resolve`）→ `#66 final.mp4`、`#67 final.mmxpack.zip`、`#68 final-film.json` → `completed`（事件共 69 条，见 `session-fac44328-events.jsonl`）。
+- 绕行/说明：本 run 用 `resolve` 走交付（未在界面点交付 tab 上传）；成片用 727 帧真实素材（≥ 段导出 107 帧，t2v 成片不做画幅强拦）；单段 `opening`，未覆盖多段。未覆盖：多段、界面交付上传。
+
 旧验收 skill 流程的实跑记录（2026-12-17，run `20261217-director-t2v`，**仅历史现场，不作现行正确流程物证**）：当时真实服务/模型，两卡走界面、阶段 2 规划/打包、单段 `opening`（export 107 帧）交视频、`director_delivery` 走生产决议接口 `resolve`，到 `completed`；证据 41 个文件，cleanup PASS。用户 2026-12-18 更正该 run 是旧错误流程产物；本配方已按源码（阶段 2 时序、画布校验只对 r2v）对齐，**按现行流程重验待做**。画布 `1280x720` 对齐到 `1280x736` 与 107 帧视频一致。未覆盖：多段、导演台交付 UI 上传（当时用 `resolve` 见证）。
