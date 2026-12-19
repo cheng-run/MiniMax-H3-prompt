@@ -38,7 +38,8 @@ const props = defineProps<{
   firstFramePromptArtifact?: ArtifactInfo | null
   tailframePromptArtifact?: ArtifactInfo | null
   // 本段起点图（#277）：第 N 段（N ≥ 2）传上一段剥出的尾帧。产物清单里有这张图
-  // 才传——它还没落盘时不渲染空卡（与按需词、注入卡同一条约定）。
+  // 才传——它还没落盘时不渲染空卡（与按需词、注入卡同一条约定）。属旧链 legacy
+  // 产物（spec #437 / #446）：现行段循环不剥尾帧，只有旧会话盘面才有这张图。
   startFrameArtifact?: ArtifactInfo | null
   // 路线能力（D7 §5.5 / #258；D8 §11 / #265）：ref 与导演台的已通过段都能「换一段」，
   // base 不开这条边（中间段换掉会断掉下一段的帧锚）。
@@ -436,13 +437,20 @@ async function submitVideo(): Promise<void> {
     <p class="segment__summary">{{ segment.summary }}</p>
 
     <!-- 本段起点图（#277）：上一段视频剥出的尾帧就是本段的 <Picture 1>。缩略图与
-         下载都由浏览器向 content 端点取（Cookie 鉴权，与产物分区同一约定）。 -->
-    <section v-if="startFrameArtifact" class="start-frame" data-start-frame aria-label="本段起点图">
-      <h3>本段起点图</h3>
+         下载都由浏览器向 content 端点取（Cookie 鉴权，与产物分区同一约定）。
+         #446：桥接帧是旧 base 长片链的 legacy 产物，文案显式标「旧会话兼容／旧链」，
+         不让旧能力看起来像现行路线还在产出。 -->
+    <section
+      v-if="startFrameArtifact"
+      class="start-frame"
+      data-start-frame
+      aria-label="本段起点图（旧链兼容）"
+    >
+      <h3>本段起点图（旧链兼容）</h3>
       <img
         class="start-frame__image"
         :src="artifactContentUrl(startFrameArtifact.artifact_id)"
-        :alt="`第 ${segment.index} 段起点图（上一段尾帧）`"
+        :alt="`第 ${segment.index} 段起点图（上一段尾帧，旧链兼容）`"
         loading="lazy"
       />
       <div class="start-frame__actions">
@@ -463,7 +471,9 @@ async function submitVideo(): Promise<void> {
         </a>
       </div>
       <p class="start-frame__hint">
-        把它接到 H3 节点的首帧输入，就是本段提示词里的 <code>&lt;Picture 1&gt;</code>。
+        旧会话兼容：这是旧 base 长片链剥出的上一段尾帧；把它接到 H3
+        节点的首帧输入，就是本段提示词里的
+        <code>&lt;Picture 1&gt;</code>。
       </p>
     </section>
 

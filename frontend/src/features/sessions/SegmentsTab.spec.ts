@@ -1029,6 +1029,20 @@ describe('SegmentsTab 本段起点图（#277）', () => {
     expect(cards[2].find('[data-start-frame]').exists()).toBe(true) // 第 3 段要 shot-02
   })
 
+  it('本段起点图文案明确标为旧链兼容（bridge_frame 是 legacy 产物）', async () => {
+    // #446：桥接帧只是旧 base 长片链/旧会话的兼容展示，现行段循环不再剥尾帧；
+    // 界面必须说清楚，不能把它当现行能力宣传。
+    const wrapper = mountTab({
+      segments: startFrameSegments(),
+      artifacts: [makeArtifact('segments/bridge_frames/shot-01-start.png', 'bridge_frame')],
+    })
+    await settle()
+
+    const block = wrapper.findAll('[data-segment-index]')[1].find('[data-start-frame]')
+    expect(block.text()).toContain('旧会话兼容')
+    expect(block.text()).toContain('旧链')
+  })
+
   it('文件还没落盘时不渲染空卡', async () => {
     const wrapper = mountTab({ segments: startFrameSegments(), artifacts: [] })
     await settle()

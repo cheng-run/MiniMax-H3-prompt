@@ -96,19 +96,17 @@ const BASE_TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'artifacts', label: '产物' },
 ]
 
-// 「分段」分区（D6 spec §4.2 / D7 §5.4 / D8 §6.1）：判据是**路线或时长**，不是段
-// 列表。导演台**恒有**这一格（这条路线永远有段表，哪怕只有一段；段数是规划产物，
-// 不看 10 秒阈值）；base 只在 >10 秒出现（规划还没落盘的长片也要有这一格，显示
-// 「规划中」）；ref 一律走段循环。短视频（base）的四个分区与它们的位置都不变。
-const LONG_FILM_SECONDS = 10
+// 「分段」分区（D6 spec §4.2 / D7 §5.4 / D8 §6.1；#446 改判据）：看路线与旧盘面事实，
+// 不按时长。导演台**恒有**这一格（这条路线永远有段表，哪怕只有一段；段数是规划
+// 产物）；ref 一律走段循环，同样恒有。base 主流现行不进段循环、无阶段 2，旧的
+// 「>10 秒就出一格」判据已废——只有旧会话盘面里实际有段数据（快照的段列表非空）
+// 时才给一块兼容分区，让旧段表仍可读；新 base 会话不再显示无实际用途的空分区。
 const tabs = computed(() => {
   const entries = [...BASE_TABS]
-  const mode = data.value?.mode
-  if (
-    mode === 'director' ||
-    mode === 'ref' ||
-    (data.value?.brief.duration ?? 0) > LONG_FILM_SECONDS
-  ) {
+  const detail = data.value
+  const mode = detail?.mode
+  const hasLegacySegments = (detail?.segments?.length ?? 0) > 0
+  if (mode === 'director' || mode === 'ref' || hasLegacySegments) {
     entries.splice(2, 0, { id: 'segments', label: '分段' })
   }
   // 交付分区（D8 §4.7 / #266）：只有导演台恒有——成片与最终包都由导演台导出、再交回。
@@ -873,7 +871,7 @@ async function onSessionDeleted(): Promise<void> {
         />
       </section>
 
-      <!-- 分段（D6-1 只读规划 / D6-4 段视频回交 / D7 ref 段循环）：按路线或时长出现 -->
+      <!-- 分段（D6-1 只读规划 / D6-4 段视频回交 / D7 ref 段循环 / 旧会话 base 兼容表）：按路线或旧段数据出现 -->
       <section
         v-else-if="ui.workbenchTab === 'segments'"
         id="workbench-panel-segments"

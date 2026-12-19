@@ -88,6 +88,16 @@ describe('产物分区', () => {
     expect(wrapper.get('[data-group="deliverable"]').text()).toContain('最终提示词')
   })
 
+  it('video_prompt 的展示标签明确标为旧会话兼容（legacy）', async () => {
+    const { wrapper } = await mountTab([makeArtifact('video-prompt.md', 'video_prompt')])
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('最终提示词')
+    })
+    // #446：整片最终提示词已无现行生产者，标签必须点破它是旧会话兼容读，
+    // 不能让人误以为现行路线仍产出这一份。
+    expect(wrapper.get('[data-group="deliverable"]').text()).toContain('旧会话兼容')
+  })
+
   it('复制交付文本写入剪贴板并给出成功反馈（旧整片词夹具仍可复制）', async () => {
     const { wrapper } = await mountTab()
     await vi.waitFor(() => {

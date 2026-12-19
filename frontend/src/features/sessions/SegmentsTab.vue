@@ -83,7 +83,8 @@ function tailframePromptFor(index: number): ArtifactInfo | null {
 
 // 本段起点图（#277）：第 N 段（N ≥ 2）的起点就是第 N−1 段视频剥出的尾帧。产物名的
 // 段号是**剥帧段号**，这个「差一位」只在这里折算一次；第 1 段的起点是用户自己交的
-// 开场帧，没有这张图。
+// 开场帧，没有这张图。**仅旧会话兼容**（spec #437 / #446）：现行段循环不剥尾帧，
+// 桥接帧只在旧 base 长片链的盘面上存在。
 function startFrameFor(index: number): ArtifactInfo | null {
   if (index < 2) {
     return null

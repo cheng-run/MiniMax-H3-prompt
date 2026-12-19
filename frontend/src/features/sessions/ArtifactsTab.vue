@@ -35,6 +35,7 @@ const byName = computed(() => new Map(props.artifacts.map((item) => [item.name, 
 
 // 不再标「主文件」（#412）：整片出口删除后没有一份当前生产的主提示词，
 // 旧会话的 ``video_prompt`` 只作兼容读路径——标主会误导以为它仍是交付正本。
+// #446：它的展示标签已显式带「旧会话兼容」，属 legacy 产物（现行路线不再产出）。
 function grouped(group: ArtifactGroup): FileEntry[] {
   return sortArtifacts(props.artifacts.filter((item) => artifactGroup(item) === group)).map(
     (artifact) => ({

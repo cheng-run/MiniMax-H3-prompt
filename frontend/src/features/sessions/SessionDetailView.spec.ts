@@ -452,9 +452,12 @@ describe('SessionDetailView 审查与修订回路（#232）', () => {
   })
 })
 
-// D6-1（#244）：长片多一个只读「分段」分区；短视频的四分区不变。
+// D6-1（#244）／#446：长片多一个只读「分段」兼容分区；短视频的四分区不变。
+// **2026-12-18 口径（spec #437 / #446）**：分段分区不再按「base 且时长 >10 秒」
+// 判断——base 主流现行不进段循环，只有旧会话盘面里实际有段数据（段列表非空）时
+// 才给一块兼容分区；director 与 ref 恒有。
 describe('SessionDetailView 分段分区', () => {
-  // 分段分区的出现判据是会话时长（>10 秒），不是「段列表非空」。
+  // base 的旧会话：盘面已有段数据时才出现兼容分区（与时长无关），不再用 >10 秒判据。
   const longBrief = { ...makeDetail().brief, duration: 18 }
   const segments = [
     {
@@ -571,7 +574,7 @@ describe('SessionDetailView 分段分区', () => {
     expect(detailCalls).toBe(2)
   })
 
-  it('长片但分段规划还没完成时，分区也在并显示「规划中」', async () => {
+  it('base 超过 10 秒但没有段数据时不出现「分段」：不再按旧时长阈值给空分区', async () => {
     server.use(
       http.get(detailUrl, () =>
         HttpResponse.json(makeDetail({ status: 'running', brief: longBrief })),
@@ -579,21 +582,33 @@ describe('SessionDetailView 分段分区', () => {
     )
     const { wrapper } = await mountDetail(makeStreamFetch())
 
-    const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs.map((tab) => tab.text())).toEqual([
+    // 旧口径按 >10 秒给「规划中」的空分区；现行 base 主流不进段循环，这块没有实际用途。
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
       '概览与进度',
       '审查与待办',
-      '分段',
       '素材',
       '产物',
     ])
+    expect(wrapper.find('#workbench-panel-segments').exists()).toBe(false)
+  })
 
-    await tabs[2]!.trigger('click')
+  it('base 旧会话即使 ≤10 秒，只要有段数据就显示兼容「分段」分区', async () => {
+    const shortBrief = { ...makeDetail().brief, duration: 5 }
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(makeDetail({ status: 'awaiting_human', brief: shortBrief, segments })),
+      ),
+    )
+    const { wrapper } = await mountDetail(makeStreamFetch())
+
+    // 判据是「盘面实际有段数据」而不是时长：旧会话的段表仍要能读。
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toContain('分段')
+    await wrapper.findAll('[role="tab"]')[2]!.trigger('click')
     await settle()
 
     const panel = wrapper.find('#workbench-panel-segments')
-    expect(panel.text()).toContain('规划中')
-    expect(panel.text()).toContain('已通过 0 / 总数 0')
+    expect(panel.text()).toContain('第 1 段')
+    expect(panel.text()).toContain('已通过 0 / 总数 2')
   })
 
   it('没有段列表（短视频）时不出现这一格', async () => {
@@ -1296,10 +1311,17 @@ describe('SessionDetailView 步骤带与等待提示全局化（#276）', () => 
   })
 
   it('非概览分区不出现取消按钮：有副作用的写操作仍只在概览', async () => {
+    // #446 后 base 的「分段」分区只在旧会话有段数据时出现：这里给一条段数据，
+    // 让本用例仍能切到分段分区核验「取消只在概览」。
     server.use(
       http.get(detailUrl, () =>
         HttpResponse.json(
-          makeDetail({ status: 'running', brief: longBrief, current_job: makeJob() }),
+          makeDetail({
+            status: 'running',
+            brief: longBrief,
+            segments,
+            current_job: makeJob(),
+          }),
         ),
       ),
     )
@@ -1420,6 +1442,22 @@ describe('SessionDetailView 指路（2026-11-21 layout）', () => {
           makeDetail({
             status: 'awaiting_human',
             brief: briefOf({ duration: 18 }),
+            // #446：base 的「分段」分区要盘面实际有段数据才出现（旧会话兼容分区）。
+            segments: [
+              {
+                index: 1,
+                start_s: 0,
+                end_s: 6,
+                shots_in_segment: [1],
+                summary: '',
+                end_hook: '',
+                status: 'pending',
+                prompt_artifact_id: '',
+                video_asset_id: '',
+                cache_notice: '',
+                semantic_warning: '',
+              },
+            ],
             action_items: [
               pendingItem('stage1_review'),
               pendingItem('asset_image', { asset_index: 1 }),

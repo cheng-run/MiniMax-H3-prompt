@@ -19,6 +19,8 @@ const INTERMEDIATE_KINDS = new Set([
 ])
 // `segment_prompt` 是逐段写出来的提示词（D6 §7）：用户要拿单段去跑，跟最终提示词
 // 一样是可拿走的成品，所以归交付文本；漏登记会让它整件从界面上消失。
+// `video_prompt`（整片最终提示词）**已退役**（#410 删出口 / spec #437）：现行路线
+// 不再生产它，这行只为旧会话盘面的兼容读保留，标签也必须点破 legacy（见 KIND_LABELS）。
 // `injection_card` 是整片接线清单（D7 §9 / #257）：素材循环结束后自动产出，用户照卡
 // 进 ComfyUI 接线——同样放进交付文本，只读可复制。
 // `concat_order_card` 是拼接顺序卡（D7 §11）：交付前必须照它确认段序，性质与注入卡
@@ -50,7 +52,8 @@ const ARCHIVE_KINDS = new Set(['director_pack', 'director_final_pack'])
 const MEDIA_KINDS = new Set(['video', 'audio', 'director_pack', 'director_final_pack'])
 // 段级注入卡与桥接帧只住「分段」分区、与段词同屏（D7 §9 / #257；#277）：它们不属于
 // 产物分区的任何一组，这是**有意**不显示，不是漏登记——同一张图要是在两个分区各出现
-// 一次，就有了两个来源。
+// 一次，就有了两个来源。`bridge_frame` 是旧 base 长片链的 legacy 产物（spec #437 /
+// #446）：现行段循环不剥尾帧，它只为旧会话兼容读而留，展示文案须标旧链兼容。
 const SEGMENT_LOCAL_KINDS = new Set(['segment_injection_card', 'bridge_frame'])
 // 新主干逐镜词（#406 / ADR 0045）：``shots/shot-NN.md``，与段词同为可拿走的成品，
 // 但有它自己的镜头表分区——「先有镜头表、再逐镜写」的新链在旧链平行期靠这个
@@ -119,7 +122,9 @@ const KIND_LABELS: Record<string, string> = {
   asset_prompt: '资产图词',
   injection_card: '注入卡',
   concat_order_card: '拼接顺序卡',
-  video_prompt: '最终提示词',
+  // #446：整片最终提示词已无现行生产者，标签点明「旧会话兼容」——与
+  // `ArtifactsTab.vue` / `ArtifactsTab.spec.ts` 的旧盘面兼容读口径一致。
+  video_prompt: '最终提示词（旧会话兼容）',
   segment_prompt: '段提示词',
   shot_first_frame_prompt: '逐镜首帧生图词',
   per_shot_prompt: '逐镜全量描述词',
@@ -175,6 +180,9 @@ export function segmentInjectionCardName(position: number): string {
 
 /**
  * 桥接帧的产物名（#277）：与后端 `bridge_frame_name` 同形，段号两位。
+ *
+ * **仅旧会话兼容（legacy，spec #437 / #446）**：旧 base 长片链在段尾剥帧产出，现行
+ * 段循环（ref / 导演台）不剥尾帧、不建桥接帧；这里只为旧盘面的段卡片仍能取图而留。
  *
  * **段号是剥帧段号**：`shot-NN-start.png` 同时是第 NN 段的尾帧与第 NN+1 段的起点图，
  * 所以分段分区第 N 段（N ≥ 2）取的是 N−1 那一张。映射只在 SegmentsTab 一处做；
