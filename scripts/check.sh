@@ -147,6 +147,10 @@ FAST_TESTS=(
   # i2v 每段交图的画幅核对（#379 复审补，约 3s）：判据短路、CLI 拒绝却没停——
   # 这些都要当场红，不等全量；变异 director_segment_still_aspect_skipped 打这组用例。
   tests/test_director_segment_still_aspect.py
+  # 导演台阶段 2 漏读逐镜词（#451，约 2s）：终审修订后的 per_shot_prompts 必须进
+  # 写段请求与导演包——端到端走真实 API + 组装口窗口切片/四出口透传，秒级守卫；
+  # 不挂快档就退化成「全量才跑到」（#370）。
+  tests/test_director_stage2_per_shot_451.py
   # 新增测试文件必须当场表态归属快档（#370）：上面那几条漏挂都是事后逐个补的，
   # 没有任何机制阻止下一条重犯。这条读 git 变更集＋check.sh 文本，秒级零白跑。
   tests/test_fast_tier_coverage.py

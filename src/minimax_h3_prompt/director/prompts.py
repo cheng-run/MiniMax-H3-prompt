@@ -812,6 +812,8 @@ class _SegmentRequestContext:
     plan: DirectorPlan
     segment: DirectorSegment
     shot_table: str
+    # #451：阶段 1 终审定稿的逐镜词（镜号 → 正文）。None/空＝旧调用路径，不产生块。
+    per_shot_prompts: Mapping[int, str] | None
     sections: dict[str, str] | None
     film_end: bool
     film_end_description: str
@@ -1049,6 +1051,92 @@ def _request_shot_table_block(ctx: _SegmentRequestContext) -> str:
     return f"\n{wording.format(start=ctx.start_s, window=ctx.duration_s)}\n{excerpt}\n"
 
 
+# 终审定稿逐镜词进写段请求（#451）：标题与两种措辞都只住这一处，测试从常量认
+# （与 SHOT_TABLE_SLICE_WORDING / SHOT_TABLE_FULL_WORDING 同一条纪律：给的是切片
+# 还是整份，请求里的话必须与事实一致，不能回落整份却声称「只取本段窗口」）。
+PER_SHOT_PROMPTS_HEADER = "【逐镜词终审定稿（阶段 1 人工终审通过；本段落笔依据）】"
+PER_SHOT_PROMPTS_SLICE_WORDING = (
+    "下面这些是阶段 1 逐镜写词经人工终审通过后的定稿：本段只取 {scope} 的逐镜词，"
+    "其他镜头的逐镜词一个字都不能写进本段正文（与分镜表同一条时间窗纪律）。"
+)
+PER_SHOT_PROMPTS_FULL_WORDING = (
+    "下面这些是阶段 1 逐镜写词经人工终审通过后的定稿（**整份**给出：本段窗口没有"
+    "切分出镜头块，故全文给出；正文只写本段 {start:.3f}s 起的 {window:.3f}s 窗口内"
+    "的内容，窗口外的镜头一个字都不能写进本段正文）。"
+)
+
+
+def per_shot_prompts_from_state(state: Mapping[str, Any]) -> dict[int, str]:
+    """把阶段 1 状态里的 ``per_shot_prompts`` 归一成「镜号 → 正文」映射（#451）。
+
+    为什么在导演台模块里归一而不到调用点各写一次：``state`` 的形状是
+    ``[{"number": N, "prompt": "..."}]``（#406 逐镜写词节点产出），写段/改词
+    四个出口都要同一份映射；各写一次解析，改一处漏一处时某个出口就会静默少投
+    逐镜词。空键/坏条目在这里宽容跳过（坏条目已由落盘处点名报错），不让旧会话
+    缺键把阶段 2 拦死。
+    """
+    rows = state.get("per_shot_prompts") or []
+    if not isinstance(rows, (list, tuple)):
+        return {}
+    mapping: dict[int, str] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            number = int(row.get("number", 0))
+        except (TypeError, ValueError):
+            continue
+        text = str(row.get("prompt") or "").strip()
+        if number >= 1 and text:
+            mapping[number] = text
+    return mapping
+
+
+def _request_per_shot_prompts_block(ctx: _SegmentRequestContext) -> str:
+    """终审通过的逐镜词块（#451）：给写段器本段窗口内那些镜的定稿原文。
+
+    为什么按本段窗口切片而不是整份注入：逐镜词是会被写段器**照抄改写**的逐镜
+    正文（与分镜表同性质），窗口外的镜头细节一旦完整出现在请求里就会串进本段
+    段词（与 #301 分镜表切片同一条理由）；窗口按 ``window_shot_numbers`` 现算，
+    与画面决策块同一份解析。分镜表解析不出镜头块时退回整份逐镜词（与
+    ``window_shot_excerpt`` 的整表回落同口径：无法切就必须让模型自己按时间窗
+    判别）。
+    """
+    prompts = ctx.per_shot_prompts or {}
+    if not prompts:
+        return ""
+    window = window_shot_numbers(
+        ctx.shot_table, ctx.start_s, ctx.start_s + ctx.duration_s)
+    if window:
+        selected = [(number, str(prompts.get(number) or "").strip())
+                    for number in window]
+        wording = PER_SHOT_PROMPTS_SLICE_WORDING.format(
+            scope="、".join(f"Shot {number}" for number in window))
+    else:
+        selected = sorted((int(number), str(text or "").strip())
+                          for number, text in prompts.items())
+        wording = PER_SHOT_PROMPTS_FULL_WORDING.format(
+            start=ctx.start_s, window=ctx.duration_s)
+    selected = [(number, text) for number, text in selected if text]
+    if not selected:
+        return ""
+    lines = [
+        f"\n{PER_SHOT_PROMPTS_HEADER}",
+        wording,
+        # 逐镜词的 timestamp 是镜内相对坐标（真实样本 shot-02 从 00:00.000 重起），
+        # 而本段正文要按本段时间轴注记写成段内相对坐标；外壳也按本段模式为准
+        # （r2v 六节外壳 / 其余三字段），别让写段器把逐镜词原样当成品抄进来。
+        "逐镜词里的画面、动作、声场与配乐要求就是本段要落实的内容依据；"
+        "逐镜词的时间戳以各镜自己的起点为 00:00.000（镜内相对），**不要照抄**："
+        "本段正文按上方时间轴注记与本段起点换算；产出格式仍按本段请求的"
+        "【本段输出外壳】与写作纪律为准（逐镜词中的字段名只是原稿外壳，"
+        "不要整段照搬或改变本段的输出外壳）。",
+    ]
+    for number, text in selected:
+        lines.append(f"【定稿 Shot {number}】\n{text}")
+    return "\n".join(lines) + "\n"
+
+
 def _request_definitions_block(ctx: _SegmentRequestContext) -> str:
     return (_definitions_block(_require_r2v_sections(ctx.sections))
             if ctx.plan.mode == "r2v" else "")
@@ -1108,6 +1196,9 @@ _SEGMENT_REQUEST_BLOCKS = (
     _request_future_events_block,
     _request_visual_decision_block,
     _request_shot_table_block,
+    # 终审通过的逐镜词紧跟在分镜表之后（#451）：镜表定边界、逐镜词定内容，
+    # 两者相邻；空映射时本块返回空串，旧默认请求逐字节不变（#382 基线仍成立）。
+    _request_per_shot_prompts_block,
     _request_definitions_block,
     _request_budget_note_block,
     _request_budget_list_block,
@@ -1126,6 +1217,7 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           budget: SegmentBudget | None = None,
                           revision_context: str = "",
                           visual_decision: str = "",
+                          per_shot_prompts: Mapping[int, str] | None = None,
                           film_lock: FilmLockCard | None = None) -> str:
     """组装一段的写段请求（入参全部显式，不依赖 state——issue #26 的教训）。
 
@@ -1147,12 +1239,18 @@ def build_segment_request(plan: DirectorPlan, segment: DirectorSegment, *,
     空白）不出块、不回退开场描述；开场段仍取 ``start_frame_description``。
     传 ``None`` 保持旧路径逐字节不变。齐不齐由先图后词闸与帧词批准门在调用方
     判定（#428），不再由组装口抛错。
+
+    ``per_shot_prompts`` 是阶段 1 终审定稿的逐镜词（镜号 → 正文，#451）：
+    导演台阶段 2 此前完全没读 ``per_shot_prompts``，终审卡里改写的逐镜词到不了
+    写段请求、也进不了导演包。给了才按本段窗口切片拼块；``None``/空映射不加块、
+    默认调用路径逐字节不变（#382 基线）。
     """
     _require_write_mode(plan.mode)
     ctx = _SegmentRequestContext(
         plan=plan,
         segment=segment,
         shot_table=shot_table,
+        per_shot_prompts=per_shot_prompts,
         sections=sections,
         film_end=film_end,
         film_end_description=film_end_description,
@@ -1348,6 +1446,7 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                            segment_start_descriptions: Mapping[int, str] | None = None,
                            revision_context: str = "",
                            visual_decision: VisualDecisionSource = "",
+                           per_shot_prompts: Mapping[int, str] | None = None,
                            film_lock: FilmLockCard | None = None) -> str | None:
     """写一段（直调看门狗 + 有界重写）。调用失败返回 None（调用方据此大声报错）。
 
@@ -1368,6 +1467,7 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
         segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context,
         visual_decision=_resolve_visual_decision(visual_decision, segment),
+        per_shot_prompts=per_shot_prompts,
         film_lock=film_lock)
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
@@ -1416,6 +1516,7 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
                           revision_context: str = "",
                           feedback: str = "",
                           visual_decision: VisualDecisionSource = "",
+                          per_shot_prompts: Mapping[int, str] | None = None,
                           film_lock: FilmLockCard | None = None) -> str:
     """一轮改词的请求（#113）：**同一份写段上下文** ＋ 当前段提示词 ＋ 只改正文的要求。
 
@@ -1447,6 +1548,7 @@ def build_rewrite_request(plan: DirectorPlan, segment: DirectorSegment, *,
         segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context,
         visual_decision=_resolve_visual_decision(visual_decision, segment),
+        per_shot_prompts=per_shot_prompts,
         film_lock=film_lock)
     start_s = segment.start_frame / FPS
     relative_current = relativize_timestamps(current_text, segment.start_frame)
@@ -1481,6 +1583,7 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
                              revision_context: str = "",
                              feedback: str = "",
                              visual_decision: VisualDecisionSource = "",
+                             per_shot_prompts: Mapping[int, str] | None = None,
                              registry: Sequence[Sequence] = (),
                              budget: SegmentBudget | None = None,
                              kinds: Mapping[int, str] | None = None,
@@ -1527,7 +1630,8 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
         start_frame_description=start_frame_description,
         segment_start_descriptions=segment_start_descriptions,
         revision_context=revision_context, feedback=feedback,
-        visual_decision=visual_decision, film_lock=film_lock)
+        visual_decision=visual_decision, per_shot_prompts=per_shot_prompts,
+        film_lock=film_lock)
     result = _write_validated(
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_REVISER_ROLE,
@@ -1695,6 +1799,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
                             segment_start_descriptions: Mapping[int, str] | None = None,
                             revision_context: str = "",
                             visual_decision: VisualDecisionSource = "",
+                            per_shot_prompts: Mapping[int, str] | None = None,
                             only_missing: bool = False,
                             film_lock: FilmLockCard | None = None) -> list[WrittenSegment]:
     """逐段写并落盘 ``GENxxx/director/segment-NN.md``（1 起）。
@@ -1777,6 +1882,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
             budget=segment_budget,
             revision_context=revision_context,
             visual_decision=_resolve_visual_decision(visual_decision, segment),
+            per_shot_prompts=per_shot_prompts,
             film_lock=film_lock)
         result = _write_validated(
             plan, segment, llm=llm, base_request=base_request,

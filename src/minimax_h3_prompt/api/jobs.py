@@ -943,6 +943,10 @@ class _DirectorWriteContext:
     """
 
     shot_table: str = ""
+    # #451：阶段 1 终审定稿的逐镜词（镜号 → 正文）。此前阶段 2 上下文完全没带它，
+    # 终审卡里改写的逐镜词到不了写段请求/导演包（诊断票实测）。与 shot_table 同
+    # 一份显式传参，当轮规划、续跑重建与改词路径都按本会话盘上事实填。
+    per_shot_prompts: Mapping[int, str] = field(default_factory=dict)
     # 全片英文定义块；其它模式为 None。
     sections: Any = None
     registry: tuple[tuple[int, str], ...] = ()
@@ -5533,7 +5537,8 @@ class JobRunner:
     ) -> tuple[Any, _DirectorWriteContext]:
         """跑一次导演台规划，交回段表与**本次执行**的写段上下文（含预算）。"""
         from ..director.planning import plan_director_segments
-        from ..director.prompts import visual_decision_source
+        from ..director.prompts import (
+            per_shot_prompts_from_state, visual_decision_source)
         from ..segment_prompts import frame_anchor_context, render_revision_context
 
         self._emit_progress(
@@ -5565,7 +5570,11 @@ class JobRunner:
                     subject_definitions=subject_definitions, registry=registry,
                     kinds=kinds or None)
             context = _DirectorWriteContext(
-                shot_table=shot_table, sections=sections, registry=registry,
+                shot_table=shot_table,
+                # #451：终审修订后的逐镜词从本会话 state 现取（不是旧快照）：
+                # 终审 revise 只改 ``per_shot_prompts``，阶段 2 写段要吃到定稿。
+                per_shot_prompts=per_shot_prompts_from_state(state),
+                sections=sections, registry=registry,
                 kinds=kinds, budget=budget,
                 # #324：桩分支同样**显式**填起点画面的两个槽位（与真实分支同形）。
                 # 桩不读图、也没有图可读：填「盘上没有、没有描述」，而不是让字段
@@ -5628,6 +5637,7 @@ class JobRunner:
             plan = result.plan
             context = _DirectorWriteContext(
                 shot_table=shot_table,
+                per_shot_prompts=per_shot_prompts_from_state(state),
                 sections=sections,
                 registry=registry,
                 kinds=kinds,
@@ -5661,7 +5671,8 @@ class JobRunner:
         请求要与当初规划时看到的一致，所以按本会话目录重新取一份。预算**不取**——
         续跑没有重新规划，预算文件是规划期的产物，不该被覆盖。
         """
-        from ..director.prompts import visual_decision_source
+        from ..director.prompts import (
+            per_shot_prompts_from_state, visual_decision_source)
         from ..segment_prompts import render_revision_context
         from ..ui.wizard_director import prepare_director_still_facts
 
@@ -5703,8 +5714,12 @@ class JobRunner:
             film_end_description = facts.film_end_description
             start_frame = facts.start_frame
             start_frame_description = facts.start_frame_description
+        state = dict(session.stage_state)
         return _DirectorWriteContext(
             shot_table=shot_table,
+            # #451：续写缺段与当轮写段同源——终审定稿逐镜词从本会话盘上事实重建，
+            # 续跑不能丢逐镜词（与镜头表、修订块同一份「不读实例残留」纪律）。
+            per_shot_prompts=per_shot_prompts_from_state(state),
             sections=sections,
             registry=registry,
             kinds=kinds,
@@ -5715,9 +5730,8 @@ class JobRunner:
             # #298／#299／#300：两个上下文块必须与当轮规划同源。两块都从这里
             # **按本会话**（``session.stage_state``，也就是本会话盘上事实）现渲染，
             # 绝不读 runner 上的实例属性。
-            revision_context=render_revision_context(dict(session.stage_state)),
-            visual_decision=visual_decision_source(
-                dict(session.stage_state), shot_table),
+            revision_context=render_revision_context(state),
+            visual_decision=visual_decision_source(state, shot_table),
         )
 
     def _write_director_project(
@@ -5839,6 +5853,8 @@ class JobRunner:
                 # #298：两个上下文块从**同一份**写段上下文取值，首写与续跑同源。
                 revision_context=context.revision_context,
                 visual_decision=context.visual_decision,
+                # #451：终审定稿逐镜词同源透传（当轮规划或续跑重建各取自己那份）。
+                per_shot_prompts=context.per_shot_prompts,
                 # 续跑只补缺的段：已在盘上的段词是用户已经看过的产物，不重写、不重付。
                 only_missing=True,
                 # 全片锁定卡（#404）：首写与续写、单段与整表都从同一份 state 取卡，
@@ -6089,7 +6105,9 @@ class JobRunner:
             start_frame=context.start_frame,
             start_frame_description=context.start_frame_description,
             revision_context=context.revision_context,
-            visual_decision=visual, film_lock=film_lock)
+            visual_decision=visual,
+            per_shot_prompts=context.per_shot_prompts,
+            film_lock=film_lock)
         result = _write_validated(
             plan, segment, llm=build_chat_model(), base_request=request,
             sections=sections, role=DIRECTOR_SEGMENT_WRITER_ROLE,
@@ -9656,7 +9674,8 @@ class JobRunner:
         （目录级判据在 ``director.cache.assert_directory_inside``），不再有
         「已记账后失败」的形态。
         """
-        from ..director.prompts import rewrite_director_segment, segment_path
+        from ..director.prompts import (
+            per_shot_prompts_from_state, rewrite_director_segment, segment_path)
         from ..ref_segments import log_segment_rewrite_round
         from ..segment_prompts import MAX_SEGMENT_ATTEMPTS
         from ..tools.h3_validator import split_ref_sections
@@ -9778,6 +9797,9 @@ class JobRunner:
                 segment_start_descriptions=segment_start_descriptions,
                 feedback=feedback, registry=registry, budget=segment_budget,
                 kinds=kinds or None,
+                # #451：改词与首写同一份写段上下文——终审定稿逐镜词同样进请求，
+                # 否则首写吃逐镜词、改词不吃，同一段会有两套写作前提（#298 同罪）。
+                per_shot_prompts=per_shot_prompts_from_state(state),
                 **write_context_blocks(state, shot_table),
             )
         except (OSError, ValueError, RuntimeError) as exc:

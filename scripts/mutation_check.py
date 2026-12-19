@@ -5395,6 +5395,34 @@ MUTATIONS: tuple[Mutation, ...] = (
         "向导取类别表恒空＝CLI r2v 规划/写段/改词不按人物 > 场景 > 道具与先舍道具执行，"
         "API 与向导各走一套（#448 AC4）",
     ),
+    Mutation(
+        "director_stage2_per_shot_block_dropped",
+        # 从请求块清单摘掉逐镜词块：组装口参数/上下文都还在，但出站请求从此不投料
+        # ——「会拼」与「在清单里」两件事的接线守卫必须咬住（#451）。
+        "src/minimax_h3_prompt/director/prompts.py",
+        "    _request_per_shot_prompts_block,\n",
+        "    lambda ctx: \"\",  # 变异：从块清单摘掉终审逐镜词（#451）\n",
+        ("tests/test_director_stage2_per_shot_451.py"
+         "::test_final_review_revision_reaches_director_stage2_and_pack",),
+        "阶段 2 请求块清单漏掉终审逐镜词＝diagnosis 的漏读原形，终审修订回不到"
+        "写段请求与导演包（#451）",
+    ),
+    Mutation(
+        "director_stage2_per_shot_context_not_threaded",
+        # 上下文里有这份逐镜词，但批量写段出口漏传：写段请求仍看不到终审定稿
+        # ——「规则在、接线不在」的第 N 次同族形态（#451）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                per_shot_prompts=context.per_shot_prompts,\n"
+        "                # 续跑只补缺的段：已在盘上的段词是用户已经看过的产物，不重写、不重付。\n"
+        "                only_missing=True,\n",
+        "                per_shot_prompts=None,  # 变异：写段出口漏接上下文逐镜词（#451）\n"
+        "                # 续跑只补缺的段：已在盘上的段词是用户已经看过的产物，不重写、不重付。\n"
+        "                only_missing=True,\n",
+        ("tests/test_director_stage2_per_shot_451.py"
+         "::test_final_review_revision_reaches_director_stage2_and_pack",),
+        "写段出口不把上下文里的终审逐镜词交给请求组装＝阶段 2 仍漏读 per_shot_prompts，"
+        "终审修订不进导演包（#451）",
+    ),
 )
 
 

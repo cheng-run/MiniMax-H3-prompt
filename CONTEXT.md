@@ -98,6 +98,8 @@ producer → director → screenwriter → parallel_designers → art_director
 - 阶段 1 同样走统一链与两张主流卡；逐镜词终审 approve 后先走**图外阶段 2**（`_execute_director_stage2`）：
   规划 `director/plan.json`（非产物）、写第 1 段运动词 `director/segment-NN.md`，并为
   i2v/fl2v 的 `index>1` 首帧槽段批量产 `director/firstframe-NN.md`（按盘跳过已有）。
+  阶段 2 写段/改词请求注入阶段 1 终审定稿的逐镜词 `per_shot_prompts`（按本段窗口切片；
+  #451：此前漏读，终审修订到不了段词与导演包），终审修订随定稿进段词与导演包。
 - **开场首帧闸**：仅 i2v/fl2v。终审后 `_finish_mainstream_continue` 查
   `opening_start_still_missing`，缺 `director/assets/01/start.*` 即挂 `director_start_image`
   待办停 `awaiting_human`；resolve `decision=submit_start_image` + 必填 `start_asset_id`
