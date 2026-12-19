@@ -93,8 +93,11 @@ _PRE_CHANGE_SHA256 = {
         "f65dce2f5dc08669c76d42f3eec94d30d5a06383dd98fce7a2c9078186c2046c",
     "fl2v_camera_cut":
         "e82a2d7eafdee9df7fa11ad5222c988ed639cba1d2ec745e60e0186a7bfb46a2",
+    # #448 有意改 r2v 写段指令：每段素材硬上限 9→4、推荐 2 张、人物 > 场景 > 道具
+    # 与超限先舍道具的规则句（规划清单、写段预算块与静态 r2v 规则句同源）；其余六条
+    # 默认请求逐字节不变（2026-12-18 因静态段规则句一并更新本值）。
     "r2v_continue":
-        "845e5f8b046b5d1d8b26499860bd98d0e578688fec23d181974bfd556935b9a0",
+        "477732c4e3a4f26d6cc5a89fe40e6a180599a0c9c09edcfbde653989987e8de3",
 }
 
 

@@ -63,6 +63,10 @@ class RefItem:
     name: str
     description: str
     path: str = ""  # 参考图文件路径（可选；有则支持视觉审核）
+    # 资产类别（character / scene / prop；#448）。默认空串：用户登记的 brief 行与旧
+    # 会话没有这一栏，由 ``ref_asset_registry`` 按语义名从资产图提示词回填；空类别
+    # 在共用素材规则里视为「不自动舍」（见 material_rules.select_within_limit）。
+    kind: str = ""
 
 
 @dataclass

@@ -89,10 +89,11 @@ def check_film_capacity(ledger: AssetLedger, *, single_request: bool,
     ``single_request=True``（≤15 秒：整片就是一次请求）→ 图/视频/音频/总文件全判。
 
     ``single_request=False``（>15 秒：要拆段）→ **只判视频/音频**，图数留给每段判。
-    这一支不是放水，而是这条规格的要点：24 张素材的片子，每段只喂 ≤9 张本来就合法
+    这一支不是放水，而是这条规格的要点：24 张素材的片子，每个请求只喂 ≤9 张本来就合法
     （spec #84 D5 / ADR 0017 的真实运行），拿整片库存去判图数会把这种片子整片拦死，
-    正好废掉「按段取用」。图数在 ``prepare_ref_segmentation``（逐段）与
-    ``single_segment_result``（直出）两处按请求判。
+    正好废掉「按段取用」。产品每段素材硬上限 #448 起另收窄到 4 张（``material_rules``），
+    那是比本外部 9 图契约更严的产品层规则；图数在 ``prepare_ref_segmentation``（逐段）
+    与 ``single_segment_result``（直出）两处按请求判。
 
     视频/音频在两种路线下都按整片判：它们**没有**段内子集（spec #84「本轮只做上限
     校验与报错」），每一次请求都会带上整片的全部视频与音频。

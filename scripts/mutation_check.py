@@ -346,9 +346,9 @@ MUTATIONS: tuple[Mutation, ...] = (
         "director_rewrite_scope_not_threaded",
         "src/minimax_h3_prompt/director/prompts.py",
         '        label=f"第 {segment.index} 段导演台改词", registry=registry,\n'
-        '        budget=budget, film_lock=film_lock)',
+        '        budget=budget, kinds=kinds, film_lock=film_lock)',
         '        label=f"第 {segment.index} 段导演台改词", registry=(),\n'
-        '        budget=None, film_lock=film_lock)',
+        '        budget=None, kinds=None, film_lock=film_lock)',
         ("tests/test_director_prompts.py::"
          "test_r2v_rewrite_recomputes_segment_subset_and_returns_record",
          "tests/test_director_prompts.py::"
@@ -932,7 +932,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "budget_guard_off",
         "src/minimax_h3_prompt/director/planning.py",
-        "        if entry is not None and entry.slot_count > MAX_PICTURES:\n",
+        "        if entry is not None and entry.slot_count > SEGMENT_PICTURE_HARD_LIMIT:\n",
         "        if False:\n",
         ("tests/test_director_asset_budget.py::test_over_budget_segment_is_fed_back_and_the_redrawn_plan_is_used",
          "tests/test_director_asset_budget.py::test_two_requeues_then_a_named_error_names_the_segment_and_every_picture"),
@@ -5227,6 +5227,105 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_post_still_requires_every_clause_under_decorated_header",),
         "锁定句只查首条＝缺任意后面的全量锁定句也放行，身份破裂硬要求被降级成"
         "相关性子集——「每镜逐字含全量锁定句」这条守卫必须咬住（#449）",
+    ),
+    Mutation(
+        "material_hard_limit_widened_to_official_nine",
+        # 每段硬上限退回官方 9：#448 把产品口径从 9 收窄到 4，放宽回 9 会让每段
+        # 又能挂 5–9 张——「超限」守卫必须咬住（官方 9 只是外部容量契约）。
+        "src/minimax_h3_prompt/material_rules.py",
+        "SEGMENT_PICTURE_HARD_LIMIT = 4\n",
+        "SEGMENT_PICTURE_HARD_LIMIT = 9\n",
+        ("tests/test_material_rules.py::test_hard_limit_is_four_not_the_official_nine",
+         "tests/test_material_rules.py::test_prompt_recommends_a_lower_target_than_the_hard_limit",
+         "tests/test_material_rules.py::test_over_limit_drops_props_first_and_keeps_character_scene"),
+        "每段硬上限放宽回官方 9＝#448 AC3 的产品 4 张口径失守，"
+        "超预算不再先舍道具、规划与写段预算校验一起放行 5–9 张",
+    ),
+    Mutation(
+        "material_priority_order_swapped",
+        # 顺序扰动：把道具提到最高优先级，人物排末位——「超限先舍道具、保留人物与场景」
+        # 的判据从 ASSET_PRIORITY 末位派生，顺序一变，保护/舍图一起翻转，守卫必须红。
+        "src/minimax_h3_prompt/material_rules.py",
+        'ASSET_PRIORITY: tuple[str, ...] = ("character", "scene", "prop")\n',
+        'ASSET_PRIORITY: tuple[str, ...] = ("prop", "scene", "character")\n',
+        ("tests/test_material_rules.py::test_priority_order_is_character_then_scene_then_prop",
+         "tests/test_material_rules.py::test_only_prop_is_droppable_while_character_and_scene_are_protected",
+         "tests/test_material_rules.py::test_over_limit_drops_props_first_and_keeps_character_scene",
+         "tests/test_material_rules.py::test_rules_text_carries_limit_target_priority_and_drop_order"),
+        "优先级顺序扰动＝「人物 > 场景 > 道具」与「超限先舍道具」同时翻转，"
+        "#448 AC2 的顺序守卫必须红（否则规则只是一句无人守的文案）",
+    ),
+    Mutation(
+        "pack_slot_limit_not_from_shared_hard_limit",
+        # 打包硬闸改回官方 9：规划/写段收窄到 4、打包却放行 5 张，同一规则三处口径分裂。
+        "src/minimax_h3_prompt/director/pack.py",
+        "PICTURE_SLOT_LIMIT = SEGMENT_PICTURE_HARD_LIMIT\n",
+        "PICTURE_SLOT_LIMIT = 9  # 变异：打包硬闸不回共用素材规则（#448）\n",
+        ("tests/test_material_rules.py::test_pack_slot_limit_derives_from_the_shared_hard_limit",
+         "tests/test_director_pack.py::test_constraint_5_reference_capacity_and_slot_continuity"),
+        "打包硬闸不取共用硬上限 4＝每段 5–9 张仍能进包，"
+        "#448 AC4「打包硬闸同源」与 AC3 的每段 4 张口径失守",
+    ),
+    Mutation(
+        "material_rules_missing_from_ref_planner_prompt",
+        # ref 规划提示词里的规则句漂回旧上限：模型看到的目标与代码校验不一致。
+        "src/minimax_h3_prompt/prompts/segment_planner_ref.md",
+        "每段参考素材硬上限 4 张，按更低目标推荐控制在 2 张以内；"
+        "选图顺序遵循 人物 > 场景 > 道具；超预算或超上限时先舍道具、保留人物与场景。",
+        "每段参考素材硬上限 9 张，按更低目标推荐控制在 9 张以内；"
+        "选图顺序遵循 道具 > 人物 > 场景；超预算时不自动舍图。",
+        ("tests/test_material_rules.py"
+         "::test_prompt_docs_carry_rule_text_derived_from_shared_constants",),
+        "静态提示词的规则句与共用常量分家＝提示词按官方 9 张推荐、优先级也写反，"
+        "#448 AC3/AC4/AC5 的提示词同源守卫必须红",
+    ),
+    Mutation(
+        "context_material_rules_hard_limit_rewritten",
+        # 术语文档把产品硬上限写回 9：读文档的人/代理会按外部契约而不是产品规则行事。
+        "CONTEXT.md",
+        "① **每段素材硬上限 4 张**（",
+        "① **每段素材硬上限 9 张**（",
+        ("tests/test_material_rules.py::test_context_documents_the_shared_material_rules",),
+        "CONTEXT 把每段素材硬上限写回官方 9＝#448 AC3/AC5 的术语文档口径失守，"
+        "文档守卫必须红",
+    ),
+    Mutation(
+        "r2v_api_planning_kinds_not_threaded",
+        # API 规划入口漏传类别表：规则模块再全，规划请求也只剩编号与名字，优先级静默失效。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                kinds=kinds or None,\n"
+        "            )\n"
+        "            plan = result.plan\n",
+        "                kinds=None,  # 变异：规划入口漏接类别表（#448）\n"
+        "            )\n"
+        "            plan = result.plan\n",
+        ("tests/test_api_director_r2v.py"
+         "::test_planner_request_and_context_carry_shared_material_kinds",),
+        "r2v API 规划入口不把资产类别交给规划请求＝清单不带人物/场景/道具标签、"
+        "模型不知道优先级，规则「在、接线不在」（#448 AC4）",
+    ),
+    Mutation(
+        "r2v_scope_budget_not_threaded",
+        # 写段子集不把本段预算原号传下去：预算外道具不会先舍，反而被当成普通超限图。
+        "src/minimax_h3_prompt/director/prompts.py",
+        "    budget_numbers = (\n"
+        "        {item.number for item in budget.pictures}\n"
+        "        if budget is not None and budget.pictures else None)\n",
+        "    budget_numbers = None  # 变异：预算原号不传给子集裁剪（#448）\n",
+        ("tests/test_material_rules.py::test_r2v_scope_drops_out_of_budget_prop_and_keeps_character_scene",
+         "tests/test_material_rules.py::test_r2v_write_validated_drops_out_of_budget_prop_without_requeue"),
+        "r2v 写段子集不认本段预算＝预算外道具不会先舍、自动减图规则失效，"
+        "与 ref 路线共用的先舍道具口径在 r2v 断裂（#448 AC2/AC4）",
+    ),
+    Mutation(
+        "wizard_r2v_asset_kinds_dropped",
+        # 向导侧类别表恒空：CLI 规划/写段与改词拿不到类别，共用规则静默退回旧行为。
+        "src/minimax_h3_prompt/ui/wizard_director.py",
+        "        if item.kind\n",
+        "        if False  # 变异：向导类别表丢类别（#448）\n",
+        ("tests/test_material_rules.py::test_api_and_wizard_take_the_same_r2v_asset_kinds_map",),
+        "向导取类别表恒空＝CLI r2v 规划/写段/改词不按人物 > 场景 > 道具与先舍道具执行，"
+        "API 与向导各走一套（#448 AC4）",
     ),
 )
 

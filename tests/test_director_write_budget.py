@@ -1,6 +1,7 @@
 """导演台写段遵守段内素材预算（#188）：子集 ⊆ 预算，差值只在清单上说一句。
 
-真实事故（#180）：第 5 段的预算说 9 张，写段却挂了 10 张——第 10 张是定义块里的
+真实事故（#180）：第 5 段的预算当时说 9 张（#448 起硬上限收窄到 4），写段却挂了
+10 张——第 10 张是定义块里的
 一致性锚句沿闭包拉进来的 ``<Picture 22>``，正文根本没拍它。规划与写段各推一套口径，
 直到打包才以一句不点名的话出现。
 
@@ -112,7 +113,7 @@ def _assets_by_original(session_dir):
 # ---------------------------------------------------------------------------
 
 def test_request_carries_the_budget_as_an_executable_checklist():
-    """模型拿到的是一份「哪几张能挂」的清单，而不是「别超 9 张」这种靠自觉的话。"""
+    """模型拿到的是一份「哪几张能挂」的清单，而不是「别超硬上限」这种靠自觉的话。"""
     from minimax_h3_prompt.director.prompts import build_segment_request
 
     plan = _plan()
@@ -130,14 +131,18 @@ def test_request_carries_the_budget_as_an_executable_checklist():
 
 
 def test_request_without_a_budget_keeps_the_generic_slot_limit():
-    """旧会话没有预算：请求照旧只有「每段最多 9 张」，不凭空造一份空清单。"""
+    """旧会话没有预算：请求照旧只有「每段最多 4 张」，不凭空造一份空清单。"""
     from minimax_h3_prompt.director.prompts import build_segment_request
 
     plan = _plan()
     request = build_segment_request(plan, plan.segments[0], sections=_DEFINITIONS)
 
     assert "本段预算清单就是上限" not in request
-    assert "本段参考图预算" in request and "9 张" in request
+    assert "本段参考图预算" in request and "4 张" in request
+    assert "每段素材硬上限 4 张" in request
+    assert "推荐控制在 2 张以内" in request
+    assert "人物 > 场景 > 道具" in request
+    assert "先舍道具、保留人物与场景" in request
 
 
 # ---------------------------------------------------------------------------

@@ -37,7 +37,7 @@ from typing import Any, Callable, Iterable, Sequence
 from ..asset_ledger import load_asset_ledger, resolve_asset_path
 from ..errors import ConfigError
 from ..kinds import KIND_PICTURE
-from ..ref_capacity import MAX_PICTURES
+from ..material_rules import SEGMENT_PICTURE_HARD_LIMIT
 from ..text_patterns import PICTURE_TAG as _SLOT_TOKEN_RE
 from .frames import (
     FIRST_SEGMENT_TYPE,
@@ -80,10 +80,12 @@ _PACK_PATH_RE = re.compile("^[" + re.escape(ASCII_PATH_ALLOWED) + "]+$")
 # ``pack.py:44-46``：媒体扩展名（.jpeg→.jpg 等归一不在本票范围内，见 ``_media_ext``）。
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"})
 
-# 插件槽位文件名正则（``pack.py:37-41``）：``Picture1-9`` / ``start`` / ``end``。
-# 参考图容量沿用 ``ref_capacity.MAX_PICTURES``（=9，官方单次请求上限，spec #84），
-# **不在这里另写一个 9**：两个 9 一旦分家，容量守卫就会在一边静默放行。
-PICTURE_SLOT_LIMIT = MAX_PICTURES
+# 插件槽位文件名正则（``pack.py:37-41``）：``Picture1-N`` / ``start`` / ``end``。
+# 每段参考图的产品硬上限取共用素材规则（#448，本仓为 4），**不在这里另写一个数**
+# ——规划预算、写段校验、打包硬闸必须同源。官方单次请求容量契约
+# （``ref_capacity.MAX_PICTURES`` = 9）是外部约束，仍单独存在、不改它；产品硬上限
+# 只会更严，不会借外部 9 槽把一段挂到 9 张。
+PICTURE_SLOT_LIMIT = SEGMENT_PICTURE_HARD_LIMIT
 
 # 画布必须是 32 的倍数（``lib/image_prep.py:23-33`` 的 ``assert_minimax_canvas``）。
 # 那个断言在**执行时**才炸；打包时就拦下，省得用户点运行才发现。
@@ -336,19 +338,22 @@ def validate_ref_image_size(value: str) -> None:
 
 
 def validate_reference_capacity(segments: Sequence[dict]) -> None:
-    """每段参考图 ≤ 9 张，且 ``refs[].index`` 从 0 连续。
+    """每段参考图 ≤ 4 张（``PICTURE_SLOT_LIMIT``，共用素材规则 #448），
+    且 ``refs[].index`` 从 0 连续。
 
     两条判据必须一起：插件把 ``refs[].index`` 直接当槽号传给官方节点的
     ``reference_image_{index}``（``plan.py:1073-1074``、``lib/ref_images.py:44-46``）。
-    超 9 张插件读不到第 10 个槽；跳号则 ``<Picture N>`` 与实际图错位——两种都是
-    「能导入、跑出来是别的图」。
+    产品硬上限是每段 4 张（提示词推荐更低目标、超限先舍道具保留人物与场景）；
+    官方单次请求 9 图只是外部容量契约（``ref_capacity.MAX_PICTURES``），不是本闸
+    放行到 9 张的依据。跳号则 ``<Picture N>`` 与实际图错位——两种都是「能导入、
+    跑出来是别的图」。
     """
     for segment in segments:
         refs = segment.get("refs") or []
         number = segment.get("id") or "?"
         if len(refs) > PICTURE_SLOT_LIMIT:
             raise ValueError(
-                f"段 {number} 挂了 {len(refs)} 张参考图，超过插件槽位上限 "
+                f"段 {number} 挂了 {len(refs)} 张参考图，超过每段素材硬上限 "
                 f"{PICTURE_SLOT_LIMIT}（Picture1–{PICTURE_SLOT_LIMIT}）："
                 "超出的图插件读不到，段词里的 <Picture N> 会悬空")
         if not _refs_are_continuous(refs):
@@ -486,10 +491,11 @@ def _picture_sources(session_dir: Path) -> tuple[tuple[str, Path, str], ...]:
     那里）。缺正本、类型不认全部**点名报错**——静默截断会留下悬空的 ``<Picture N>``，
     自动丢图则是替用户删了素材（spec #84）。
 
-    **这里不再判「台账超过 9 张」**：9 张是插件**单次请求**（＝每段）的上限，不是全片
-    素材库的上限（2026-11-01 用户裁定：每段最多 9 图 + 3 视频 + 3 音频，可以按段上传
-    素材）。每段的张数由段内素材表（``prompts.load_segment_assets``）决定，超限在
-    那一段上点名报错。
+    **这里不再判「台账超过官方 9 张」**：9 张是官方 API **单次请求**（＝每段）的外部
+    容量契约（``ref_capacity.MAX_PICTURES``），不是全片素材库的上限（2026-11-01 用户
+    裁定：素材可以按段取用）。产品每段素材硬上限另见共用素材规则（#448，4 张），由
+    规划预算/写段校验与段内素材表（``prompts.load_segment_assets``）决定；本函数只
+    解析正本、每段的张数在 ``_segment_slots`` 按 ``PICTURE_SLOT_LIMIT`` 点名报错。
     """
     ledger = load_asset_ledger(session_dir)
     pictures = [entry for entry in ledger.entries if entry.kind == KIND_PICTURE]
@@ -612,7 +618,8 @@ def _segment_slots(segment: DirectorSegment, scopes: dict[int, list[dict]],
     有段内素材表（写段期落的 ``assets-in-segment.json``）就**照表**：表里 ``new`` 是
     段内槽号、``name`` 是台账语义名——写段与打包同源，段词里的 ``<Picture N>`` 才不会
     指到另一张图。没有表＝**旧会话**（改动前每段挂全量），按台账顺序全量挂；那种会话
-    一旦超过槽位上限（``PICTURE_SLOT_LIMIT``，即 ``ref_capacity.MAX_PICTURES``，本仓为 9）
+    一旦超过每段素材硬上限（``PICTURE_SLOT_LIMIT``，即共用素材规则的
+    ``SEGMENT_PICTURE_HARD_LIMIT``，本仓为 4；官方 9 只是外部容量契约）
     张仍然点名报错，因为「悄悄少挂几张」会让段词悬空。
     这里只写常量名不插值：docstring 若改成 f-string，Python 就不再把它当 docstring
     （``__doc__`` 变 ``None``），而这条说明正是给维护者看的。
@@ -666,7 +673,7 @@ def _old_session_overflow_message(plan: DirectorPlan, count: int) -> str:
         where = (f"第 {indices[0]}–{indices[-1]} 段（共 {len(indices)} 段）"
                  "每一段都会超限")
     return (
-        f"素材台账登记了 {count} 张图片，超过插件单段上限 {PICTURE_SLOT_LIMIT}"
+        f"素材台账登记了 {count} 张图片，超过每段素材硬上限 {PICTURE_SLOT_LIMIT}"
         f"（Picture1–{PICTURE_SLOT_LIMIT}）。这份会话没有段内素材子集表，"
         f"按旧会话口径整份台账挂图，所以{where}——{count} 张是台账全量，"
         "不是任何一段的张数。请重跑向导写段以生成按段素材子集")
@@ -678,7 +685,8 @@ def _validate_subset_against_budget(segment: DirectorSegment,
     """打包期最后一道核对：本段子集里的每张图都得在**本段预算**里（#189）。
 
     子集少于预算是合法的（写段没把预算用满）；超出才是错——挂上去的图会让段词里的
-    ``<Picture N>`` 指到预算外的素材，而插件的 9 个槽位是给预算内的图算的。
+    ``<Picture N>`` 指到预算外的素材，而插件槽位按本段预算里的图算（每段硬上限
+    见共用素材规则 #448）。
     只按**段号**对齐，不按内容复制：预算与子集是两份产物，各自有自己的读者。
     """
     if entries is None:

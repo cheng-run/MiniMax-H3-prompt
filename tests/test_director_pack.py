@@ -351,9 +351,11 @@ def test_r2v_mounts_every_registered_picture_on_every_segment(tmp_path):
 def test_r2v_mounts_the_segment_subset_from_the_sidecar(tmp_path):
     """有段内素材表就**照表**挂图（2026-11-01 用户裁定，推翻设计 §3.4.1 的全量口径）。
 
-    插件上限是**每次请求**（＝每段）9 张图 + 3 视频 + 3 音频（``lib/ref_images.py:8``
-    ``MAX_REFERENCE_IMAGES = 9``），不是全片素材库的上限。所以 13 张登记可以存在，
-    但每段只挂本段用到的那些；段内槽号从 1 连续，包内文件名 Picture{槽号}。
+    插件容量契约是**每次请求**（＝每段）9 张图 + 3 视频 + 3 音频（``lib/ref_images.py:8``
+    ``MAX_REFERENCE_IMAGES = 9``），但 #448 起产品每段素材硬上限收到 4 张（规划、写段、
+    打包共用 ``material_rules.SEGMENT_PICTURE_HARD_LIMIT``；官方 9 只是外部容量契约）。
+    所以 13 张登记可以存在，但每段只挂本段用到的那些（≤4）；段内槽号从 1 连续，包内
+    文件名 Picture{槽号}。
 
     这里钉的是「挂的是不是那几张」：段 1 用 5/9 号，包里 Picture1/Picture2 必须是
     台账里那两条语义名的正本（按字节比对，不看名字）。
@@ -392,7 +394,7 @@ def test_r2v_mounts_the_segment_subset_from_the_sidecar(tmp_path):
         "槽号 1 必须是台账里 5 号那张：段词的 <Picture 1> 指的正是它"
     assert (job.pack_dir / "asset_groups" / "01" / "Picture2.png").read_bytes() == \
         (session_dir / "assets" / "图9.png").read_bytes()
-    assert "≤ 9" in report and "2 张/段" in report, "出站要写清每段实际挂了几张"
+    assert "≤ 4" in report and "2 张/段" in report, "出站要写清每段实际挂了几张"
 
 
 def test_r2v_refuses_a_subset_naming_an_unregistered_asset(tmp_path):
@@ -530,11 +532,12 @@ def test_r2v_refuses_registered_picture_missing_on_disk(tmp_path):
 
 
 def test_r2v_refuses_more_than_the_slot_limit(tmp_path):
-    """约束 5 的素材侧：旧会话（无子集表）登记图超 9 就拒绝，且**点名段号**。
+    """约束 5 的素材侧：旧会话（无子集表）登记图超 4 就拒绝，且**点名段号**。
 
     旧口径每段都挂全量，所以超限的是**每一段**——报错要这么说，并把张数说清是
     台账全量，不能让人读成「某一段挂了 10 张」（#180 事故原话就是错的）。
-    变异检验：把 ``ref_capacity.MAX_PICTURES`` 改成 12，这条立刻变红（10 张会被放行）。
+    变异检验：把 ``material_rules.SEGMENT_PICTURE_HARD_LIMIT`` 放宽，这条立刻变红
+    （10 张会被放行；每段 4 张是 #448 产品硬上限，不是官方 9 图外部契约）。
     """
     from minimax_h3_prompt.director.pack import prepare_director_pack
 
@@ -1050,21 +1053,21 @@ def test_constraint_4_guard_follows_the_allowed_set(monkeypatch):
 
 
 def test_constraint_5_reference_capacity_and_slot_continuity():
-    """约束 5：每段 ≤ 9 张、index 从 0 连续（插件把 index 直接当槽号）。"""
+    """约束 5：每段 ≤ 4 张（#448 共用素材规则硬上限）、index 从 0 连续。"""
     from minimax_h3_prompt.director.pack import validate_reference_capacity
 
-    nine = {"id": "seg01", "refs": [{"index": i} for i in range(9)]}
-    validate_reference_capacity([nine])
-    ten = {"id": "seg01", "refs": [{"index": i} for i in range(10)]}
-    with pytest.raises(ValueError, match="9"):
-        validate_reference_capacity([ten])
+    four = {"id": "seg01", "refs": [{"index": i} for i in range(4)]}
+    validate_reference_capacity([four])
+    five = {"id": "seg01", "refs": [{"index": i} for i in range(5)]}
+    with pytest.raises(ValueError, match="4"):
+        validate_reference_capacity([five])
     gapped = {"id": "seg02", "refs": [{"index": 0}, {"index": 2}]}
     with pytest.raises(ValueError, match="连续"):
         validate_reference_capacity([gapped])
 
 
 def test_constraint_5_guard_follows_the_slot_limit(monkeypatch):
-    """变异检验：上限改成 12 后 10 张放行——上限必须从常量取，不许在判据里重抄 9。"""
+    """变异检验：上限改成 12 后 10 张放行——上限必须从常量取，不许在判据里重抄 4。"""
     from minimax_h3_prompt.director import pack
 
     ten = {"id": "seg01", "refs": [{"index": i} for i in range(10)]}

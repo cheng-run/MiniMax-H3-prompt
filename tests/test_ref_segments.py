@@ -637,7 +637,7 @@ def test_semantic_check_says_so_when_a_reading_is_missing(tmp_path):
 def test_single_segment_route_refuses_more_than_the_official_picture_cap(tmp_path):
     """AC4（issue #86）：≤15 秒直出＝整片一次喂，同样受 9 图上限约束。
 
-    直出路线不拆段，所以「每段 ≤9」那条子集校验根本轮不到它——这条缺口在 spec #84
+    直出路线不拆段，所以「每段 ≤9」那条官方契约子集校验根本轮不到它——这条缺口在 spec #84
     里是单点的（「≤15 秒单段直出可把登记的全部图一次喂进去」）。判据取**素材台账**
     （＝这次真正要上传的文件），与注入卡同一份来源。
     """
@@ -693,12 +693,19 @@ def test_single_segment_route_counts_declared_refs_even_without_a_ledger(tmp_pat
 def test_prepare_refuses_a_segment_whose_request_exceeds_the_file_budget(tmp_path):
     """段请求总量＝本段图 + 整片视频/音频（spec #84 D4 ①）：13 个文件要停。
 
-    单看段图（7 ≤ 9）会放行、单看整片图数又会把合法片子拦死——两个判据都不够，
+    单看段图（7 张对官方 9 图外部契约合法；#448 产品硬上限 4 另由段内子集层守）会放行、
+    单看整片图数又会把合法片子拦死——两个判据都不够，
     这是「12 文件」这条规则唯一能被咬到的地方，也是段接线卡那处校验的存在理由。
+
+    #448 把产品每段硬上限收窄到 4 张后，合法段最多 4 图 + 3 视频 + 3 音频 = 10 个文件，
+    经 ``prepare_ref_segmentation`` 已经走不到 12 文件这条线；所以本条改为直接喂
+    ``_check_segment_capacity`` 一份 7 图的手工 scope，继续钉住**官方** 9/3/3/12 的
+    外部容量契约与「第 N 段接线卡」出处文案（官方契约独立于产品 4 张上限）。
     """
     from minimax_h3_prompt.asset_ledger import AssetLedger, AssetRecord, save_asset_ledger
     from minimax_h3_prompt.ref_capacity import ReferenceCapacityError
-    from minimax_h3_prompt.ref_segments import prepare_ref_segmentation
+    from minimax_h3_prompt.ref_segments import _check_segment_capacity
+    from minimax_h3_prompt.segment_refs import SegmentAsset, SegmentAssetScope
 
     # 整片 3 视频 + 3 音频（没有段内子集，每个请求都带全）
     save_asset_ledger(tmp_path, AssetLedger(entries=(
@@ -708,20 +715,11 @@ def test_prepare_refuses_a_segment_whose_request_exceeds_the_file_budget(tmp_pat
         + tuple(AssetRecord(name=f"配乐{n}", kind="audio", number=n,
                             path=f"audio-{n}.wav", sha256="0" * 64)
                 for n in range(1, 4)))))
-
-    defs = "\n".join(f"<Picture {n}> is 素材{n}." for n in range(1, 8))
-    shot = " ".join(f"<Picture {n}>" for n in range(1, 8))
-    whole = (
-        f"subject_definitions:\n{defs}\n\n"
-        "summary:\n[reference generation] x.\n\n"
-        "retention_analysis:\n<Picture 1>: fully_preserved.\n\n"
-        f"detailed_description:\n[Shot 1] A shot using {shot}.\n\n"
-        "overall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A"
-    )
+    scope = SegmentAssetScope(pictures=tuple(
+        SegmentAsset(new_picture=n, original_picture=n, name=f"素材{n}")
+        for n in range(1, 8)))
     with pytest.raises(ReferenceCapacityError) as excinfo:
-        prepare_ref_segmentation(
-            whole_prompt=whole, total_s=8.0, out_dir=tmp_path,
-            ref_meta=[(n, f"素材{n}", "") for n in range(1, 8)])
+        _check_segment_capacity([scope], out_dir=tmp_path)
     message = str(excinfo.value)
     assert "第 1 段接线卡" in message   # 卡在哪一段要说破
     assert "13" in message             # 7 图 + 3 视频 + 3 音频

@@ -193,6 +193,11 @@ FAST_TESTS=(
   tests/test_api_segment_ref_loop.py
   tests/test_mainstream_qc_checkpoints_407.py
   # 圆桌与声音下线（#409，约 4s）：链面/盘面/出站三面机检——与 #406 同族。
+  # ref 与 r2v 共用素材规则（#448）：硬上限 4/更低推荐目标/优先级排序/先舍道具与
+  # 官方 9 图外部契约独立——纯函数秒级守卫，不挂快档就退化成全量才跑到（#370 同族）；
+  # 两条变异 material_hard_limit_widened_to_official_nine / material_priority_order_swapped
+  # 也打这组用例。
+  tests/test_material_rules.py
   tests/test_mainstream_roundtable_sound_retired_409.py
   # 整片组装出口删除（#410，约 3s）：链面/盘面/出站三面机检——与 #406 同族，
   # 慢一档就退化成「全量才跑到」（#370）。含旧链收尾代理这条最贵接缝同一条断言，

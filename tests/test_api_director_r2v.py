@@ -341,6 +341,56 @@ def test_planner_request_sees_the_ledger_and_the_english_definitions(
     assert "<Picture 2> = 台灯" in planner_request
 
 
+def test_planner_request_and_context_carry_shared_material_kinds(deterministic):
+    """#448 AC4：r2v API 规划入口从阶段 1 资产类别取 kinds，规划请求与上下文同源。
+
+    只断言共用规则模块的纯函数不够——``_plan_director_project`` 漏接 kinds 时规则
+    会静默退回旧行为（顺序不按优先级、超限不先舍道具）。这里按真实会话盘面造出
+    阶段 1 的三类资产图提示词，验出站规划请求带类别标签与规则句、上下文带类别表
+    （供写段/续跑/改词复用）。
+    """
+    import threading
+
+    from minimax_h3_prompt.api.jobs import JobRunner
+    from minimax_h3_prompt.material_rules import ASSET_PRIORITY_TEXT, material_rules_text
+    from minimax_h3_prompt.session_store import load_session
+
+    app, model, root = deterministic
+    runner = app.state.job_runner
+    assert isinstance(runner, JobRunner)
+
+    with workbench_client(app) as client:
+        session_id = _create(client)["session_id"]
+        _upload(client, session_id, _png(1), "cat.png", name=CAT)
+        _upload(client, session_id, _png(2), "lamp.png", name=LAMP)
+        _settle_pictures(app, session_id)
+        directory = root / Path(session_id)
+        session = load_session(directory)
+        # 阶段 1 资产图提示词是资产类别的唯一来源（台账只存官方三型 picture/video/audio）。
+        session.stage_state["character_image_prompts"] = [
+            {"name": CAT, "positive_prompt": "橘猫正向"}]
+        session.stage_state["prop_image_prompts"] = [
+            {"name": LAMP, "positive_prompt": "台灯正向"}]
+        shot_table = (
+            "[Shot 1] At 00:00.000, a medium shot of 橘猫 <Picture 1> and "
+            "台灯 <Picture 2> in the rainy street.")
+
+        _plan, context = runner._plan_director_project(
+            session_id, "job-plan-kinds", threading.Event(), session,
+            dict(session.stage_state), shot_table, "r2v", directory)
+
+    assert context.kinds == {1: "character", 2: "prop"}
+    assert context.budget is not None
+    planner_request = next(
+        body for body, role in zip(model.requests, model.calls)
+        if role == "director_planner")
+    assert "<Picture 1> = 橘猫（人物）" in planner_request
+    assert "<Picture 2> = 台灯（道具）" in planner_request
+    assert material_rules_text() in planner_request
+    assert ASSET_PRIORITY_TEXT in planner_request
+    assert "先舍道具" in planner_request
+
+
 # ---------------------------------------------------------------------------
 # 素材替换（#434）：存储层同号替换
 # ---------------------------------------------------------------------------

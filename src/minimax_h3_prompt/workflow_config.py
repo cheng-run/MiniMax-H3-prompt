@@ -22,6 +22,7 @@ from typing import Any, Mapping
 import yaml
 
 from .kinds import KIND_AUDIO, KIND_PICTURE, KIND_VIDEO, KINDS
+from .material_rules import SEGMENT_PICTURE_HARD_LIMIT
 from . import paths
 from .errors import ConfigError
 
@@ -40,12 +41,14 @@ DEFAULT_SLOT_COUNTS: Mapping[str, int] = {
     KIND_AUDIO: 3,
 }
 
-# 每个执行段默认喂几张参考图（issue #75 / ADR 0017）：24 张全喂时 Qwen3-VL 序列约
-# 5.4 万 token，16GB 卡只剩朴素注意力 kernel，`einsum` 要 232 GiB（2026-10-22 实测
-# OOM）。9 是社区调度器（`SceneDispatcher2`）与旧节点 UI 上限同款的每段值——作为
-# **每段默认值**合理，作为**全局容量**才是错的（ADR 0017 裁定）。写进配置文件后
-# 换工作流/换显存只改这里。
-DEFAULT_REFS_PER_SEGMENT = 9
+# 每个执行段默认喂几张参考图（issue #75 / ADR 0017；#448 收窄为每段硬上限 4 张）：
+# 24 张全喂时 Qwen3-VL 序列约 5.4 万 token，16GB 卡只剩朴素注意力 kernel，`einsum`
+# 要 232 GiB（2026-10-22 实测 OOM）。#448（spec #437）把**产品每段硬上限**收窄到 4
+# 张、并规定超预算/超上限时按 人物 > 场景 > 道具 先舍道具：数字从 ``material_rules``
+# 来，与 ref/r2v 规划、写段预算校验、打包硬闸同源；官方 9 图仍是
+# ``ref_capacity.MAX_PICTURES`` 的外部单次请求契约，两者不是同一个量。写进配置文件后
+# 想再往下收紧只改这里（例如每段 1 张）；写大于硬上限的值在共用规则里仍被封顶到 4。
+DEFAULT_REFS_PER_SEGMENT = SEGMENT_PICTURE_HARD_LIMIT
 
 
 @dataclass(frozen=True)

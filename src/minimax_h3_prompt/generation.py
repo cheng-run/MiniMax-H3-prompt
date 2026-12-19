@@ -26,6 +26,7 @@ from .image_config import (
 )
 from .image_routing import model_of as _entry_image_model
 from .kinds import ASSET_KIND_FIELDS, ASSET_MANIFEST_FIELDS
+from .material_rules import ASSET_KIND_LABELS
 from .text_patterns import SHA256_HEX as _SHA256
 from .tools.theme_guard import (
     _CONFLICTING_OUTDOOR_TERMS,
@@ -1119,7 +1120,9 @@ def generation_directory(project_directory: Path, generation_id: str) -> Path:
 
 
 # 资产类型 → 渲染标题与旧形状 state 的语义名退化共用一份标签（两处各写一份就漂）。
-KIND_LABELS: dict[str, str] = {"character": "人物", "prop": "道具", "scene": "场景"}
+# #448：真源迁到 ``material_rules.ASSET_KIND_LABELS``（与素材优先级、提示词文案同住
+# 一处）；键序与 ``image_config.IMAGE_KINDS`` 同一组，test_image_config 钉着它。
+KIND_LABELS: dict[str, str] = dict(ASSET_KIND_LABELS)
 
 
 def image_prompt_variants(
@@ -1329,7 +1332,10 @@ def ref_asset_registry(state: Mapping[str, Any], brief: Brief) -> list[RefItem]:
     variants = asset_prompts_for(brief, state)
     ordered = [item for _, item in sorted(enumerate(variants), key=_appearance_key)]
     return _with_merged_descriptions([
-        RefItem(picture=number, name=item.name, description=item.positive_prompt)
+        # #448：资产类别随提示词一起进登记表——ref 与 r2v 的选图优先级（人物 > 场景 >
+        # 道具）与「超限先舍道具」都靠它判定；不带类别时规则只能保守不自动舍。
+        RefItem(picture=number, name=item.name,
+                description=item.positive_prompt, kind=str(item.kind))
         for number, item in enumerate(ordered, 1)
     ], state, brief)
 
@@ -1396,10 +1402,14 @@ def _with_merged_descriptions(refs: list[RefItem], state: Mapping[str, Any],
     merged = proofread_descriptions(state)
     variants = asset_prompts_for(brief, state)
     prompts = {v.name: v.positive_prompt for v in variants}
+    # #448：语义名 → 资产类别。台账/brief 里造出来的 RefItem 不带类别，按同一个语义名
+    # 键从阶段 1 资产图提示词回填；已有类别的保留原值。空表时不会误配。
+    kinds = {v.name: str(v.kind) for v in variants}
     return [
         RefItem(picture=r.picture, name=r.name,
                 description=merged.get(r.name) or prompts.get(r.name) or r.description,
-                path=r.path)
+                path=r.path,
+                kind=str(getattr(r, "kind", "") or kinds.get(r.name, "")))
         for r in refs
     ]
 

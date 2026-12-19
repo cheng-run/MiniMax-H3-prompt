@@ -17,7 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-from ..ref_capacity import MAX_PICTURES
+from ..material_rules import (
+    ASSET_KIND_LABELS,
+    SEGMENT_PICTURE_HARD_LIMIT,
+    SEGMENT_PICTURE_RECOMMENDED,
+    material_rules_text,
+    select_within_limit,
+)
 from .film_end import render_film_end_block
 # 开场首帧图的画面事实（#322）：与写段侧共用同一份渲染器（#321），差异只在
 # ``for_planning=True`` 那半句——规划师定的第一段边界与落定画面正是要跟图对齐的那处。
@@ -335,7 +341,8 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
                            film_end_description: str = "",
                            start_frame_description: str = "",
                            registry: Iterable[Sequence] = (),
-                           subject_definitions: str = "") -> DirectorPlanningResult:
+                           subject_definitions: str = "",
+                           kinds: Mapping[int, str] | None = None) -> DirectorPlanningResult:
     """调 LLM 规划导演台分段（直调走看门狗，与 ``plan_segments`` 同形）。
 
     失败两分法沿用 ADR 0019：**调用失败**（卡住到上限 / 中流断流 / 其他异常）抛
@@ -352,13 +359,16 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
 
     ``registry`` / ``subject_definitions`` 只对 r2v 有意义（#186）：前者是素材台账
     （编号 + 语义名），进请求的「素材清单」；后者是全片英文定义块，算预算闭包用。
-    返回值把**段表与预算分开**交回——``plan.json`` 形态不变、不存预算复本
-    （ADR 0029 决定 6），预算由调用方在写段之前单独落盘。
+    ``kinds``（#448 原号→资产类别）与 ref 路线共用 ``material_rules``：清单带类别、
+    预算按 人物 > 场景 > 道具 排序并在超上限时先舍道具。返回值把**段表与预算分开**
+    交回——``plan.json`` 形态不变、不存预算复本（ADR 0029 决定 6），预算由调用方在
+    写段之前单独落盘。
 
-    r2v 的预算超限（闭包 + 锚降级之后 ``pictures`` 仍 > ``MAX_PICTURES``）时，把超限
-    清单回灌给**同一个**规划师重挑，最多 ``MAX_BUDGET_REQUEUES`` 次（#187）。仍超抛
-    ``AssetBudgetOverflowError``：代码不自动截断到 9、也不自动整片重规划——砍哪张没有
-    依据，且重规划等于整片重来，只能由用户决定（ADR 0029 决定 5）。
+    r2v 的预算超限（闭包 + 锚降级 + 共用规则先舍道具之后 ``pictures`` 仍 > 每段硬上限
+    ``SEGMENT_PICTURE_HARD_LIMIT`` 张）时，把超限清单回灌给**同一个**规划师重挑，最多
+    ``MAX_BUDGET_REQUEUES`` 次（#187）。仍超抛 ``AssetBudgetOverflowError``：代码不
+    自动截断到上限、也不自动整片重规划——人物/场景超限砍哪张没有依据，且重规划等于
+    整片重来，只能由用户决定（ADR 0029 决定 5）。
 
     ``end_hook`` 被判为静止摆位时走**同一条**回灌路径与同一个重问预算（#196）：两块
     反馈可以同时附上（互不吞掉），两次重问后仍摆位抛 ``EndHookPlacementError``。
@@ -373,7 +383,8 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
     )
     revision_block = f"\n{revision_context}\n" if revision_context.strip() else ""
     # 素材清单只进 r2v：别的模式没有参考素材，给一张空表只会让规划师编 `assets`。
-    material_block = render_material_list(registry) if mode == "r2v" else ""
+    material_block = render_material_list(
+        registry, kinds=kinds) if mode == "r2v" else ""
     # 全片尾帧描述只对 fl2v 有意义：其它模式没有这张图（票面：只在 fl2v 且盘上真有
     # 图时注入）。调用方已按盘面判过，这里再按模式守一道，避免别处误传把终点约束
     # 塞进没有终点图的请求。
@@ -403,8 +414,13 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
         # 在 r2v 下对五种类型都返回 assets）。系统提示词是五型共用一份、按 fl2v 口径
         # 写着首帧/尾帧，不在这里点明，规划师就会把 continue/camera_cut 记成首尾帧段。
         mode_scope += (
-            f"本模式每段都只给参考素材（≤{MAX_PICTURES} 张），**没有首帧/尾帧槽**；"
+            f"本模式每段都只给参考素材（每段硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张，"
+            f"按更低目标推荐 {SEGMENT_PICTURE_RECOMMENDED} 张以内），"
+            "**没有首帧/尾帧槽**；"
             "段类型只决定起点与是否引导，**不决定给图**（静态表里的首帧/尾帧是 fl2v 口径）。\n"
+            # #448：规划请求里的规则句与 ref 写段提示词同源（material_rules），
+            # 不在系统提示词里另抄一套优先级。
+            f"{material_rules_text()}\n"
         )
     if mode == "i2v":
         # ADR 0043：段数不再恒 1（按体裁档与分镜切点拆），但段与段之间只能是硬切。
@@ -439,7 +455,8 @@ def plan_director_segments(shot_table: str, total_s: float, llm, *, mode: str,
         if not result.ok:
             raise RuntimeError(result.error)
         planning = _planning_result(result.text, total_s, mode=mode, registry=registry,
-                                    subject_definitions=subject_definitions)
+                                    subject_definitions=subject_definitions,
+                                    kinds=kinds)
         # 非 r2v 的预算是空表，这一支自然为假；锚不计数由 ``slot_count`` 保证。
         over = _over_budget_segments(planning.plan, planning.budget)
         placed = _placement_segments(planning.plan)
@@ -616,10 +633,10 @@ def read_plan_json(path: Path) -> DirectorPlan:
 _IMAGE_LABELS = {
     IMAGE_FIRST: "首帧",
     IMAGE_END: "尾帧（终点画面）",
-    # r2v 每段挂的是**本段素材子集**（≤ MAX_PICTURES，插件单请求上限）：标签里带上
-    # 这张上限，用户看到「参考素材」时就知道这不是「全片素材一口气挂上去」。
-    # 数字从常量来：官方上限一改，这句用户可见的措辞不会留在旧值上。
-    IMAGE_ASSETS: f"参考素材（本段 ≤{MAX_PICTURES} 张）",
+    # r2v 每段挂的是**本段素材子集**（≤ 每段硬上限 4 张，#448 收窄；官方 9 图只是
+    # 外部容量契约）：标签里带上这张上限，用户看到「参考素材」时就知道这不是「全片
+    # 素材一口气挂上去」。数字从 material_rules 常量来：上限一改，这句不会留在旧值上。
+    IMAGE_ASSETS: f"参考素材（本段 ≤{SEGMENT_PICTURE_HARD_LIMIT} 张）",
 }
 
 
@@ -701,14 +718,24 @@ BUDGET_ROLE_DEPICTED = "depicted"
 
 @dataclass(frozen=True)
 class BudgetPicture:
-    """本段要**挂上去**的一张参考图（占槽）。``number`` 是全局登记号。"""
+    """本段要**挂上去**的一张参考图（占槽）。``number`` 是全局登记号。
+
+    ``kind``（#448）是资产类别（character/scene/prop），给写段预算校验与打包看
+    「超预算先舍道具」用；缺类别时为空串（旧预算文件照旧读）。
+    """
 
     number: int
     name: str
     role: str = BUDGET_ROLE_DEPICTED
+    kind: str = ""
 
     def to_dict(self) -> dict:
-        return {"number": self.number, "name": self.name, "role": self.role}
+        data = {"number": self.number, "name": self.name, "role": self.role}
+        # 只在有类别时落键：旧预算文件（无类别）与 #448 之前逐字节相同，
+        # 且 test_director_asset_budget 的无类别精确 dict 断言不变。
+        if self.kind:
+            data["kind"] = self.kind
+        return data
 
     @classmethod
     def from_dict(cls, raw: object, where: str) -> "BudgetPicture":
@@ -719,7 +746,8 @@ class BudgetPicture:
         if isinstance(number, bool) or not isinstance(number, int):
             raise ValueError(f"{where} 的 number 必须是整数：{number!r}")
         return cls(number=number, name=str(raw.get("name", "")),
-                   role=str(raw.get("role", BUDGET_ROLE_DEPICTED)))
+                   role=str(raw.get("role", BUDGET_ROLE_DEPICTED)),
+                   kind=str(raw.get("kind", "")))
 
 
 @dataclass(frozen=True)
@@ -832,29 +860,46 @@ def asset_budget_path(session_dir: Path) -> Path:
     return Path(session_dir) / DIRECTOR_DIRNAME / ASSET_BUDGET_FILENAME
 
 
-def render_material_list(registry: Iterable[Sequence]) -> str:
+def render_material_list(registry: Iterable[Sequence], *,
+                         kinds: Mapping[int, str] | None = None) -> str:
     """规划请求里的「素材清单」块（#186）：``<Picture N> = 语义名``，一行一张。
 
     清单是规划师挑图的**唯一来源**：它只按编号写 ``assets``，中间不引入第二套标识
     （语义名会改，编号不会）。台账为空时整块省略——给一张空表只会让它编号。
+    ``kinds``（#448 原号→资产类别）有值时每行补类别标签、并附共用素材规则句，
+    让规划师按 人物 > 场景 > 道具 挑图（规则文案与 ref 路线同源 ``material_rules``）。
     """
-    rows = [f"<Picture {int(item[0])}> = {item[1]}" for item in registry]
+    kind_map = {int(number): str(kind) for number, kind in (kinds or {}).items()
+                if kind}
+    rows: list[str] = []
+    for item in registry:
+        number = int(item[0])
+        name = item[1]
+        label = ASSET_KIND_LABELS.get(kind_map.get(number, ""), "")
+        suffix = f"（{label}）" if label else ""
+        rows.append(f"<Picture {number}> = {name}{suffix}")
     if not rows:
         return ""
     return (
         "\n素材清单（编号 = 语义名；给每段挑图时在 assets 里写编号）：\n"
         + "\n".join(rows)
         + "\n"
+        + (f"{material_rules_text()}\n" if kind_map else "")
     )
 
 
 def build_asset_budget(plan: DirectorPlan, planner_assets: Mapping[int, Sequence[int]], *,
                        subject_definitions: str,
-                       registry: Iterable[Sequence]) -> AssetBudget:
-    """规划师的 ``assets`` → 预算：闭包 → 锚降级 → 出镜/锚分栏（#186 / ADR 0029）。
+                       registry: Iterable[Sequence],
+                       kinds: Mapping[int, str] | None = None) -> AssetBudget:
+    """规划师的 ``assets`` → 预算：闭包 → 锚降级 → 共用规则裁剪 → 出镜/锚分栏。
 
     闭包与降级都调 ``segment_refs`` 的**同一份**实现（#181/#183）：规划期算预算与
     写段期算子集必须同源，否则同一张图会在两个阶段被分成两类，而且不报错。
+
+    #448：裁剪调 ``material_rules.select_within_limit``（ref 路线同一份规则）——
+    按 人物 > 场景 > 道具 排序，超每段硬上限 4 张时**先舍道具、保留人物与场景**；
+    人物/场景本身仍超限时全部保留，交给 ``_over_budget_segments`` 回灌/报错点名。
 
     **没挑图 = 空预算**，直接跳过闭包：``compute_asset_closure`` 的「种子为空→保留
     全部登记图」是写段期「分不清用什么」的兜底，用在预算上会把整份台账塞进每段
@@ -868,6 +913,8 @@ def build_asset_budget(plan: DirectorPlan, planner_assets: Mapping[int, Sequence
 
     rows = [(int(item[0]), str(item[1])) for item in registry]
     names = dict(rows)
+    kind_map = {int(number): str(kind) for number, kind in (kinds or {}).items()
+                if kind}
     segments: dict[int, SegmentBudget] = {}
     for segment in plan.segments:
         numbers = tuple(int(number) for number in planner_assets.get(segment.index, ()))
@@ -886,8 +933,12 @@ def build_asset_budget(plan: DirectorPlan, planner_assets: Mapping[int, Sequence
             seed_pictures=numbers, subject_definitions=subject_definitions,
             registry=rows)
         depicted, anchors = demote_consistency_anchors(closure, names=names)
+        # #448：超每段硬上限先舍道具（与 ref 路线 compute_segment_scope 同一规则）。
+        depicted, _dropped = select_within_limit(
+            depicted, kinds=kind_map, limit=SEGMENT_PICTURE_HARD_LIMIT)
         segments[segment.index] = SegmentBudget(
-            pictures=tuple(BudgetPicture(number=number, name=names[number])
+            pictures=tuple(BudgetPicture(number=number, name=names[number],
+                                         kind=kind_map.get(number, ""))
                            for number in depicted),
             anchors=tuple(BudgetAnchor(number=item.original_picture, name=item.name,
                                        via=item.via)
@@ -929,7 +980,8 @@ def _planner_assets(text: str) -> dict[int, tuple[int, ...]]:
 
 def _planning_result(text: str, total_s: float, *, mode: str,
                      registry: Iterable[Sequence],
-                     subject_definitions: str) -> DirectorPlanningResult:
+                     subject_definitions: str,
+                     kinds: Mapping[int, str] | None = None) -> DirectorPlanningResult:
     """解析回复并算预算；非 r2v 没有参考素材，交回空预算（不写文件）。"""
     plan = parse_director_plan(text, total_s, mode=mode)
     if mode != "r2v":
@@ -938,7 +990,8 @@ def _planning_result(text: str, total_s: float, *, mode: str,
         plan=plan,
         budget=build_asset_budget(
             plan, _planner_assets(text),
-            subject_definitions=subject_definitions, registry=registry))
+            subject_definitions=subject_definitions, registry=registry,
+            kinds=kinds))
 
 
 def write_asset_budget(session_dir: Path, budget: AssetBudget) -> Path | None:
@@ -1000,7 +1053,8 @@ def _over_budget_segments(
     over: list[tuple[int, SegmentBudget]] = []
     for segment in plan.segments:
         entry = budget.for_segment(segment.index)
-        if entry is not None and entry.slot_count > MAX_PICTURES:
+        # #448：每段素材硬上限 4 张（官方 9 图只作外部容量契约，不再作规划预算上限）。
+        if entry is not None and entry.slot_count > SEGMENT_PICTURE_HARD_LIMIT:
             over.append((segment.index, entry))
     return over
 
@@ -1063,11 +1117,15 @@ def _render_budget_feedback(over: Sequence[tuple[int, SegmentBudget]]) -> str:
     不提「把这一段再拆短」：4–15 秒硬下限加 17k+5 网格决定规划之后的段没有拆段
     自由，那句话只会把模型逼去改时长凑数（ADR 0029 决定 4）。
     """
-    lines = [f"【素材预算超限，请重挑后重写整份段表：每段最多 {MAX_PICTURES} 张】"]
+    lines = [
+        f"【素材预算超限，请重挑后重写整份段表：每段最多 {SEGMENT_PICTURE_HARD_LIMIT} 张】",
+        # #448：规则句与 ref 路线同源（数字/优先级从 material_rules 常量派生）。
+        f"选图规则：{material_rules_text()}",
+    ]
     for index, entry in over:
         lines.append(
             f"第 {index} 段列了 {entry.slot_count} 张（{_budget_picture_list(entry)}），"
-            f"上限 {MAX_PICTURES}。请二选一：把其中一张改为纯文字描述，"
+            f"上限 {SEGMENT_PICTURE_HARD_LIMIT}。请二选一：把其中一张改为纯文字描述，"
             "或调整本段与相邻段的剧情分配。")
     # 回复会被整份重新解析：只说「改第 N 段」会让其余段从回复里消失。
     lines.append("请重新给出完整段表 JSON（其余段原样保留，不要只给改动的那一段）。")
@@ -1082,7 +1140,8 @@ def _budget_overflow_error(
         f"第 {index} 段 {entry.slot_count} 张（{_budget_picture_list(entry)}）"
         for index, entry in over)
     return AssetBudgetOverflowError(
-        f"素材预算超过每段上限 {MAX_PICTURES} 张：{details}。"
+        f"素材预算超过每段素材硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张：{details}。"
         f"已把超限清单回灌给规划师重挑 {MAX_BUDGET_REQUEUES} 次，仍超过上限。"
+        f"选图规则：{material_rules_text()}"
         "代码不自动截断到上限，也不替你整片重规划（ADR 0029）："
         "请手动精简这些素材，或调整本段与相邻段的剧情分配后重跑规划。")

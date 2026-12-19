@@ -22,9 +22,10 @@
    （ref-en.txt:33 附近的规则），段内编号必须自洽且从 1 连续——接线按新号落槽
    （新 ``<Picture N>`` → ``ref_image_{N-1}``），有缺口就会接错槽。
    **Subject 原号不动**：模型对 Subject 的连续性没有要求，只有 Picture 跟接线有关。
-3. **上限**（``refs_per_segment``，默认 9，且取它与官方单次上限 9 图的较小值 ——
-   issue #86）：本段用到的图超过上限时**报错并点名**，绝不静默截断——截断等于让
-   暂停在一段的提示词里引用没接线的图。
+3. **上限**（``refs_per_segment`` 与每段硬上限 4 张取小；#448 收窄后官方单次 9 图
+   只是外部容量契约）：本段用到的图超过上限时**先按 人物 > 场景 > 道具 舍掉道具、
+   保留人物与场景**；人物/场景本身仍超限时**报错并点名**，绝不静默截断——截断等于
+   让暂停在一段的提示词里引用没接线的图。
 """
 from __future__ import annotations
 
@@ -32,6 +33,12 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from .material_rules import (
+    ASSET_PRIORITY_TEXT,
+    SEGMENT_PICTURE_HARD_LIMIT,
+    is_droppable_prop,
+    select_within_limit,
+)
 from .ref_capacity import MAX_PICTURES
 from .text_patterns import (
     PICTURE_TAG as _PICTURE_RE,
@@ -87,17 +94,64 @@ class SegmentAnchor:
 
 
 @dataclass(frozen=True)
+class SegmentDroppedAsset:
+    """本段因超上限被先舍掉的**道具**（#448）。
+
+    为什么不并进 ``anchors``：锚是「只作一致性参照、不出镜」的语义，道具被舍是
+    「超出每段硬上限、按优先级先舍」的容量决定；混成一栏，接线卡与续跑就分不清
+    一张图为什么没挂。``reason`` 存给人看的依据（优先级文案），``kind`` 供复盘。
+    """
+
+    original_picture: int
+    name: str = ""
+    kind: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"number": self.original_picture, "name": self.name,
+                "kind": self.kind, "reason": self.reason}
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "SegmentDroppedAsset":
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"assets_in_segment.dropped 的条目必须是对象：{raw!r}")
+        try:
+            return cls(
+                original_picture=int(raw["number"]),
+                name=str(raw.get("name", "")),
+                kind=str(raw.get("kind", "")),
+                reason=str(raw.get("reason", "")),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"assets_in_segment.dropped 的条目读不出：{raw!r}") from exc
+
+
+@dataclass(frozen=True)
 class SegmentAssetScope:
     """一段的参考素材子集：保留的图（新号↔原号）与保留的 Subject 原号。
 
     ``pictures`` 只含**出镜**的图；只作一致性锚的图在 ``anchors`` 里，不占槽但保留溯源
-    （#183）。``subject_numbers`` 含锚链上的 Subject——它们的定义条目要留在段内，否则
+    （#183）。因上限被先舍的道具在 ``dropped`` 里（#448），同样不占槽、不留定义条目，
+    但正文/定义里指向它的 ``<Picture N>`` 要改写成无标签描述（与锚同一套占位替换）。
+    ``subject_numbers`` 含锚链上的 Subject——它们的定义条目要留在段内，否则
     段词里 ``<Subject N>`` 会悬空。
     """
 
     pictures: tuple[SegmentAsset, ...]
     subject_numbers: tuple[int, ...] = ()
     anchors: tuple[SegmentAnchor, ...] = ()
+    dropped: tuple[SegmentDroppedAsset, ...] = ()
+
+    @property
+    def non_depicted_numbers(self) -> tuple[int, ...]:
+        """**不挂载**却可能被原文引用的原号（一致性锚 + 被先舍的道具）。
+
+        改写顺序必须与重编号同一条：按**原号**先替换成无标签占位，再跑 ``picture_map``
+        重编号——否则原号撞上新号时会把出镜图误替换（#190 复审的同形坑）。
+        """
+        return tuple(sorted(
+            {item.original_picture for item in self.anchors}
+            | {item.original_picture for item in self.dropped}))
 
     @property
     def picture_map(self) -> dict[int, int]:
@@ -133,6 +187,9 @@ class SegmentAssetScope:
                  "via": item.via, "evidence": item.evidence}
                 for item in self.anchors
             ]
+        # 被先舍的道具（#448）只在非空时出现：旧 plan.json 与没有道具被舍的段逐字节不变。
+        if self.dropped:
+            data["dropped"] = [item.to_dict() for item in self.dropped]
         return data
 
     @classmethod
@@ -176,9 +233,15 @@ class SegmentAssetScope:
                 ))
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError(f"assets_in_segment.anchors 的条目读不出：{item!r}") from exc
+        # 被先舍道具（#448）同样是后加的键：旧 plan.json 缺省空表，不读废旧进度。
+        dropped_raw = raw.get("dropped", [])
+        if not isinstance(dropped_raw, list):
+            raise ValueError(f"assets_in_segment.dropped 必须是数组：{dropped_raw!r}")
+        dropped = tuple(SegmentDroppedAsset.from_dict(item) for item in dropped_raw)
         return cls(pictures=tuple(pictures),
                    subject_numbers=tuple(int(n) for n in subjects_raw),
-                   anchors=tuple(anchors))
+                   anchors=tuple(anchors),
+                   dropped=dropped)
 
 
 def parse_definition_entries(subject_definitions: str) -> list[tuple[str, int, str]]:
@@ -508,8 +571,10 @@ def compute_segment_scope(
     refs_per_segment: int = DEFAULT_REFS_PER_SEGMENT,
     paths: Mapping[int, str] | None = None,
     segment_label: str = "",
+    kinds: Mapping[int, str] | None = None,
+    budget_numbers: Iterable[int] | None = None,
 ) -> SegmentAssetScope:
-    """算本段要用的参考素材子集（issue #75 AC1/AC3）。
+    """算本段要用的参考素材子集（issue #75 AC1/AC3；#448 共用素材规则）。
 
     收料有三条口，缺一条都会让段内正文引用没接线的素材：
 
@@ -523,13 +588,19 @@ def compute_segment_scope(
     ``compute_asset_closure``（#181 的唯一实现，规划期的素材预算也调它）。
 
     分不清（Shot 原文既没有标签也没有语义名）时**保留全部**登记图：静默让段内无
-    参照比超限报错坏得多，而超限会在这里点名报错，用户还能改。
+    参照比超限报错坏得多，而超限会在这里先舍道具、仍有缺口才点名报错，用户还能改。
 
     ``registry`` 是整片登记 ``(picture, name, description)``（``ref_asset_registry``
     的形态）：编号即原号，名称进接线卡。``paths`` 是原号 → 正本路径（台账口径；
     新台账经统一解析口给出库内绝对路径），缺了就在卡上写「台账未登记正本」，不编路径。
 
-    超过 ``refs_per_segment`` 抛 ``SegmentAssetOverflowError``（点名超限素材）。
+    #448 共用素材规则（ref 写段期与导演台 r2v 规划/写段同用 ``material_rules``）：
+    - ``kinds``：原号 → 资产类别（人物/场景/道具）；缺省/未知类别保守不自动舍。
+    - 每段硬上限取 ``min(refs_per_segment, 官方 9, 硬上限 4)``；超限时**先舍道具、
+      保留人物与场景**，道具按优先级序填余量；人物/场景本身仍超限才抛
+      ``SegmentAssetOverflowError``（点名保留的素材）。
+    - ``budget_numbers``：r2v 写段预算校验（#188）先舍预算外的道具；预算外的非道具
+      仍留给出站 ``_budget_violation`` 点名回灌——「先舍道具」与预算拒绝是一条规则。
     """
     entries = {(kind, number): text for kind, number, text in parse_definition_entries(
         subject_definitions) if kind}
@@ -554,23 +625,67 @@ def compute_segment_scope(
     # 的图不占槽——它不挂图，只把定义里那句改写成不含标签的描述（见
     # ``rewrite_anchor_picture_labels``）。出镜的判定由闭包的边说话，本函数不另立判据。
     ordered, anchors = demote_consistency_anchors(closure, names=names)
-    # 每段张数取「配置值」与「官方单次上限」的较小者（issue #86 / spec #84 D4）：
-    # `refs_per_segment` 是本机想喂几张，官方上限是一次请求收得下几张——后者更硬。
-    # 不取小值的话，把配置调大就会让卡与工作流对不上，而请求照样非法。
+
+    # #448：类别来自资产图提示词（人物/场景/道具），空值保守不自动舍。
+    kind_map = {int(number): str(kind) for number, kind in (kinds or {}).items()
+                if kind}
+    # 写段预算 ⊆ 校验（#188）：预算外的道具按共用规则先舍，不占槽也不报错；预算外的
+    # 人物/场景保留在 ordered 里，由外层的 _budget_violation 点名回灌（不能替用户丢主体）。
+    budget_dropped: list[int] = []
+    if budget_numbers is not None:
+        allowed = {int(number) for number in budget_numbers}
+        kept_in_budget: list[int] = []
+        for number in ordered:
+            if number not in allowed and is_droppable_prop(kind_map.get(number, "")):
+                budget_dropped.append(number)
+            else:
+                kept_in_budget.append(number)
+        ordered = tuple(kept_in_budget)
+
+    # 每段张数取「配置值」「官方单次上限 9」「每段硬上限 4」三者较小者（#86 官方
+    # 容量契约仍在 ref_capacity.MAX_PICTURES；#448 产品硬上限收窄到 4 并先舍道具）。
     configured = int(refs_per_segment)
-    cap = min(configured, MAX_PICTURES)
-    if len(ordered) > cap:
+    cap = min(configured, MAX_PICTURES, SEGMENT_PICTURE_HARD_LIMIT)
+    kept, capped_dropped = select_within_limit(ordered, kinds=kind_map, limit=cap)
+
+    dropped_numbers = tuple(budget_dropped) + tuple(capped_dropped)
+    dropped_records = tuple(
+        SegmentDroppedAsset(
+            original_picture=number,
+            name=names.get(number, _MISSING_NAME),
+            kind=kind_map.get(number, ""),
+            reason=(f"超预算先舍道具（{ASSET_PRIORITY_TEXT}）"
+                    if number in set(budget_dropped)
+                    else f"超每段上限先舍道具（{ASSET_PRIORITY_TEXT}）"),
+        )
+        for number in dropped_numbers)
+
+    if len(kept) > cap:
         listed = "、".join(
-            f"<Picture {n}> {names.get(n, _MISSING_NAME)}" for n in ordered)
+            f"<Picture {n}> {names.get(n, _MISSING_NAME)}" for n in kept)
         where = f"{segment_label}：" if segment_label else ""
-        # 两个上限是谁卡住的要说破：配置 9 与官方 9 撞车时用户改配置也没用，
-        # 只报「超过每段上限 9」会给人「调大配置就能过」的错觉。
-        limit_text = (f"官方单次请求上限 {MAX_PICTURES} 图"
-                      if configured > MAX_PICTURES
-                      else f"每段上限 {configured} 张")
+        # 上限由谁卡住要说破：配置写得比硬上限大时，用户改配置也没用——必须点名硬上限
+        # 4 张，不能报成「每段上限 9」让人误以为调大配置就能过（#86 的旧提示陷阱）。
+        if configured > SEGMENT_PICTURE_HARD_LIMIT:
+            limit_text = (
+                f"每段素材硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张"
+                f"（配置值 {configured} 张与官方单次请求上限 {MAX_PICTURES} 图"
+                "都不能放宽它）")
+        elif configured == SEGMENT_PICTURE_HARD_LIMIT:
+            limit_text = f"每段素材硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张"
+        else:
+            limit_text = f"每段上限 {configured} 张"
+        drop_note = ""
+        if dropped_records:
+            drop_listed = "、".join(
+                f"<Picture {item.original_picture}> {item.name}"
+                for item in dropped_records)
+            drop_note = (
+                f"已按 {ASSET_PRIORITY_TEXT} 先舍掉道具（{drop_listed}），"
+                "保留人物与场景仍超限；")
         raise SegmentAssetOverflowError(
-            f"{where}本段要用 {len(ordered)} 张参考图，超过{limit_text}"
-            f"（{listed}）。超限不截断——截掉的图在正文里就没有接线可落。"
+            f"{where}本段要用 {len(kept)} 张参考图，超过{limit_text}"
+            f"（{listed}）。{drop_note}超限不截断——截掉的图在正文里就没有接线可落。"
             "出路：把其中一张改为纯文字描述，或精简本段真正需要的素材；"
             "预算可在规划期调整。")
     return SegmentAssetScope(
@@ -578,11 +693,12 @@ def compute_segment_scope(
             SegmentAsset(new_picture=new, original_picture=original,
                          name=names.get(original, _MISSING_NAME),
                          path=path_map.get(original, ""))
-            for new, original in enumerate(ordered, 1)),
+            for new, original in enumerate(kept, 1)),
         # Subject 保留闭包全部：锚链上的 Subject 定义也要留在段内，只撤图不撤定义
         # （删掉定义，段词里的 <Subject N> 就悬空了）。
         subject_numbers=closure.subjects,
         anchors=anchors,
+        dropped=dropped_records,
     )
 
 
@@ -648,8 +764,9 @@ def scope_ref_sections(sections: Mapping[str, str],
     kept = {("subject", n) for n in scope.subject_numbers}
     kept |= {("picture", item.original_picture) for item in scope.pictures}
     # 锚的**图**条目不留（那张图不挂、也不该在段内被引用），只留引用它的 Subject
-    # 定义；定义里指向锚图的那半句改写成不含标签的描述（#183）。
-    anchor_numbers = {item.original_picture for item in scope.anchors}
+    # 定义；因上限被先舍的道具图（#448）同样不留定义条目。两者指向的 <Picture N>
+    # 都改写成不含标签的描述（锚见 #183，道具见 #448 的「先舍道具」共用规则）。
+    anchor_numbers = set(scope.non_depicted_numbers)
     out = dict(sections)
 
     def _filter_block(text: str) -> str:
@@ -839,6 +956,7 @@ __all__ = [
     "SegmentAsset",
     "SegmentAssetOverflowError",
     "SegmentAssetScope",
+    "SegmentDroppedAsset",
     "compute_asset_closure",
     "compute_segment_scope",
     "demote_consistency_anchors",

@@ -7,9 +7,9 @@
    ``split_ref_sections`` 只认行首裸标签 ``subject_definitions:``，解析结果是**空字典**，
    r2v 写段当场炸在「定义块缺失」上。
 2. 素材台账可能登记 **13 张**图，而插件 ``lib/ref_images.py`` 的
-   ``MAX_REFERENCE_IMAGES = 9`` 是**每次请求**（＝每段）的上限。用户 2026-11-01 裁定：
-   「导演台 r2v 每段最多 9 张图 + 3 个视频 + 3 段音频，也就是说可以按段上传素材」——
-   推翻设计 §3.4.1 的「全量挂到每段」。
+   ``MAX_REFERENCE_IMAGES = 9`` 是**每次请求**（＝每段）的官方容量契约（#448 起产品
+   每段硬上限另收到 4 张，见 ``material_rules``）。用户 2026-11-01 裁定「可以按段
+   上传素材」——推翻设计 §3.4.1 的「全量挂到每段」。
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ _REAL_SHAPE_MATERIAL = """## subject_definitions
 `<Subject 1>: fully_preserved；<Subject 2>: fully_preserved；<Subject 3>: fully_preserved`
 """
 
-# 13 张登记（3 人物 + 5 道具 + 5 场景）：与真实会话一致，超过每段 9 张上限。
+# 13 张登记（3 人物 + 5 道具 + 5 场景）：与真实会话一致，超过每段 4 张硬上限（#448）。
 _REGISTRY = (
     [(number, f"人物{number}") for number in (1, 2, 3)]
     + [(number, f"道具{number}") for number in (4, 5, 6, 7, 8)]
@@ -143,7 +143,7 @@ def test_real_shape_material_becomes_parsable_english_sections():
 
 
 def test_segment_subset_is_capped_and_renumbered(tmp_path):
-    """13 张登记 → 每段只留本段引用的图，号从 1 起连续；不超 9 张。"""
+    """13 张登记 → 每段只留本段引用的图，号从 1 起连续；不超 4 张硬上限（#448）。"""
     from minimax_h3_prompt.director import prompts
 
     plan = _plan()
@@ -160,15 +160,15 @@ def test_segment_subset_is_capped_and_renumbered(tmp_path):
     for item in written:
         text = item.path.read_text(encoding="utf-8")
         pictures = sorted({int(m) for m in re.findall(r"<Picture\s+(\d+)>", text)})
-        assert pictures and max(pictures) <= 9, \
-            f"第 {item.index} 段引用了 <Picture {max(pictures)}>，超过每段 9 张上限"
+        assert pictures and max(pictures) <= 4, \
+            f"第 {item.index} 段引用了 <Picture {max(pictures)}>，超过每段 4 张硬上限"
         assert item.issues == (), f"第 {item.index} 段校验没过：{item.issues}"
         assert not re.search(r"[一-鿿]", text.split("retention_analysis:")[0]), \
             "段内定义块必须是英文"
 
 
 class _OverflowThenFixLLM(_RefDefsLLM):
-    """第一版写 10 张（超限），被退回后按问题清单改成 9 张——真实现场的形状。"""
+    """第一版写 5 张（超硬上限 4），被退回后按问题清单改成 4 张——真实现场的形状。"""
 
     def invoke(self, request, config=None):
         if "subject_definitions 与 retention_analysis" in request:
@@ -177,7 +177,7 @@ class _OverflowThenFixLLM(_RefDefsLLM):
 
         note = re.search(r"Segment \d+ of \d+, covering [^\n]+", request).group(0)
         fixed = "上一次产出被校验器判为不合格" in request
-        count = 9 if fixed else 10
+        count = 4 if fixed else 5
         pictures = " ".join(f"<Picture {n}>" for n in range(1, count + 1))
         return (
             "subject_definitions:\nplaceholder\n\n"
@@ -192,10 +192,11 @@ class _OverflowThenFixLLM(_RefDefsLLM):
 
 
 def test_overflow_is_written_back_to_the_model_instead_of_truncating(tmp_path):
-    """每段 10 张 > 插件上限 9 → 带着问题清单重写，不静默截断。
+    """每段 5 张 > 每段硬上限 4 → 带着问题清单重写，不静默截断。
 
     2026-11-01 真实验收现场（第 2 段）：截掉一张图，正文里那句指称就没有接线可落，
     跑出来是「主体凭空少了一个」。所以超限 = 一条**校验错误**，回灌给模型自己取舍。
+    #448 把每段硬上限从 9 收到 4（官方 9 图只是外部容量契约），形态不变。
     """
     from minimax_h3_prompt.director import prompts
 
@@ -212,7 +213,7 @@ def test_overflow_is_written_back_to_the_model_instead_of_truncating(tmp_path):
     for item in written:
         text = item.path.read_text(encoding="utf-8")
         used = {int(m) for m in re.findall(r"<Picture\s+(\d+)>", text)}
-        assert max(used) <= 9, f"第 {item.index} 段仍超 9 张：{sorted(used)}"
+        assert max(used) <= 4, f"第 {item.index} 段仍超 4 张：{sorted(used)}"
         assert item.issues == ()
 
 
@@ -312,7 +313,7 @@ class _SecondSegmentStaysOverBudgetLLM(_RefDefsLLM):
 
 
 def test_segment_that_stays_over_budget_is_rejected_not_written(tmp_path):
-    """重试用尽仍超 9 张：中止写段、点名段号，坏段改存 ``.rejected.md``。
+    """重试用尽仍超 4 张硬上限：中止写段、点名段号，坏段改存 ``.rejected.md``（#448）。
 
     2026-11-06 事故形态：第 5 段真实引用了 10 张，坏段被照写成正式文件，用户直到
     打包才收到一句不点名的话。现在超限在写段期就硬失败，且坏文本仍留档可对照。
@@ -372,7 +373,7 @@ def test_rejected_file_is_cleaned_only_for_the_segment_that_now_passes(tmp_path)
 
 
 def test_request_states_the_per_segment_budget_up_front():
-    """请求里先写清「每段最多 9 张」：模型第一版就该按剧情取舍，而不是写满再退回。"""
+    """请求里先写清「每段最多 4 张（推荐 2 张）」：模型第一版就按剧情取舍，而不是写满再退回。"""
     from minimax_h3_prompt.director import prompts
 
     plan = _plan()
@@ -380,7 +381,11 @@ def test_request_states_the_per_segment_budget_up_front():
         plan, plan.segments[1],
         sections={"subject_definitions": "<Picture 1> is the girl.",
                   "retention_analysis": "<Picture 1>: fully_preserved."})
-    assert "本段参考图预算" in request and "9 张" in request
+    assert "本段参考图预算" in request and "4 张" in request
+    assert "每段素材硬上限 4 张" in request
+    assert "推荐控制在 2 张以内" in request
+    assert "人物 > 场景 > 道具" in request
+    assert "先舍道具、保留人物与场景" in request
     assert "不会替你删图" in request, "要说清超限的处置：退回重写，不是悄悄截断"
 
 

@@ -827,6 +827,24 @@ def delete_rewritten_segment_cache(*, config, brief, segment_index: int) -> str:
     return "本段没有可删的旧缓存（本来就不在）。"
 
 
+def director_asset_kinds(*, mode: str, state, brief) -> dict[int, str]:
+    """r2v 导演台资产类别表（原号 → character/scene/prop；#448）。
+
+    与 ref 路线走同一个 ``ref_asset_registry`` 取数口（类别由资产图提示词回填）；
+    ``ui/wizard.py`` 行数闸钉着不许再长，CLI 规划/写段与改词都经这里取同一份表。
+    非 r2v 没有参考素材返回空表；缺类别的旧会话不进表，规则保守不自动舍。
+    """
+    if mode != "r2v":
+        return {}
+    from ..generation import ref_asset_registry
+
+    return {
+        item.picture: item.kind
+        for item in ref_asset_registry(state, brief)
+        if item.kind
+    }
+
+
 def rewrite_scope_facts(*, mode: str, state, brief, session_dir, segment_index: int):
     """改词子集重裁要的两个事实（#433）：全片台账 ＋ 本段预算。
 

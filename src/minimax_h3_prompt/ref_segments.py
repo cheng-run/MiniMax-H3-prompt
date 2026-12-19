@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +73,7 @@ from .segment_refs import (
     SegmentAssetScope,
     compute_segment_scope,
     render_segment_injection_card,
+    rewrite_anchor_picture_labels,
     rewrite_picture_labels,
     scope_ref_sections,
     scope_retention_to_shots,
@@ -189,6 +190,9 @@ class RefSegmentJob:
     out_dir: Path
     llm: object | None = None
     ref_meta: list[tuple[int, str, str]] | None = None
+    # 原号→资产类别（#448）：规划期算段内子集时按 人物 > 场景 > 道具 与「先舍道具」
+    # 共用规则取舍；不写进 plan.json（段落盘的是取舍结果资产子集）。续跑不重算。
+    ref_kinds: Mapping[int, str] | None = None
     used_fallback: bool = False
     planning_failure: str = ""
     annotated: bool = True
@@ -307,8 +311,15 @@ class RefSegmentJob:
             defined_subjects=defined_subjects)
         shot_texts = self._shot_texts(plan)
         if scope is not None:
-            shot_texts = [rewrite_picture_labels(text, scope.picture_map)
-                          for text in shot_texts]
+            # #448：被先舍的道具与一致性锚一样不挂载、不得残留悬空标签——先按原号
+            # 替换成无标签描述，再按 picture_map 重编号（顺序反了会撞号，见 #190）。
+            non_depicted = scope.non_depicted_numbers
+            shot_texts = [
+                rewrite_picture_labels(
+                    rewrite_anchor_picture_labels(text, non_depicted),
+                    scope.picture_map)
+                for text in shot_texts
+            ]
         ref_meta = scope.ref_meta if scope is not None else self.ref_meta
         subject_scope = scope.subject_numbers if scope is not None else None
         if not self.used_fallback:
@@ -435,11 +446,14 @@ def _plan_scope(plan: SegmentPlan, *, sections: dict[str, str],
                 blocks: list[tuple[int, float, str]], total_s: int,
                 used_fallback: bool, ref_meta: list[tuple[int, str, str]] | None,
                 asset_paths: dict[int, str] | None, refs_per_segment: int,
-                position: int, total: int) -> SegmentAssetScope:
+                position: int, total: int,
+                ref_kinds: Mapping[int, str] | None = None) -> SegmentAssetScope:
     """一段的素材子集——准备阶段算一次、写进 plan.json（issue #75 AC1/AC3/AC5）。
 
     Shot 原文与写段请求同取 ``_segment_shot_texts``：子集与请求必须看同一批镜头。
-    超限由 ``compute_segment_scope`` 抛 ``SegmentAssetOverflowError``（点名素材）。
+    ``ref_kinds``（#448 原号→资产类别）交给共用规则：人物 > 场景 > 道具排序，超限
+    先舍道具、保留人物与场景；人物/场景仍超限时由 ``compute_segment_scope`` 抛
+    ``SegmentAssetOverflowError``（点名素材）。
     """
     shot_texts = _segment_shot_texts(plan, blocks, total_s, used_fallback=used_fallback)
     return compute_segment_scope(
@@ -449,6 +463,7 @@ def _plan_scope(plan: SegmentPlan, *, sections: dict[str, str],
         refs_per_segment=refs_per_segment,
         paths=asset_paths,
         segment_label=f"第 {position}/{total} 段",
+        kinds=ref_kinds,
     )
 
 
@@ -457,13 +472,14 @@ def _check_segment_capacity(scopes: list[SegmentAssetScope], *,
                             film_media: Sequence[ReferenceItem] | None = None) -> None:
     """逐段按「一次请求」判官方容量（issue #86 / spec #84 D4 ①）。
 
-    每段真正上传的文件＝**本段的图**（已按段内重编号，≤9 由 ``compute_segment_scope``
-    守）+ **整片的视频/音频**（没有段内子集，见 spec #84「视频/音频的段内自动选段本轮
-    不做」，所以每一次请求都带全）。单看段图会漏掉「7 张图 + 3 视频 + 3 音频 = 13 个
-    文件」这种超总预算的段；单看整片又不够（整片图数本来就不该受 9 图约束）。
+    每段真正上传的文件＝**本段的图**（已按段内重编号；#448 起每段产品硬上限 4 张由
+    ``compute_segment_scope`` 守，官方 9/3/3/12 仍是本闸的外部容量契约）+ **整片的
+    视频/音频**（没有段内子集，见 spec #84「视频/音频的段内自动选段本轮不做」，所以
+    每一次请求都带全）。单看段图会漏掉「7 张图 + 3 视频 + 3 音频 = 13 个文件」这种
+    超总预算的段；单看整片又不够（整片图数本来就不该受 9 图外部契约约束）。
 
     台账读不到＝空（带路径的 ref brief 快路径没有台账）——那时视频/音频本来就为 0，
-    判据退化成「段图 ≤9」，与 ``compute_segment_scope`` 同一结论，不会误伤。
+    判据退化成「段图 ≤官方 9 图外部契约」（产品硬上限 4 更严，由段内子集先守）。
 
     ``film_media`` 让**别的台账来源**（工作台的 ``SessionState.asset_ledger``，它不住
     ``out_dir`` 里的 CLI 台账文件）复用同一条判据，而不是各自抄一份 9/3/3/12。
@@ -546,6 +562,9 @@ def _build_ref_job(*, whole_prompt: str, total_s: float, out_dir: Path,
         whole_prompt=whole_prompt, total_s=total_s, out_dir=out_dir, llm=llm,
         ref_meta=[(r.picture, r.name, r.description) for r in registry],
         asset_paths=asset_paths or None,
+        # #448：资产类别（人物/场景/道具）与登记表同一来源，交给规划期共用的素材
+        # 规则排序与先舍道具；没有类别的旧会话传 None（保守不自动舍）。
+        kinds={r.picture: r.kind for r in registry if r.kind} or None,
         # 全片锁定卡从会话 state 取（#404）：美术统筹在阶段 1 登记，写单段时逐字注入。
         # 取不到就传 None，空卡路径逐字节不变。
         film_lock=(state or {}).get("film_lock"))
@@ -1414,6 +1433,7 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
                              refs_per_segment: int | None = None,
                              film_media: Sequence[ReferenceItem] | None = None,
                              film_lock: dict | None = None,
+                             kinds: Mapping[int, str] | None = None,
                              ) -> RefSegmentJob:
     """规划/准备（issue #46）：切点 → 段边界（规划式，失败回退机械打包）→ 段表与顺序卡。
 
@@ -1426,6 +1446,8 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
     refs_per_segment：每段参考图上限；None → 读工作流配置（``config/workflow.yaml``）。
     film_lock：全片锁定卡（#404 整片四字段产物）。写单段时由 ``apply_film_lock`` 逐字
     注入官方字段；None/空卡＝不注入（旧盘面与无卡流程逐字节不变）。
+    kinds：原号 → 资产类别（人物/场景/道具，#448）。段内子集按共用规则排序、超上限
+    先舍道具；不传（旧会话/无类别）保守不自动舍。
 
     **准备阶段就把每段的素材子集算好并写进 plan.json**（issue #75）：超限的片子在这里
     当场报错，不必等用户花几小时生成到第 5 段才发现第 5 段接不下；续跑也照这张表改写。
@@ -1479,7 +1501,8 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
         _plan_scope(
             plan, sections=sections, blocks=blocks, total_s=total_int,
             used_fallback=used_fallback, ref_meta=ref_meta, asset_paths=asset_paths,
-            refs_per_segment=refs_per_segment, position=position, total=total)
+            refs_per_segment=refs_per_segment, position=position, total=total,
+            ref_kinds=kinds)
         for position, plan in enumerate(plans, 1)
     ]
     # 逐段按「一次请求」判官方容量（issue #86 / spec #84 D4 ①「生成段接线卡时」）
@@ -1492,6 +1515,7 @@ def prepare_ref_segmentation(*, whole_prompt: str, total_s: float, out_dir: Path
         total_s=total_int, task_type=task_type, out_dir=Path(out_dir), llm=llm,
         ref_meta=ref_meta, used_fallback=used_fallback,
         planning_failure=planning_failure, refs_per_segment=int(refs_per_segment),
+        ref_kinds=dict(kinds) if kinds else None,
         film_lock=film_lock)
     seg_dir = Path(out_dir) / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)

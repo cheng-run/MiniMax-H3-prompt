@@ -20,6 +20,7 @@ from typing import Any
 
 from . import film_language
 from .film_lock import FilmLockCard, apply_film_lock, render_readonly_block
+from .material_rules import material_rules_text
 from .text_patterns import (
     AT_TIMESTAMP as _AT_TIME_RE,
     LEADING_TIMESTAMP as _BARE_TIMESTAMP_LINE,
@@ -1197,6 +1198,7 @@ H3 是执行型模型：你写什么它就做什么，含糊等于失控。要�
 ## 多参锚定语义（与首尾帧链不同）
 - 本段**没有**首帧图、**没有桥接帧**：画面锚定由**本段参考素材**承担（请求给定的 subject_definitions 就是本段要用的那几张图＋它们的定义；段与段各自只带自己用到的素材，外观靠同一批素材图跨段保持一致）
 - **不写任何图片对齐指令行**（I2VA/FL2VA/L2VA 锚定行都属于首尾帧路线；「分段单图开场锚」裁定不适用于多参）
+- **素材取舍规则（ref 与 r2v 共用，#448）**：{material_rules_text()}只引用本段定义块里给出的素材，不点名被舍掉或预算外的 `<Picture N>`
 
 ## ⚠️ 时间窗纪律（最高优先级）
 - 产出的是「整片 N 秒中的第 [start-end] 秒」这一段自己的独立提示词

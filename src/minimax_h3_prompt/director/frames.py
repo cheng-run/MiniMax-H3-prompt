@@ -225,7 +225,8 @@ def give_images_for(segment_type: str, mode: str) -> tuple[str, ...]:
     is_guided(segment_type)  # 类型合法性
     # r2v **每一段**都挂自己那几张参考图（2026-11-01 用户裁定 + 插件上限核实）：
     # 参考图是这一模式的唯一画面来源，运镜段与收尾段也不例外——它们没有首尾帧可挂
-    # （首/尾帧是 fl2v 的槽位）。每段挂的**张数**由段内素材表决定（≤ MAX_PICTURES），
+    # （首/尾帧是 fl2v 的槽位）。每段挂的**张数**由段内素材表决定（≤ 共用素材规则
+    # 硬上限 SEGMENT_PICTURE_HARD_LIMIT，#448 为 4；官方 9 只是外部容量契约），
     # 给图清单只说「有参考素材」，不在这里猜张数。
     if mode == "r2v":
         return (IMAGE_ASSETS,)

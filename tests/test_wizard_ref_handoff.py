@@ -398,7 +398,7 @@ def test_segment_asset_overflow_is_refused_before_any_generation(
 
     def _boom(**_kwargs):
         raise SegmentAssetOverflowError(
-            "第 1/2 段：本段要用 10 张参考图，超过每段上限 9 张（素材1、素材10）")
+            "第 1/2 段：本段要用 10 张参考图，超过每段硬上限 4 张（素材1、素材10）")
 
     monkeypatch.setattr(ref_segments, "prepare_ref_segments", _boom)
     monkeypatch.setattr(wizard, "_drain_stdin", lambda: None)

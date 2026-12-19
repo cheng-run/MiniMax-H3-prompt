@@ -33,7 +33,12 @@ from typing import Any, Iterable, Sequence
 
 from .. import film_language
 from ..film_lock import FilmLockCard, apply_film_lock, render_readonly_block
-from ..ref_capacity import MAX_PICTURES
+from ..material_rules import (
+    ASSET_KIND_LABELS,
+    SEGMENT_PICTURE_HARD_LIMIT,
+    SEGMENT_PICTURE_RECOMMENDED,
+    material_rules_text,
+)
 from ..text_patterns import AT_TIMESTAMP as _AT_TIME_RE
 from ..writing_disciplines import (
     ANAPHORA_DISCIPLINE,
@@ -54,6 +59,7 @@ from ..segment_refs import (
     SegmentAssetOverflowError,
     SegmentAssetScope,
     compute_segment_scope,
+    rewrite_anchor_picture_labels,
     rewrite_picture_labels,
     scope_ref_sections,
 )
@@ -737,25 +743,36 @@ def _film_end_block(plan: DirectorPlan, segment: DirectorSegment, *,
 def _segment_budget_block(entry: SegmentBudget | None) -> str:
     """写段请求里的预算清单（#188）：``<Picture 原号> = 语义名`` 是可执行的那一份。
 
-    抽象约束（「别超过 9 张」）模型只会当成一句提醒；把本段预算的**原号与语义名**逐行
+    抽象约束（「别超过 4 张」）模型只会当成一句提醒；把本段预算的**原号与语义名**逐行
     写出来，它才有据可依地在第一版就按剧情取舍。清单外的图会被退回重写，不是截断。
+    #448：硬上限收窄到 4 张、推荐 2 张，规则句与 ref 路线同源（``material_rules``）。
     """
     if entry is None:
         return ""
     if not entry.pictures:
-        # 规划师没挑图（#186 的「空预算」）：写段照常按正文需要挑，仍受每段 9 张上限。
+        # 规划师没挑图（#186 的「空预算」）：写段照常按正文需要挑，仍受每段硬上限 4 张。
         # 这条"不约束"是刻意的——空预算在这里若当"零张"用，写段永远满足不了
         # （``compute_segment_scope`` 认不出素材时会保留全部登记图）。
         return (
             "\n【本段参考图预算清单】规划师没有为本段挑图（预算为空）："
-            f"按正文实际需要引用定义块里的素材，仍受每段 {MAX_PICTURES} 张上限。\n")
-    rows = "\n".join(f"<Picture {item.number}> = {item.name}"
-                     for item in entry.pictures)
+            f"按正文实际需要引用定义块里的素材，仍受每段素材硬上限 "
+            f"{SEGMENT_PICTURE_HARD_LIMIT} 张（推荐 {SEGMENT_PICTURE_RECOMMENDED} 张以内）。"
+            f"{material_rules_text()}\n")
+    def _row(item) -> str:
+        label = ASSET_KIND_LABELS.get(str(item.kind or ""), "")
+        suffix = f"（{label}）" if label else ""
+        return f"<Picture {item.number}> = {item.name}{suffix}"
+
+    rows = "\n".join(_row(item) for item in entry.pictures)
     return (
         "\n【本段参考图预算清单】本段预算清单就是上限：最多挂 "
-        f"{entry.slot_count} 张，且只能从下列清单里挑（清单外的图一律不许挂）：\n"
+        f"{min(entry.slot_count, SEGMENT_PICTURE_HARD_LIMIT)} 张"
+        f"（每段素材硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张、"
+        f"推荐 {SEGMENT_PICTURE_RECOMMENDED} 张以内），"
+        "且只能从下列清单里挑（清单外的图一律不许挂）：\n"
         f"{rows}\n"
-        "挂了清单外的图会被退回重写；少用几张不算错——预算只是上限，不是承诺。\n")
+        "挂了清单外的图会被退回重写；少用几张不算错——预算只是上限，不是承诺。\n"
+        f"{material_rules_text()}\n")
 
 
 def _budget_violation(segment: DirectorSegment, record: Sequence[dict] | None,
@@ -764,6 +781,8 @@ def _budget_violation(segment: DirectorSegment, record: Sequence[dict] | None,
 
     空预算**不**触发（见 ``_segment_budget_block`` 的理由）；``entry is None`` 是旧会话
     没有预算文件，同样不校验（打包期由 #189 出声）。少于预算是合法的：预算本是上限。
+    #448：预算外的**道具**已由 ``compute_segment_scope`` 先舍（不占槽也不留记录），
+    走到这里的额外图只会是人物/场景或未标类别的旧数据——不替用户静默丢掉主体。
     """
     if entry is None or not entry.pictures or record is None:
         return None
@@ -777,7 +796,8 @@ def _budget_violation(segment: DirectorSegment, record: Sequence[dict] | None,
         "error", "DIRECTOR_BUDGET_VIOLATION",
         f"第 {segment.index} 段挂了本段预算之外的参考图：{listed}。"
         f"本段预算清单就是上限（{allowed}）；请删掉预算外的引用，"
-        "或把它们改写成不含 <Picture N> 的纯文字描述。")
+        "或把它们改写成不含 <Picture N> 的纯文字描述。"
+        f"超预算先舍道具、保留人物与场景：{material_rules_text()}")
 
 
 @dataclass(frozen=True)
@@ -1035,16 +1055,19 @@ def _request_definitions_block(ctx: _SegmentRequestContext) -> str:
 
 
 def _request_budget_note_block(ctx: _SegmentRequestContext) -> str:
-    # 参考图预算是**事前的**，不是事后截断：插件按「每次请求」限 9 张（
-    # ``lib/ref_images.py`` 的 MAX_REFERENCE_IMAGES），而本段最终只会挂正文真正点名
-    # 的那几张。先写清上限，模型才在第一版就按剧情取舍，而不是写满 13 张再被退回。
+    # 参考图预算是**事前的**，不是事后截断：本段最终只会挂正文真正点名的那几张。
+    # #448 收窄为每段素材硬上限 4 张（官方 9 图只作外部容量契约）、按更低目标推荐 2 张；
+    # 先写清上限与选图优先级，模型才在第一版就按剧情取舍，而不是写满再被退回。
     if ctx.plan.mode != "r2v":
         return ""
     return (
-        f"\n【本段参考图预算】最多引用 {MAX_PICTURES} 张不同的 <Picture N>："
-        "插件每次生成（＝每段）只接受这么多个参考图槽位。请按本段剧情挑选**真正出场**"
-        f"的素材，超过 {MAX_PICTURES} 张会被退回重写（不会替你删图——删掉的图在正文里"
-        "没有接线可落）。\n"
+        f"\n【本段参考图预算】最多引用 {SEGMENT_PICTURE_HARD_LIMIT} 张不同的 <Picture N>："
+        f"每段素材硬上限 {SEGMENT_PICTURE_HARD_LIMIT} 张，"
+        f"推荐控制在 {SEGMENT_PICTURE_RECOMMENDED} 张以内；"
+        "请按本段剧情挑选**真正出场**的素材，"
+        f"超过 {SEGMENT_PICTURE_HARD_LIMIT} 张会被退回重写（不会替你删图——删掉的图在"
+        "正文里没有接线可落）。"
+        f"{material_rules_text()}\n"
     )
 
 
@@ -1201,6 +1224,7 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                      role: str, label: str,
                      registry: Sequence[Sequence] = (),
                      budget: SegmentBudget | None = None,
+                     kinds: Mapping[int, str] | None = None,
                      previous_text: str = "",
                      film_lock: FilmLockCard | None = None
                      ) -> tuple[str, tuple[ValidationIssue, ...], list[dict] | None] | None:
@@ -1216,10 +1240,13 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
     调用方「不落盘」地报给用户；批量写段据清单里的 error 硬失败，把坏文本存成
     ``.rejected.md``（#185）——处置不同，判定内容却同源。
 
-    ``registry`` 非空时（r2v）每轮合格后还要**裁段内素材子集**；超过每段上限会作为
-    一条校验错误回灌给模型重写（2026-11-01 真实现场：第 2 段引用了 10 张、上限 9）。
-    「超了就地截断」不是选项——截掉的图在正文里没有接线可落，写出来的段会指着空气。
-    给了 ``budget`` 时再核一道「子集 ⊆ 预算」（#188）：预算外的图同样回灌重写。
+    ``registry`` 非空时（r2v）每轮合格后还要**裁段内素材子集**；超过每段硬上限
+    （#448 起 4 张）会作为一条校验错误回灌给模型重写（2026-11-01 真实现场：第 2 段
+    引用了 10 张、当时上限 9）。超限时按 ``material_rules`` 先舍道具、保留人物与场景，
+    人物/场景仍超限才回灌。「超了就地截断」不是选项——截掉的图在正文里没有接线可落，
+    写出来的段会指着空气。给了 ``budget`` 时再核一道「子集 ⊆ 预算」（#188）：预算外的
+    道具按同一规则先舍，预算外的人物/场景回灌重写。``kinds`` 是原号→资产类别（共用
+    规则输入，与 ref 路线同源）。
 
     ``previous_text`` 是上一段的**定稿段词**，只服务跨段首镜守卫（#197）：批量逐段写
     时由 ``write_director_segments`` 传现成的 ``written[-1].text``；单段首写与改词拿不到
@@ -1248,7 +1275,8 @@ def _write_validated(plan: DirectorPlan, segment: DirectorSegment, *, llm,
             try:
                 text, record = _scope_segment_text(
                     text, plan=plan, segment=segment,
-                    sections=sections, registry=registry)
+                    sections=sections, registry=registry,
+                    kinds=kinds, budget=budget)
             except SegmentAssetOverflowError as exc:
                 # 只接「本段素材太多」这一类（``compute_segment_scope`` 的设计边界）：
                 # 它是**可以被模型自己修好的**——少引用一张、把两张合并成一句描述。
@@ -1314,6 +1342,7 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
                            shot_table: str = "",
                            sections: dict[str, str] | None = None,
                            registry: Sequence[Sequence] = (),
+                           kinds: Mapping[int, str] | None = None,
                            film_end: bool = False,
                            film_end_description: str = "",
                            segment_start_descriptions: Mapping[int, str] | None = None,
@@ -1344,7 +1373,7 @@ def write_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, llm,
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_WRITER_ROLE,
         label=f"第 {segment.index} 段导演台写段", registry=registry,
-        film_lock=film_lock)
+        kinds=kinds, film_lock=film_lock)
     return None if result is None else result[0]
 
 
@@ -1454,6 +1483,7 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
                              visual_decision: VisualDecisionSource = "",
                              registry: Sequence[Sequence] = (),
                              budget: SegmentBudget | None = None,
+                             kinds: Mapping[int, str] | None = None,
                              film_lock: FilmLockCard | None = None) -> RewriteOutcome:
     """按「看过成片、不满意」重写一段（#113）：与 ``write_director_segment`` 同形。
 
@@ -1479,7 +1509,8 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
     ``registry`` / ``budget``（#433）：改词也按新正文重裁本段子集——台账是全片登记、
     预算是本段那条，与首写同源；新子集与新词 Picture 对账、预算校验在循环内拦截，
     合格才把新子集记录交回（看 ``RewriteOutcome.record``）。不传则退回改词前行为
-    （不裁子集，适合非 r2v 与无台账的旧调用）。
+    （不裁子集，适合非 r2v 与无台账的旧调用）。``kinds``（#448 原号→资产类别）与
+    首写同源透传，超限/超预算先舍道具。
 
     保留面断言（#433）：r2v 时返回前逐字核对新词的定义块与保留分析两节——全量口径
     （子集＝台账全量、未发生重编号）下须与传入 ``sections`` 逐字一致；子集重裁口径下
@@ -1501,7 +1532,7 @@ def rewrite_director_segment(plan: DirectorPlan, segment: DirectorSegment, *, ll
         plan, segment, llm=llm, base_request=base_request, sections=sections,
         role=DIRECTOR_SEGMENT_REVISER_ROLE,
         label=f"第 {segment.index} 段导演台改词", registry=registry,
-        budget=budget, film_lock=film_lock)
+        budget=budget, kinds=kinds, film_lock=film_lock)
     if result is None:
         return RewriteOutcome(text=None)
     text, issues, record = result
@@ -1550,7 +1581,9 @@ def _sections_mapping(sections) -> dict[str, str] | None:
 
 
 def _scope_segment_text(text: str, *, plan: DirectorPlan, segment: DirectorSegment,
-                        sections: dict[str, str], registry: Sequence[Sequence]
+                        sections: dict[str, str], registry: Sequence[Sequence],
+                        kinds: Mapping[int, str] | None = None,
+                        budget: SegmentBudget | None = None
                         ) -> tuple[str, list[dict] | None]:
     """段正文 → (按本段素材子集重写后的正文, 子集记录)。
 
@@ -1560,7 +1593,12 @@ def _scope_segment_text(text: str, *, plan: DirectorPlan, segment: DirectorSegme
     过的同一套改写，导演台不另写一份。
 
     ``registry`` 为空时**不裁**（返回原文与 None）：只有测试与旧调用会走这一支，
-    真实流程必须给登记表，否则超过 9 张会在打包期点名报错（不静默丢图）。
+    真实流程必须给登记表，否则超过每段硬上限会在打包期点名报错（不静默丢图）。
+
+    #448：``refs_per_segment`` 取共用硬上限 4 张（官方 9 图只是外部容量契约）；``kinds``
+    让超限时按 人物 > 场景 > 道具 先舍道具；``budget`` 有出镜预算时把预算原号传给
+    ``compute_segment_scope``——预算外的道具按同一规则先舍，预算外的人物/场景留给
+    ``_budget_violation`` 回灌（空预算是「不约束」，不传 budget_numbers）。
     """
     if not registry:
         return text, None
@@ -1569,12 +1607,16 @@ def _scope_segment_text(text: str, *, plan: DirectorPlan, segment: DirectorSegme
         return text, None
     shot_text = "\n".join(filter(None, (
         parts.get("summary", ""), parts.get("detailed_description", ""))))
+    budget_numbers = (
+        {item.number for item in budget.pictures}
+        if budget is not None and budget.pictures else None)
     scope = compute_segment_scope(
         shot_text=shot_text,
         subject_definitions=str(sections.get("subject_definitions", "")),
         registry=[(int(item[0]), str(item[1]), "") for item in registry],
-        refs_per_segment=MAX_PICTURES,
-        segment_label=f"段 {segment.index}")
+        refs_per_segment=SEGMENT_PICTURE_HARD_LIMIT,
+        segment_label=f"段 {segment.index}",
+        kinds=kinds, budget_numbers=budget_numbers)
     record = [{"new": item.new_picture, "original": item.original_picture,
                "name": item.name} for item in scope.pictures]
     full = {int(item[0]): int(item[0]) for item in registry}
@@ -1583,8 +1625,11 @@ def _scope_segment_text(text: str, *, plan: DirectorPlan, segment: DirectorSegme
 
     scoped = scope_ref_sections(parts, scope)
     note = render_timeline_note(plan, segment)
-    detailed = rewrite_picture_labels(
-        parts.get("detailed_description", ""), scope.picture_map)
+    # #448：被先舍的道具与一致性锚一样不占槽——正文里它们先按原号换成无标签描述，
+    # 再按新号重编号；顺序不能反（理由同 ``scope_ref_sections._filter_block``）。
+    detailed = rewrite_anchor_picture_labels(
+        parts.get("detailed_description", ""), scope.non_depicted_numbers)
+    detailed = rewrite_picture_labels(detailed, scope.picture_map)
     if detailed.startswith(note):
         # 组装器已注入的注记：重建时由 assemble_ref_segment 再加一次，先摘掉。
         detailed = detailed[len(note):].lstrip("\n")
@@ -1642,6 +1687,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
                             shot_table: str = "",
                             sections=None,
                             registry: Iterable[Sequence] = (),
+                            kinds: Mapping[int, str] | None = None,
                             film_end: bool = False,
                             film_end_description: str = "",
                             start_frame: bool = False,
@@ -1665,8 +1711,10 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
     是用户排查到一半的证据，跑一次第 1 段就抹掉它们等于毁证。
 
     ``sections`` 是**全片**定义块（r2v 必填；来自 ``refdefs.build_ref_sections`` 的英文
-    两节）。每段写完后按本段正文裁一份子集（≤9 张，插件单请求上限），裁完的子集落
-    ``assets-in-segment.json`` 给打包期照挂——段词与挂图同源，不许各推一遍。
+    两节）。每段写完后按本段正文裁一份子集（#448 起每段素材硬上限 4 张，超限按共用
+    规则先舍道具、保留人物与场景），裁完的子集落 ``assets-in-segment.json`` 给打包期
+    照挂——段词与挂图同源，不许各推一遍。``kinds``（原号→资产类别）原样穿给
+    ``_write_validated``，与 ref 路线同一套 ``material_rules`` 口径。
 
     段内素材预算（``asset-budget.json``，#186 落盘）从盘上读：本段实际子集必须是它的
     **子集**（#188）。超出的图作为一条 ``DIRECTOR_BUDGET_VIOLATION`` 进有界重写，用尽
@@ -1710,7 +1758,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
                 index=segment.index, type=segment.type, path=path,
                 text=path.read_text(encoding="utf-8"), issues=()))
             continue
-        # 子集裁剪在**有界重写循环里**（``_write_validated``）：超过每段 9 张时把
+        # 子集裁剪在**有界重写循环里**（``_write_validated``）：超过每段硬上限 4 张时把
         # 「本段素材太多」当一条校验错误回灌，让模型自己取舍后再写一遍；三次仍超才停。
         # 裁完再校验、再落盘——盘上的段文件与段内素材表永远同一版。
         segment_budget = budget.for_segment(segment.index) if budget is not None else None
@@ -1734,7 +1782,7 @@ def write_director_segments(plan: DirectorPlan, *, llm, session_dir: str | Path,
             plan, segment, llm=llm, base_request=base_request,
             sections=global_sections, role=DIRECTOR_SEGMENT_WRITER_ROLE,
             label=f"第 {segment.index} 段导演台写段", registry=registry_rows,
-            budget=segment_budget, previous_text=previous_text,
+            budget=segment_budget, kinds=kinds, previous_text=previous_text,
             film_lock=film_lock)
         if result is None:
             raise RuntimeError(

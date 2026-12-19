@@ -6,7 +6,8 @@
 
 为什么必须有这一层：2026-10-22 的真实多参运行一次喂 24 张参考图，Qwen3-VL 文本
 编码序列涨到约 5.4 万 token，本机只有朴素注意力 kernel 可用，``einsum`` 直接要
-232 GiB（``torch.OutOfMemoryError``）。16GB 卡上「每段 ≤9 张」不是优化项，是能否
+232 GiB（``torch.OutOfMemoryError``）。16GB 卡上「每段 ≤4 张」（#448 硬上限，旧值 9）
+不是优化项，是能否
 出片的前置条件（ADR 0017「代价」：每张约 1008 packed token，注意力超线性）。
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from minimax_h3_prompt.segment_refs import (
+    SegmentAsset,
     SegmentAssetOverflowError,
     SegmentAssetScope,
     compute_asset_closure,
@@ -254,10 +256,10 @@ def test_injection_card_lists_new_original_name_and_file_in_one_table():
 
 
 def test_official_nine_picture_cap_wins_over_a_larger_configured_value():
-    """把 ``refs_per_segment`` 调到 9 以上也不放行（issue #86）：官方上限是硬契约。
+    """把 ``refs_per_segment`` 调到 12 也不放行（issue #86 / #448）：硬上限 4 更硬。
 
-    配置是「本机想喂几张」，官方上限是「一次请求收得下几张」——后者更硬。调大前者
-    只会让卡与工作流对不上，不会让请求变合法，所以取两者较小值。
+    配置是「本机想喂几张」，官方 9 图是外部容量契约，产品每段硬上限是 4 张——
+    后者更硬（#448 AC3）；报错须点明硬上限 4，不能仍报成「每段上限 9」。
     """
     registry = [(n, f"素材{n}", "") for n in range(1, 11)]
     defs = "\n".join(f"<Picture {n}> is 素材{n}." for n in range(1, 11))
@@ -266,7 +268,9 @@ def test_official_nine_picture_cap_wins_over_a_larger_configured_value():
         compute_segment_scope(shot_text=shot, subject_definitions=defs,
                               registry=registry, refs_per_segment=12)
     message = str(excinfo.value)
-    assert "9" in message and "<Picture 10>" in message
+    assert "每段素材硬上限 4 张" in message
+    assert "<Picture 10>" in message
+    assert "配置值 12 张" in message and "官方单次请求上限 9 图" in message
 
 
 def test_card_lists_only_this_segments_pictures_and_names_the_unused_slots():
@@ -292,12 +296,14 @@ def test_card_lists_only_this_segments_pictures_and_names_the_unused_slots():
 
 
 def test_card_says_so_when_every_slot_is_used():
-    """用满 9 张时也要说清楚（「没有未用槽」≠「这一句可以省」）。"""
-    registry = [(n, f"素材{n}", "") for n in range(1, 10)]
-    defs = "\n".join(f"<Picture {n}> is 素材{n}." for n in range(1, 10))
-    shot = " ".join(f"<Picture {n}>" for n in range(1, 10))
-    scope = compute_segment_scope(shot_text=shot, subject_definitions=defs,
-                                  registry=registry, refs_per_segment=9)
+    """用满工作流 9 个图槽时也要说清楚（「没有未用槽」≠「这一句可以省」）。
+
+    #448 起每段素材硬上限 4 张，新会话的 scope 到不了 9 张；但旧会话读回的
+    scope（历史 plan.json 最多 9 张）仍会走这条卡面分支，所以手工构造 9 张 scope 钉住它。
+    """
+    scope = SegmentAssetScope(
+        pictures=tuple(SegmentAsset(new_picture=n, original_picture=n, name=f"素材{n}")
+                       for n in range(1, 10)))
     card = render_segment_injection_card(scope, position=3, total=3)
     assert len([l for l in card.splitlines() if l.startswith("| <Picture")]) == 9
     assert "无未用槽" in card or "用满" in card
@@ -475,12 +481,12 @@ def test_closure_reports_only_the_sentence_that_cites_the_label():
 # ---------------------------------------------------------------------------
 
 _ANCHOR_REGISTRY = (
-    *[(n, f"素材{n}", "") for n in range(1, 10)],
+    *[(n, f"素材{n}", "") for n in range(1, 5)],
     (22, "前院与车道", ""),
 )
 
 
-def _anchor_defs(count: int = 9, extra: str = "") -> str:
+def _anchor_defs(count: int = 4, extra: str = "") -> str:
     return "\n".join([
         *(f"<Subject {n}> is 素材{n} in <Picture {n}>." for n in range(1, count + 1)),
         "<Subject 21> is the entrance hall that must agree with <Subject 22>.",
@@ -489,7 +495,7 @@ def _anchor_defs(count: int = 9, extra: str = "") -> str:
     ]).strip()
 
 
-def _anchor_shot(count: int = 9, extra: str = "") -> str:
+def _anchor_shot(count: int = 4, extra: str = "") -> str:
     return (
         "[Shot 5] At 00:25.917, "
         + " ".join(f"<Picture {n}>" for n in range(1, count + 1))
@@ -504,12 +510,12 @@ def _anchor_scope(*, defs: str | None = None, shot: str | None = None,
 
 
 def test_scope_demotes_a_picture_pulled_in_only_by_an_anchor_sentence():
-    """AC1：闭包 10 张 → 出镜 9 张且不含 <Picture 22>，锚记 via 溯源。
+    """AC1：闭包 5 张 → 出镜 4 张且不含 <Picture 22>，锚记 via 溯源。
 
-    ``refs_per_segment=9`` 本身就是判据：不降级就会在这里抛超限。
+    #448 把每段硬上限收到 4 张：不降级的话 5 张就会抛超限。
     """
     scope = _anchor_scope()
-    assert [item.original_picture for item in scope.pictures] == list(range(1, 10))
+    assert [item.original_picture for item in scope.pictures] == list(range(1, 5))
     assert 22 not in scope.picture_map
     assert [(a.original_picture, a.name, a.via) for a in scope.anchors] == [
         (22, "前院与车道", "Subject 21")]
@@ -524,17 +530,17 @@ def test_scope_keeps_a_picture_that_also_has_a_depicted_source_edge():
 
     这是「身份来源图」的形态：把它误降级会让人物/场景相似度悄悄变差。
     """
-    defs = _anchor_defs(8, "<Subject 23> is the doorway whose colour comes from "
+    defs = _anchor_defs(3, "<Subject 23> is the doorway whose colour comes from "
                            "<Picture 22>.")
-    shot = _anchor_shot(8, " <Subject 23> frames the doorway.")
+    shot = _anchor_shot(3, " <Subject 23> frames the doorway.")
     scope = _anchor_scope(defs=defs, shot=shot)
-    assert [item.original_picture for item in scope.pictures] == [*range(1, 9), 22]
+    assert [item.original_picture for item in scope.pictures] == [*range(1, 4), 22]
     assert scope.anchors == ()
 
 
 def test_scope_never_demotes_a_picture_the_segment_itself_names():
     """种子永远算出镜：正文点了 <Picture 22> 就是本段要拍它。"""
-    shot = _anchor_shot(8, " The locked gate of <Picture 22> stays shut.")
+    shot = _anchor_shot(3, " The locked gate of <Picture 22> stays shut.")
     scope = _anchor_scope(shot=shot)
     assert 22 in scope.picture_map
     assert scope.anchors == ()
@@ -561,7 +567,7 @@ def test_scoped_sections_keep_the_anchor_subject_definition_without_the_label():
         "锚边自己那句一字不改（它没有指向被撤图）"
     assert "<Subject 22> is the front yard whose layout comes from" in defs, \
         "只改写「来源图」半句，其余字句原样"
-    assert "<Picture 9>" in defs, "其余条目照常保留并重编号"
+    assert "<Picture 4>" in defs, "其余条目照常保留并重编号"
     retention = scoped["retention_analysis"]
     assert "<Subject 22>" in retention and "<Picture 22>" not in retention
 

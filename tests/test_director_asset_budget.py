@@ -235,10 +235,11 @@ def test_listing_shows_the_slot_count_and_anchors():
 
 
 # ---------------------------------------------------------------------------
-# 规划期 ≤9 守卫与有限回灌（#187 / ADR 0029 决定 5）
+# 规划期 ≤4 硬上限守卫与有限回灌（#187 / ADR 0029 决定 5；#448 上限 9 → 4）
 # ---------------------------------------------------------------------------
 
-# 11 张：超过上限的形态。真实事故是第 5 段 10 张（#180）。
+# 11 张：超过硬上限的形态。真实事故是第 5 段 10 张（#180）；#448 收窄到每段 4 张后
+# 5 张就超限，但仍留 11 张验证「报错逐张点名」不因上限变小而漏列。
 _BIG_REGISTRY = tuple((number, f"素材{number}") for number in range(1, 12))
 
 
@@ -273,18 +274,18 @@ def _reply_with(assets_by_segment: dict[int, list[int]]) -> str:
 
 
 def _expected_feedback(index: int, numbers: list[int]) -> str:
-    """票面 AC 逐字：第 N 段列了 M 张（清单…），上限 9。请二选一：…"""
+    """#448：回灌逐字点名第 N 段列了 M 张（清单…）、每段硬上限 4。"""
     picked = "、".join(f"<Picture {number}>「素材{number}」" for number in numbers)
     return (
-        f"第 {index} 段列了 {len(numbers)} 张（{picked}），上限 9。"
+        f"第 {index} 段列了 {len(numbers)} 张（{picked}），上限 4。"
         "请二选一：把其中一张改为纯文字描述，或调整本段与相邻段的剧情分配。")
 
 
 def test_over_budget_segment_is_fed_back_and_the_redrawn_plan_is_used():
-    """超限 → 回灌同一个规划师 → 按**新回复**重算预算（不截断到 9）。"""
+    """超限 → 回灌同一个规划师 → 按**新回复**重算预算（不截断到 4）。"""
     llm = _ScriptedLLM(
-        _reply_with({1: list(range(1, 12))}),   # 11 张，超限
-        _reply_with({1: list(range(1, 8))}),    # 重挑后 7 张
+        _reply_with({1: list(range(1, 5)) + [5]}),   # 5 张，超硬上限 4
+        _reply_with({1: list(range(1, 5))}),          # 重挑后 4 张
     )
     result = plan_director_segments(
         "分镜表：[Shot 1] ……", 30.0, llm, mode="r2v",
@@ -292,17 +293,17 @@ def test_over_budget_segment_is_fed_back_and_the_redrawn_plan_is_used():
 
     assert len(llm.requests) == 2, "一次回灌就该收下合格回复"
     assert llm.requests[1].startswith(llm.requests[0]), "重问要带着原始请求（含素材清单/分镜表）"
-    assert _expected_feedback(1, list(range(1, 12))) in llm.requests[1]
-    # 预算取的是新回复的那 7 张：截断到 9 会多出两张没被点名的图。
-    assert result.budget.segments[1].slot_count == 7
-    assert [item.number for item in result.budget.segments[1].pictures] == list(range(1, 8))
+    assert _expected_feedback(1, list(range(1, 5)) + [5]) in llm.requests[1]
+    # 预算取的是新回复的那 4 张：截断到 9 会多出被点名的图。
+    assert result.budget.segments[1].slot_count == 4
+    assert [item.number for item in result.budget.segments[1].pictures] == list(range(1, 5))
 
 
 def test_requeue_never_suggests_splitting_the_segment():
     """4–15 秒下限＋17k+5 网格让「拆段」在规划之后无路可走（ADR 0029 决定 4）。"""
     llm = _ScriptedLLM(
         _reply_with({1: list(range(1, 12))}),
-        _reply_with({1: list(range(1, 10))}),
+        _reply_with({1: list(range(1, 5))}),
     )
     plan_director_segments("分镜表：[Shot 1] ……", 30.0, llm, mode="r2v",
                            registry=_BIG_REGISTRY, subject_definitions="")
@@ -317,7 +318,7 @@ def test_every_over_budget_segment_is_named_in_the_same_feedback():
     """两段都超时，一份回灌要点名两段——只报第一段会白白多问一轮。"""
     llm = _ScriptedLLM(
         _reply_with({1: list(range(1, 12)), 2: list(range(1, 11))}),
-        _reply_with({1: list(range(1, 10)), 2: list(range(10, 12))}),
+        _reply_with({1: list(range(1, 5)), 2: list(range(10, 12))}),
     )
     plan_director_segments("分镜表：[Shot 1] ……", 30.0, llm, mode="r2v",
                            registry=_BIG_REGISTRY, subject_definitions="")
@@ -345,19 +346,64 @@ def test_two_requeues_then_a_named_error_names_the_segment_and_every_picture():
     assert issubclass(AssetBudgetOverflowError, ValueError)
 
 
-def test_anchors_do_not_count_toward_the_nine_picture_limit():
-    """9 张出镜 + 1 张锚不算超限：槽位只看 ``pictures``（ADR 0029 决定 2）。"""
-    registry = tuple((number, f"素材{number}") for number in range(1, 10)) + (
+def test_anchors_do_not_count_toward_the_four_picture_limit():
+    """4 张出镜 + 1 张锚不算超限：槽位只看 ``pictures``（ADR 0029 决定 2 / #448）。"""
+    registry = tuple((number, f"素材{number}") for number in range(1, 5)) + (
         (22, "BG05_住宅前院与家庭车辆车道"),)
-    llm = _ScriptedLLM(_reply_with({1: list(range(1, 10))}))
+    llm = _ScriptedLLM(_reply_with({1: list(range(1, 5))}))
 
     result = plan_director_segments(
         "分镜表：[Shot 1] ……", 30.0, llm, mode="r2v",
         registry=registry, subject_definitions=_DEFINITIONS)
 
     assert len(llm.requests) == 1, "锚不占槽，不该触发回灌"
-    assert result.budget.segments[1].slot_count == 9
+    assert result.budget.segments[1].slot_count == 4
     assert [item.number for item in result.budget.segments[1].anchors] == [22]
+
+
+def test_r2v_planning_uses_shared_asset_kinds_and_priority():
+    """#448：规划请求带类别与共用规则句；超硬上限时先舍道具、保留人物与场景。"""
+    registry = (
+        (1, "人物A"),
+        (2, "场景A"),
+        (3, "道具A"),
+        (4, "道具B"),
+        (5, "道具C"),
+    )
+    kinds = {1: "character", 2: "scene", 3: "prop", 4: "prop", 5: "prop"}
+    llm = _ScriptedLLM(_reply_with({1: [3, 2, 4, 1, 5]}))  # 5 张，超硬上限 4
+
+    result = plan_director_segments(
+        "分镜表：[Shot 1] ……", 30.0, llm, mode="r2v",
+        registry=registry, subject_definitions="", kinds=kinds)
+
+    request = llm.requests[0]
+    for number, name, label in ((1, "人物A", "人物"), (2, "场景A", "场景"),
+                                (3, "道具A", "道具")):
+        assert f"<Picture {number}> = {name}（{label}）" in request
+    assert "人物 > 场景 > 道具" in request
+    assert "每段参考素材硬上限 4 张" in request
+    assert "推荐控制在 2 张以内" in request
+    # 先舍道具后剩 4 张（人物 + 场景 + 两张道具），不再触发回灌。
+    assert len(llm.requests) == 1
+    entry = result.budget.segments[1]
+    assert [item.number for item in entry.pictures] == [1, 2, 3, 4]
+    assert [item.kind for item in entry.pictures] == ["character", "scene", "prop", "prop"]
+
+
+def test_r2v_planning_overflow_feedback_carries_the_shared_rules():
+    """#448：非道具超限仍回灌；回灌与报错都带共用优先级规则句。"""
+    registry = tuple((number, f"人物{number}") for number in range(1, 6))
+    kinds = {number: "character" for number in range(1, 6)}
+    llm = _ScriptedLLM(_reply_with({1: [1, 2, 3, 4, 5]}))
+    with pytest.raises(AssetBudgetOverflowError) as excinfo:
+        plan_director_segments(
+            "分镜表：[Shot 1] ……", 30.0, llm, mode="r2v",
+            registry=registry, subject_definitions="", kinds=kinds)
+
+    assert "人物 > 场景 > 道具" in llm.requests[1]
+    assert "先舍道具、保留人物与场景" in llm.requests[1]
+    assert "先舍道具、保留人物与场景" in str(excinfo.value)
 
 
 def test_non_r2v_planning_never_requeues():

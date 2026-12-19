@@ -598,7 +598,7 @@ def test_listing_shows_every_segment_with_type_frames_and_images():
         assert segment.label in text
         assert str(segment.declared_frames) in text
         assert str(segment.export_frames) in text
-    assert "给图：参考素材（本段 ≤9 张）" in text
+    assert "给图：参考素材（本段 ≤4 张）" in text
     assert "首帧" not in text and "尾帧" not in text,         "r2v 没有首/尾帧槽位：清单里出现它们，用户会去导演台找一个不存在的字段"
     assert "720" in text, "目标总帧必须出现在清单里（与可达总量的差要一起看）"
 

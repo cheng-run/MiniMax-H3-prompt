@@ -23,7 +23,7 @@ from minimax_h3_prompt.tools.h3_validator import split_ref_sections
 
 # 30s 整片：五个镜头，切点 0/5/12/18/22/30 → 机械打包 12/10/8 三段。
 # 段 1（0-12s，Shot 1-2）用图 1/2；段 2（12-22s，Shot 3-4）用图 10/1；段 3 只用图 1。
-# 整片 12 张图，远超每段上限 9——正是「全片定义块不能下发给段」的场景。
+# 整片 12 张图，远超每段硬上限 4（#448）——正是「全片定义块不能下发给段」的场景。
 _DEFS_LINES = "\n".join(
     f"<Subject {n}> is 素材{n} (the item in <Picture {n}>), with a distinct look."
     for n in range(1, 13))
@@ -111,8 +111,8 @@ def test_retention_and_summary_are_renumbered_with_the_segment(tmp_path):
     assert "<Subject 5>" not in sections["retention_analysis"]
 
 
-def test_segment_with_more_than_nine_pictures_is_refused_with_names(tmp_path):
-    """AC3：单段用到 >9 张 → 报错点名，不静默截断。"""
+def test_segment_with_more_than_four_pictures_is_refused_with_names(tmp_path):
+    """AC3：单段用到 >4 张（#448 每段素材硬上限）→ 报错点名，不静默截断。"""
     many = " ".join(f"<Picture {n}>" for n in range(1, 13))
     whole = _WHOLE_30S.replace(
         "[Shot 1] <Subject 1> walks in holding <Subject 2>.", f"[Shot 1] {many}")
@@ -285,12 +285,12 @@ def test_old_plan_json_without_assets_in_segment_keeps_whole_definitions(tmp_pat
 # ---------------------------------------------------------------------------
 
 _ANCHOR_REGISTRY = (
-    *[(n, f"素材{n}", f"素材{n}的专属生图提示词") for n in range(1, 10)],
+    *[(n, f"素材{n}", f"素材{n}的专属生图提示词") for n in range(1, 5)],
     (22, "前院与车道", "前院与车道的专属生图提示词"),
 )
 
-# 9 张正文点名 + 第 10 张 <Picture 22> 只由 Subject 21 的锚句勾入（父 spec #180 的
-# 第 5 段形态）。段长 5s 落在 4–15s 档内，切出来就是一段。
+# 4 张正文点名 + 第 5 张 <Picture 22> 只由 Subject 21 的锚句勾入（父 spec #180 的
+# 第 5 段形态，按 #448 每段硬上限 4 张缩小）。段长 5s 落在 4–15s 档内，切出来就是一段。
 _ANCHOR_WHOLE_5S = """subject_definitions:
 {defs}
 
@@ -310,22 +310,22 @@ non_diegetic_music:
 N/A
 """.format(
     defs="\n".join([
-        *(f"<Subject {n}> is 素材{n} in <Picture {n}>." for n in range(1, 10)),
+        *(f"<Subject {n}> is 素材{n} in <Picture {n}>." for n in range(1, 5)),
         "<Subject 21> is the entrance hall that must agree with <Subject 22>.",
         "<Subject 22> is the front yard whose layout comes from <Picture 22>.",
     ]),
     retention="\n".join(
         f"<Subject {n}> (appears in [Shot 1]): fully_preserved - look retained."
-        for n in range(1, 10)),
-    shot=" ".join(f"<Picture {n}>" for n in range(1, 10))
+        for n in range(1, 5)),
+    shot=" ".join(f"<Picture {n}>" for n in range(1, 5))
          + " stay in frame while <Subject 21> holds still.",
 )
 
 
 def test_ref_route_demotes_the_anchor_picture_before_it_counts_against_the_cap(tmp_path):
-    """多参路线：闭包 10 张 → 预算/子集 9 张，定义块保留 Subject 22 但不留 <Picture 22>。
+    """多参路线：闭包 5 张 → 预算/子集 4 张，定义块保留 Subject 22 但不留 <Picture 22>。
 
-    不降级的话 ``prepare_ref_segmentation`` 会在准备阶段就抛超限（10 > 9），
+    不降级的话 ``prepare_ref_segmentation`` 会在准备阶段就抛超限（5 > 4），
     所以这个入口本身就能证伪。
     """
     job = prepare_ref_segmentation(
@@ -334,7 +334,7 @@ def test_ref_route_demotes_the_anchor_picture_before_it_counts_against_the_cap(t
 
     rows = _plan_rows(tmp_path)
     originals = [item["original"] for item in rows[0]["assets_in_segment"]["pictures"]]
-    assert originals == list(range(1, 10)), "锚不该进段内素材子集"
+    assert originals == list(range(1, 5)), "锚不该进段内素材子集"
     anchors = rows[0]["assets_in_segment"].get("anchors", [])
     assert [(item["number"], item["via"]) for item in anchors] == [(22, "Subject 21")]
 

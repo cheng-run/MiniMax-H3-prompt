@@ -743,13 +743,16 @@ def _run_director_flow(session: SessionState) -> int:
     # 就是半份空定义。放在规划之前：这一步要花一次调用，失败就该在花钱做规划之前停。
     sections = None
     registry: tuple[tuple[int, str], ...] = ()
+    director_form_kinds: dict[int, str] = {}
     if brief.director_mode == "r2v":
         from ..director import refdefs
         from ..generation import ref_asset_registry
 
-        registry = tuple(
-            (item.picture, item.name)
-            for item in ref_asset_registry(state, brief))
+        items = ref_asset_registry(state, brief)
+        registry = tuple((item.picture, item.name) for item in items)
+        # #448：同一份台账的资产类别供规划预算与写段预算执行共用素材规则。
+        director_form_kinds = {
+            item.picture: item.kind for item in items if item.kind}
         cached = refdefs.load_ref_sections(session.directory)
         if cached is not None and refdefs.has_sections(cached) and cached.registry == registry:
             # 续跑不重付：定义块只跟素材登记有关，跟分段无关（段规划改了也照用）。
@@ -796,6 +799,8 @@ def _run_director_flow(session: SessionState) -> int:
                 registry=registry,
                 subject_definitions=(sections.subject_definitions
                                      if sections is not None else ""),
+                # #448：规划预算按 人物 > 场景 > 道具 排序、超硬上限 4 张先舍道具。
+                kinds=director_form_kinds or None,
             )
     except (RuntimeError, ValueError) as exc:
         # 两种病分开表达（ADR 0019）：调用失败（卡住/断流）与回复不合格都说明白；
@@ -828,10 +833,11 @@ def _run_director_flow(session: SessionState) -> int:
                 plan, llm=llm, session_dir=session.directory,
                 shot_table=shot_table,
                 # r2v 的六节外壳第 1、3 节取上面那份英文定义块；逐段再按本段正文裁成
-                # ≤9 张的子集并落 `assets-in-segment.json`（打包照它挂图）。
-                # 其余模式没有参考素材，不传也不会用到。
+                # ≤4 张（#448 硬上限，超限先舍道具）的子集并落 `assets-in-segment.json`
+                # （打包照它挂图）。其余模式没有参考素材，不传也不会用到。
                 sections=(sections.as_mapping() if sections is not None else None),
                 registry=registry,
+                kinds=director_form_kinds or None,
                 film_end=film_end,
                 # 与段表清单同一份判据：ending 段（单段时是 opening）的请求带终点图
                 # 描述，段词与图冲突时以图为准（#160）。
@@ -1049,7 +1055,7 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     # 否则改出来的词没有分镜表、r2v 还缺六节定义块。
     #
     # r2v 的定义块取**盘上这段自己的**（`split_ref_sections(before)`），不取阶段 1 的
-    # 中文素材：那份素材已经过 `refdefs` 变英文、又按本段裁成 ≤9 张子集，改词若退回
+    # 中文素材：那份素材已经过 `refdefs` 变英文、又按本段裁成 ≤4 张子集（#448 共用规则），改词若退回
     # 全局中文块，改出来的段会和同目录其它段用两套编号与两套语言（2026-11-01 现场）。
     from ..tools.h3_validator import split_ref_sections
 
@@ -1059,9 +1065,10 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     # 就把「以图为准」的约束改丢。盘面判断与描述同一处取回（续跑命中缓存不重读）。
     # #395：意见穿给改词器（CLI 恒空）；上下文块与首写同源（#298/#299/#300）。
     from .wizard_director import (
-        delete_rewritten_segment_cache, prepare_director_still_facts,
-        rewrite_scope_facts, segment_start_descriptions_for,
-        write_context_blocks, write_rewrite_segment_assets,
+        delete_rewritten_segment_cache, director_asset_kinds,
+        prepare_director_still_facts, rewrite_scope_facts,
+        segment_start_descriptions_for, write_context_blocks,
+        write_rewrite_segment_assets,
     )
 
     facts = prepare_director_still_facts(session.directory, plan.mode)
@@ -1075,6 +1082,9 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
     registry, segment_budget = rewrite_scope_facts(
         mode=plan.mode, state=state, brief=session.brief,
         session_dir=session.directory, segment_index=segment.index)
+    # #448：改词重裁子集也要超限/超预算先舍道具，类别与首写同源。
+    segment_kinds = director_asset_kinds(
+        mode=plan.mode, state=state, brief=session.brief)
     # #385：改词也是写段请求，i2v 硬切段的起点描述必须与首写同源（从盘上 sidecar
     # 取回，图没换就命中缓存不重读）。不传则组装口不出起点块——首写能写、改词
     # 看不到起点，两条路径就在同一个请求契约上分家了。其它模式为 None，逐字节不变。
@@ -1096,6 +1106,7 @@ def _rewrite_director_segment_round(plan, segment, session: SessionState, *,
                 segment_start_descriptions=segment_start_descriptions,
                 # #395：用户意见穿给改词器（CLI 恒为空串；带意见入口在工作台 #397）。
                 feedback=feedback, registry=registry, budget=segment_budget,
+                kinds=segment_kinds or None,
                 # #298／#299／#300：改词与首写共用同一份上下文来源（write_context_blocks）。
                 **write_context_blocks(state, str(state.get("shot_table", ""))),
             )
@@ -1704,7 +1715,7 @@ def _phase1_new(config: Config) -> SessionState | None:
 
     # 阶段 1 标题按路线说对话（issue #66）：多参路线的实际产出是**资产图**生图提示词，
     # 沿用「首尾帧」措辞会让用户误以为自己在跑首尾帧链（票面用户现场）。首尾帧链措辞
-    # 原样保留——≤9 张的既有流程与老产物描述不受影响。
+    # 原样保留——每段素材受共用规则（#448，硬上限 4 张）约束的既有流程与老产物描述不受影响。
     # 导演台（issue #101）在按模式分派（#103）接线前，阶段 1 产出与 base 同形；标题只
     # 说「剧本与设计」，既不说首尾帧也不说资产图——两边都不是它这一提的产物。
     if brief.is_ref:

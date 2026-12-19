@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -943,9 +943,13 @@ class _DirectorWriteContext:
     """
 
     shot_table: str = ""
-    # r2v 的全片英文定义块；其它模式为 None。
+    # 全片英文定义块；其它模式为 None。
     sections: Any = None
     registry: tuple[tuple[int, str], ...] = ()
+    # #448：原号 → 资产类别（character/scene/prop），规划预算、写段预算与改词共用
+    # ``material_rules``（人物 > 场景 > 道具、超限先舍道具）。缺类别（旧会话）不进表，
+    # 规则保守不自动舍；必须在规划/写段/改词同一份上下文里传递，续跑按本会话重算。
+    kinds: Mapping[int, str] = field(default_factory=dict)
     # 全片尾帧（fl2v）与它的读图描述：与段表清单同一份判据，写段请求要带。
     film_end: bool = False
     film_end_description: str = ""
@@ -4589,6 +4593,24 @@ class JobRunner:
                     description="", path="")
             for entry in pictures])
 
+    def _ref_asset_kinds(self, session: Any) -> dict[int, str]:
+        """台账编号 → 资产类别（character/scene/prop；#448）。
+
+        类别不在台账行里（台账只存官方三型 picture/video/audio），唯一来源是阶段 1
+        的资产图提示词（``ref_asset_registry`` 按语义名回填到 ``RefItem.kind``）。
+        ref 段规划与导演台 r2v 的预算/写段/改词都要这份映射来执行「人物 > 场景 >
+        道具、超限先舍道具」；两处各算一遍就会有一边拿到空表、规则静默失效。
+        取不到类别（旧会话没写资产图提示词）的空项不进表，规则保守不自动舍。
+        """
+        from ..generation import ref_asset_registry
+
+        return {
+            item.picture: item.kind
+            for item in ref_asset_registry(
+                session.stage_state, self._ref_brief(session))
+            if item.kind
+        }
+
     def _stage1_brief(self, session: Any) -> Any:
         """阶段 1 交给管线的 Brief：**任何路线都不注入台账 refs**。
 
@@ -5519,6 +5541,9 @@ class JobRunner:
         # 预算闭包读的也是这份定义块。桩模式同样生一份（确定性的英文两节）。
         registry, sections = self._director_ref_context(
             session, state, directory, mode)
+        # #448：资产类别在规划之前取一次——规划预算、写段预算、改词都用这同一份；
+        # 非 r2v 没有参考素材，空表即不改变旧路径。
+        kinds = self._ref_asset_kinds(session) if mode == "r2v" else {}
         subject_definitions = (sections.subject_definitions
                                if sections is not None else "")
         if self.fake_pipeline:
@@ -5534,10 +5559,11 @@ class JobRunner:
                 budget = build_asset_budget(
                     plan,
                     {segment.index: numbers for segment in plan.segments},
-                    subject_definitions=subject_definitions, registry=registry)
+                    subject_definitions=subject_definitions, registry=registry,
+                    kinds=kinds or None)
             context = _DirectorWriteContext(
                 shot_table=shot_table, sections=sections, registry=registry,
-                budget=budget,
+                kinds=kinds, budget=budget,
                 # #324：桩分支同样**显式**填起点画面的两个槽位（与真实分支同形）。
                 # 桩不读图、也没有图可读：填「盘上没有、没有描述」，而不是让字段
                 # 悄悄吃默认值——漏传与「本来就没有」在用例里必须分得开。
@@ -5594,12 +5620,14 @@ class JobRunner:
                 start_frame_description=planning_start_description,
                 registry=registry,
                 subject_definitions=subject_definitions,
+                kinds=kinds or None,
             )
             plan = result.plan
             context = _DirectorWriteContext(
                 shot_table=shot_table,
                 sections=sections,
                 registry=registry,
+                kinds=kinds,
                 film_end=context_film_end,
                 film_end_description=context_film_end_description,
                 # #324：当轮规划这个构造点把起点画面事实填进上下文；写段出口与
@@ -5638,6 +5666,9 @@ class JobRunner:
         # 段表已落盘、定义块被删）就重生成一次——续写段词没有定义块就是半份空定义。
         registry, sections = self._director_ref_context(
             session, session.stage_state, directory, mode)
+        # #448：续写缺段的写段预算/超限先舍道具要与当轮规划同一份类别表；按本会话
+        # 盘上事实重算，不读实例残留。
+        kinds = self._ref_asset_kinds(session) if mode == "r2v" else {}
         # #324：起点/终点画面事实与当轮规划同一个取数口（描述命中 sidecar 不重读）。
         # 续写缺段必须与首写看到**同一份**描述，否则续写段词会悄悄换口径。
         # 新主干 i2v（#428）续跑同口径关闭读图：与当轮规划同一个分叉点，
@@ -5673,6 +5704,7 @@ class JobRunner:
             shot_table=shot_table,
             sections=sections,
             registry=registry,
+            kinds=kinds,
             film_end=film_end,
             film_end_description=film_end_description,
             start_frame=start_frame,
@@ -5792,6 +5824,7 @@ class JobRunner:
                 shot_table=context.shot_table,
                 sections=(sections.as_mapping() if sections is not None else None),
                 registry=context.registry,
+                kinds=context.kinds or None,
                 film_end=context.film_end,
                 film_end_description=context.film_end_description,
                 # #324：起点画面事实从**同一份**写段上下文取值（当轮规划或续跑重建
@@ -6059,6 +6092,7 @@ class JobRunner:
             sections=sections, role=DIRECTOR_SEGMENT_WRITER_ROLE,
             label=f"第 {segment.index} 段导演台写段",
             registry=context.registry, budget=context.budget,
+            kinds=context.kinds or None,
             previous_text="", film_lock=film_lock)
         if result is None:
             raise RuntimeError(
@@ -6960,6 +6994,9 @@ class JobRunner:
         whole_prompt = self._ref_material_text(session)
         ref_meta, asset_paths = self._ref_plan_inputs(session)
         film_media = self._ref_film_media(session)
+        # #448：资产类别交给共用素材规则——段内子集按 人物 > 场景 > 道具 排序，超每段
+        # 硬上限 4 张先舍道具、保留人物与场景。
+        ref_kinds = self._ref_asset_kinds(session)
         single = is_single_segment_route(session.brief.duration)
         llm = None
         if not single and not self.fake_pipeline:
@@ -6970,7 +7007,8 @@ class JobRunner:
         job = prepare_ref_segmentation(
             whole_prompt=whole_prompt, total_s=session.brief.duration,
             out_dir=directory, llm=llm, ref_meta=ref_meta,
-            asset_paths=asset_paths or None, film_media=film_media)
+            asset_paths=asset_paths or None, film_media=film_media,
+            kinds=ref_kinds or None)
         if single:
             # 段词＝整片六段式原样（直出）。写段 job 走 ``reuse_written`` 直接复用这份
             # 文件，不再付一次 LLM——整片提示词就是那一段的提示词。
@@ -9652,6 +9690,8 @@ class JobRunner:
         registry, segment_budget = rewrite_scope_facts(
             mode=plan.mode, state=state, brief=session.brief,
             session_dir=directory, segment_index=number)
+        # #448：改词子集重裁也按共用素材规则先舍道具——类别与首写同源。
+        kinds = self._ref_asset_kinds(session) if plan.mode == "r2v" else {}
         try:
             outcome = rewrite_director_segment(
                 plan, segment, llm=llm, current_text=before,
@@ -9663,6 +9703,7 @@ class JobRunner:
                 start_frame_description=start_frame_description,
                 segment_start_descriptions=segment_start_descriptions,
                 feedback=feedback, registry=registry, budget=segment_budget,
+                kinds=kinds or None,
                 **write_context_blocks(state, shot_table),
             )
         except (OSError, ValueError, RuntimeError) as exc:

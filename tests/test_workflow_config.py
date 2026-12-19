@@ -113,13 +113,14 @@ def test_repo_config_file_itself_names_v2_and_nine_slots():
     assert "  picture: 9" in "\n".join(lines)
 
 
-# --- 每段参考图上限（issue #75）------------------------------------------------
-# 这是**另一个**边界：槽位数是工作流端口数（登记 V2 后同为 9），每段上限是单次生成
-# 真正喂几张。24 张全喂会 OOM（ADR 0017「代价」），所以默认 9 是票面钉死的字面量。
+# --- 每段参考图上限（issue #75；#448 起默认 4 张）------------------------------
+# 这是**另一个**边界：槽位数是工作流端口数（登记 V2 后为 9），每段上限是单次生成
+# 真正喂几张。#448 把产品默认收窄到 4 张（官方 9 图仍是外部容量契约，槽位数不变）；
+# 配置仍可往下收紧，但规则层封顶硬上限 4 张。
 
-def test_missing_config_uses_nine_refs_per_segment(tmp_path):
-    """缺文件 → 每段 9 张（issue #75 的默认值）。"""
-    assert load_workflow_settings(tmp_path / "absent.yaml").refs_per_segment == 9
+def test_missing_config_uses_four_refs_per_segment(tmp_path):
+    """缺文件 → 每段 4 张（#448 共用素材规则硬上限）。"""
+    assert load_workflow_settings(tmp_path / "absent.yaml").refs_per_segment == 4
 
 
 def test_config_file_drives_refs_per_segment(tmp_path):
@@ -144,9 +145,11 @@ def test_invalid_refs_per_segment_is_loud(tmp_path, body):
     assert "refs_per_segment" in str(excinfo.value)
 
 
-def test_repo_config_caps_each_segment_at_nine_pictures():
-    """仓库生效配置：每段 9 张（与 ADR 0017 的「每段默认 9」同源）。"""
-    assert workflow_settings().refs_per_segment == 9
+def test_repo_config_caps_each_segment_at_four_pictures():
+    """仓库生效配置：每段 4 张（#448 共用素材规则硬上限）；工作流槽位仍保留 9 个。"""
+    settings = workflow_settings()
+    assert settings.refs_per_segment == 4
+    assert settings.slot_counts[KIND_PICTURE] == 9
 
 
 def test_registered_name_constant_derives_from_the_config():
