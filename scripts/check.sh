@@ -300,6 +300,10 @@ FAST_TESTS=(
   # 钉住真实 r2v 会话的装饰节头定位、确定性注入、逐条去重与全量锁定句硬要求；
   # 漏挂则修复回退只能等真实验收会话才露头（#370 同族）。
   tests/test_identity_break_decorated_headers_449.py
+  # 无冒号 Markdown 节头与存量逐镜词锁定自愈（#455）：真实第 9 镜形态纯函数
+  # 守卫＋桩管线真实 API/落盘自愈闭环——毫秒到秒级，漏挂则旧会话第 9 镜仍被
+  # identity_break 拦死且无回归（#370 同族）。
+  tests/test_lock_repair_markdown_heading_455.py
   # 旧终端向导退役提示（#447）：无参向导 / --brief / 子命令三面启动 stdout 冒烟+
   # 退役提示变异专属用例所在文件——毫秒级，漏挂则提示被删只能在全量才露头（#370 同族）。
   tests/test_legacy_wizard_retirement_447.py

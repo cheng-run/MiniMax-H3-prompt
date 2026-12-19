@@ -260,13 +260,15 @@ def render_readonly_block(card: FilmLockCard, segment_index: int = 0) -> str:
     """
     if card.empty:
         return ""
-    lines = ["\n【全片锁定卡（只读：组装器会把这些内容逐字注入官方字段；"
-             "**不要在正文里重写或改写它们**）】"]
+    # 只说「只读」而不说「不要写」：组装器会逐字注入权威事实，写词器可以
+    # 在正文里引用，但必须逐字照抄，不能自己改写或另立第二份（#455 文案冲突）。
+    lines = ["\n【全片锁定卡（只读：下列内容是组装器逐字注入的权威事实；"
+             "正文需要引用锁定句时必须逐字照抄，不得改写或另立第二份）】"]
     if card.music_intent == NO_MUSIC:
         lines.append("- 音乐意图：全片无配乐——本段 `non_diegetic_music` 会被组装器置为 "
                      "`N/A`，你不要另写配乐。")
     for item in card.appearance:
-        lines.append(f"- 造型锁定（逐字复读，不得改写）：{item}")
+        lines.append(f"- 造型锁定（正文引用时逐字照抄，不得改写）：{item}")
     if card.exclusions:
         lines.append("- 排除清单（组装器注入，不得改写成别的否定句）："
                      + "；".join(card.exclusions))

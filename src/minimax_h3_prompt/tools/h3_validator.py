@@ -211,29 +211,36 @@ def timestamps_seconds(text: str) -> list[float]:
     return [_time_to_seconds(m) for m in _TIME_RE.finditer(text)]
 
 
-# 官方字段节头行的唯一识别口径（#449）：2026-12-17 真实 r2v 会话第 7/10 镜
+# 官方字段节头行的唯一识别口径（#449/#455）：2026-12-17 真实 r2v 会话第 7/10 镜
 # 写成 `` `integrated_multimodal_description:` ``（整行反引号包裹）或前置说明句 +
-# ``---`` 再接反引号节头；旧正则只认行首裸 ``header:``，没有装饰的节头一多，
-# 切节为空 → 锁定句查面 scope_len=0、注入落空、evaluate_post 误报 identity_break。
-# 放宽的只是行首 markdown 装饰（列表/引用/标题前缀与反引号/粗斜体/删除线包边）；
-# 字段名和冒号仍必须同处一行，正文里的行内提及不会因此冒充节头。
+# ``---`` 再接反引号节头；2026-12-19 又出现第 9 镜写成 Markdown 标题
+# ``## integrated_multimodal_description``（无冒号）——旧正则只认行首裸 ``header:``，
+# 没有装饰/无冒号的节头一多，切节为空 → 锁定句查面 scope_len=0、注入落空、
+# evaluate_post 误报 identity_break。放宽的只是行首 markdown 装饰（列表/引用/
+# 标题前缀与反引号/粗斜体/删除线包边）；非标题字段名后仍必须有冒号，标题形式则
+# 允许无冒号但必须整行收尾（不允许前缀命中 ``## integrated_..._extra``）。
 # ``_section_span``（film_lock）与 ``_find_sections`` 必须同一口径——两处各写一份
 # 正则时改一处漏一处就是又一轮「同一契约两处口径」，所以都从这里派生。
-_MD_BLOCK_PREFIX = r"[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+)?"
+_MD_HEADING_PREFIX = r"[ \t]*#{1,6}[ \t]+"
+_MD_OTHER_PREFIX = r"[ \t]*(?:>[ \t]*|[-*+][ \t]+)?"
 _MD_WRAP = r"[`*_~]*"
 _MD_WRAP_TAIL = r"(?:[`*_~]+(?=[ \t\r]|$))?"
 
 
 def field_header_re(label_pattern: str) -> re.Pattern[str]:
-    """一行「字段名:」的装饰容忍正则（#449）：冒号前后的 markdown 包边可收尾。
+    """一行「字段名:」的装饰容忍正则（#449/#455）：冒号前后的 markdown 包边可收尾。
 
     ``_MD_WRAP_TAIL`` 只在包边后紧跟空白/行尾时吃掉它（`` `header: ` ``），
     否则整组跳过——裸节头同行后接以 ``*``/``_`` 起笔的正文不能被错当装饰。
+    Markdown 标题（``## integrated_multimodal_description``）可省略冒号，但只认
+    标题整行是字段名的形态；冒号后带概述（``### header: overview``）继续兼容。
     """
-    return re.compile(
-        rf"^{_MD_BLOCK_PREFIX}{_MD_WRAP}(?:{label_pattern})"
-        rf"{_MD_WRAP}[ \t]*[:：]{_MD_WRAP_TAIL}",
-        re.MULTILINE)
+    label = rf"{_MD_WRAP}(?:{label_pattern}){_MD_WRAP}"
+    heading = (
+        rf"{_MD_HEADING_PREFIX}{label}[ \t]*"
+        rf"(?:[:：]{_MD_WRAP_TAIL}|(?=[ \t\r]*(?:\r?\n|$)))")
+    plain = rf"{_MD_OTHER_PREFIX}{label}[ \t]*[:：]{_MD_WRAP_TAIL}"
+    return re.compile(rf"^(?:{heading}|{plain})", re.MULTILINE)
 
 
 def section_header_re(header: str) -> re.Pattern[str]:

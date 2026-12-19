@@ -3753,6 +3753,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         "src/minimax_h3_prompt/film_lock.py",
         "    if card.empty:\n"
         "        return \"\"\n"
+        "    # 只说「只读」而不说「不要写」：组装器会逐字注入权威事实，写词器可以\n"
+        "    # 在正文里引用，但必须逐字照抄，不能自己改写或另立第二份（#455 文案冲突）。\n"
         "    lines = [\"\\n【全片锁定卡（只读",
         "    if True:  # 变异：只读块永远为空（#404）\n"
         "        return \"\"\n"
@@ -4088,9 +4090,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "        if False:\n"
         "            row_shape = resolve_entry_shape(text)\n",
         ("tests/test_mixed_shape_identity_break_454.py"
-         "::test_real_first_round_mixed_shapes_no_false_identity_break_on_present_clause",
-         "tests/test_mixed_shape_identity_break_454.py"
-         "::test_mixed_shape_with_all_clauses_completed_passes_post"),
+         "::test_mixed_shape_shot_row_checked_against_whole_text",),
         "整组套首个段形状＝混形状里 shot 条目被当 base 切空查面、在场锁句误报破裂——"
         "「每条按自身形状取锁定范围」这条守卫必须咬住（#454）",
     ),
@@ -4313,10 +4313,14 @@ MUTATIONS: tuple[Mutation, ...] = (
         "                        if (_qc_session is not None\n"
         "                                and target.kind\n"
         "                                == step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):\n"
+        "                            _before_prompts = list(\n"
+        "                                _qc_state.get(\"per_shot_prompts\") or [])\n"
         "                            reports = self._fresh_prompt_review_reports(\n"
         "                                _qc_session, _qc_state)\n"
         "                            report = reports.get(gate) or {}",
         "                        if False:  # 变异：词终审读旧报告（2026-12-16）\n"
+        "                            _before_prompts = list(\n"
+        "                                _qc_state.get(\"per_shot_prompts\") or [])\n"
         "                            reports = self._fresh_prompt_review_reports(\n"
         "                                _qc_session, _qc_state)\n"
         "                            report = reports.get(gate) or {}",
@@ -5621,6 +5625,71 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_post_still_requires_every_clause_under_decorated_header",),
         "锁定句只查首条＝缺任意后面的全量锁定句也放行，身份破裂硬要求被降级成"
         "相关性子集——「每镜逐字含全量锁定句」这条守卫必须咬住（#449）",
+    ),
+    # --- #455 无冒号 Markdown 节头 + 存量逐镜词锁定注入自愈 ---
+    Mutation(
+        "identity_break_markdown_heading_colon_required",
+        # 无冒号 Markdown 标题重新退回必须带冒号：真实第 9 镜的
+        # ``## integrated_multimodal_description`` 切节失败、锁定注入落空。
+        "src/minimax_h3_prompt/tools/h3_validator.py",
+        '        rf"(?:[:：]{_MD_WRAP_TAIL}|(?=[ \\t\\r]*(?:\\r?\\n|$)))")',
+        '        rf"(?:[:：]{_MD_WRAP_TAIL})")  # 变异：标题必须带冒号（#455）',
+        ("tests/test_lock_repair_markdown_heading_455.py"
+         "::test_markdown_heading_without_colon_is_recognized_by_shared_parser",
+         "tests/test_lock_repair_markdown_heading_455.py"
+         "::test_stale_shot9_lock_injection_is_complete_idempotent_and_passes_post"),
+        "无冒号标题不被识别＝第 9 镜切节为空、注入静默落空、POST 误报缺锁定句——"
+        "「三处共享节头口径认 Markdown 标题」这条守卫必须咬住（#455）",
+    ),
+    Mutation(
+        "prompt_revise_semantic_eval_uses_stale_prompts",
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            # 语义自评必须读返工后的逐镜词（#455）：graph_state 是进入循环前的\n"
+        "            # 快照，不刷新它，被点名镜改完自评仍按旧词报阻断，返工等于白跑。\n"
+        "            graph_state[\"per_shot_prompts\"] = state[\"per_shot_prompts\"]\n",
+        "            pass  # 变异：自评读返工前旧词（#455）\n",
+        ("tests/test_mainstream_qc_checkpoints_407.py"
+         "::test_prompt_revise_semantic_self_eval_sees_rewritten_prompt",),
+        "语义自评读旧词＝被点名镜改完仍报旧阻断，定向返工永远过不了终审（#455）",
+    ),
+    Mutation(
+        "prompt_review_recompute_skips_stale_lock_repair",
+        # 词终审复算入口不重走 apply_film_lock：存量第 9 镜仍缺锁句，批准被
+        # identity_break 422 拦死，旧会话无法自愈。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "        JobRunner._repair_per_shot_prompt_locks(state)\n",
+        "        pass  # 变异：复算入口不补存量逐镜词锁句（#455）\n",
+        ("tests/test_lock_repair_markdown_heading_455.py"
+         "::test_prompt_review_approve_repairs_stale_locks_on_disk_and_artifact",),
+        "复算不复核存量词＝第 9 镜缺锁定句旧会话批准仍被 POST 拦、state/产物"
+        "都无法自愈——「复算入口重走注入并落盘」这条守卫必须咬住（#455）",
+    ),
+    Mutation(
+        "prompt_revise_skips_stale_lock_repair",
+        # 定向返工只重写点名镜、不补其他存量镜：未点名的第 9 镜仍缺锁句，
+        # 复算 POST 继续误报 identity_break。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "                # 返工复算同样先补存量逐镜词锁句（#455）：未被点名镜若因旧节头\n"
+        "                # 漏注入，不补齐会在这里被 POST 误拦成 identity_break。\n"
+        "                self._repair_per_shot_prompt_locks(state)\n",
+        "                # 变异：返工复算不补存量逐镜词锁句（#455）\n"
+        "                pass\n",
+        ("tests/test_lock_repair_markdown_heading_455.py"
+         "::test_prompt_review_revise_repairs_untouched_stale_shot_and_rewrites_artifact",),
+        "返工不补未点名存量词＝只改第 2 镜后第 1 镜仍缺锁句、POST 复算继续拦——"
+        "「定向返工同样回填存量锁句」这条守卫必须咬住（#455）",
+    ),
+    Mutation(
+        "per_shot_writer_multi_object_rule_removed",
+        # 逐镜写词提示词删掉多对象唯一定语约束：模型仍会写“the two bowls rise”
+        # 与锁定句“opposite bowl never lifted”自相矛盾（第 6 镜语义阻断现场）。
+        "src/minimax_h3_prompt/prompts/per_shot_writer.md",
+        "某对象 `never lifted` / `never drunk from` / `stays in place` 时",
+        "某对象静止不动时",
+        ("tests/test_lock_repair_markdown_heading_455.py"
+         "::test_prompt_and_readonly_block_agree_on_collective_reference_and_verbatim_quote",),
+        "删掉多对象唯一定语约束＝第 6 镜式“both bowls rise”自相矛盾无提示词可依——"
+        "「逐镜写词必须点名单对象、锁定否定不得并入合称」这条守卫必须咬住（#455）",
     ),
     Mutation(
         "material_hard_limit_widened_to_official_nine",

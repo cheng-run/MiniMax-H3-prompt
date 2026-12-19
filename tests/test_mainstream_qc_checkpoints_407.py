@@ -357,6 +357,43 @@ def test_prompt_revise_rewrites_only_the_named_shot(workbench):
     assert done["status"] == "completed"
 
 
+def test_prompt_revise_semantic_self_eval_sees_rewritten_prompt(
+        workbench, monkeypatch):
+    """返工后的语义自评必须读新词（#455）：graph_state 是改词前的快照，
+    不刷新就会按旧词重报同一阻断，被点名镜改了也过不了终审。"""
+    from minimax_h3_prompt.graph import nodes as nodes_module
+
+    root, model = workbench
+    seen: list[dict[int, str]] = []
+
+    def _spy(_agents, state):
+        seen.append({int(row["number"]): str(row.get("prompt") or "")
+                     for row in (state.get("per_shot_prompts") or [])
+                     if isinstance(row, dict) and row.get("number")})
+        return {}, ()
+
+    monkeypatch.setattr(nodes_module, "_qc_semantic_scores", _spy)
+    app = create_app(sessions_root=root, runtime_config=RUNTIME)
+    with workbench_client(app) as client:
+        session_id = _create(client)
+        _advance(client, session_id)
+        approved = _resolve(client, session_id, "mainstream_shot_review",
+                            decision="approve")
+        assert approved.status_code == 202, approved.text
+        _wait_job(client, session_id, approved.json()["job_id"])
+        model.replies["per_shot_writer"] = _SHOT_TWO
+        revised = _resolve(
+            client, session_id, "mainstream_prompt_review",
+            decision="revise",
+            revisions=[{"layer": "frame",
+                        "text": "第 2 镜：收伞后抬头看灯停留半秒"}])
+        assert revised.status_code == 202, revised.text
+        _wait_job(client, session_id, revised.json()["job_id"])
+    assert seen, "返工后应调用一次语义自评"
+    assert "lowers the umbrella" in seen[-1][2], (
+        "语义自评读到的第 2 镜仍是返工前旧词：graph_state 未刷新")
+
+
 def test_lock_clause_rewrite_is_identity_break_at_prompt_gate(workbench, monkeypatch):
     """身份破裂→终审 422 的入口映射（判定层细节在 test_qc_gates_407 直钉）。
 
@@ -365,6 +402,10 @@ def test_lock_clause_rewrite_is_identity_break_at_prompt_gate(workbench, monkeyp
     stage1_state 的 POST 按会话文件里的 film_lock appearance 取锁句，往文件
     里放一份带锁句的卡，两镜正文都没有它，终审 approve 必被
     identity_break 422 拦下。注入本身的逐字由 #408 用例钉，这里不重复。
+
+    #455 后复算入口会对存量逐镜词重走 ``apply_film_lock``，正常三节头会被补齐
+    锁句而不该再拦；这里把描述节头改成非官方行，造出组装器无法定位注入点的
+    真不可自愈缺口，专门钉「仍有阻断项时终审门确实返回 422 qc_blocked」。
     """
     monkeypatch.setenv(ENV, "1")
     root, _model = workbench
@@ -387,6 +428,12 @@ def test_lock_clause_rewrite_is_identity_break_at_prompt_gate(workbench, monkeyp
                             decision="approve")
         assert approved.status_code == 202, approved.text
         _wait_job(client, session_id, approved.json()["job_id"])
+        after = json.loads(state_path.read_text(encoding="utf-8"))
+        for row in after["stage_state"]["per_shot_prompts"]:
+            row["prompt"] = row["prompt"].replace(
+                "integrated_multimodal_description:", "visual description:")
+        state_path.write_text(
+            json.dumps(after, ensure_ascii=False), encoding="utf-8")
         resp = _resolve(client, session_id, "mainstream_prompt_review",
                         decision="approve")
 

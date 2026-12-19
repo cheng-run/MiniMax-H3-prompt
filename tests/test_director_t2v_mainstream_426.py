@@ -308,11 +308,15 @@ _T2V_QC_LOCK = "她穿着米色风衣，手持黑色长柄伞。"
 def test_director_t2v_post_gate_uses_description_scope(workbench, monkeypatch):
     """真链可达（#427）：桩管线下导演台 t2v 会话的 stage1_state POST 经同一
     派生口把三段式条目集定为 t2v 段形状，查面只认画面描述节——锁句只留在声
-    音节时词终审 approve 被 identity_break 422 拦下（手法与 #407 锁句用例同
-    形：桩正文不走注入，往会话文件放带锁句的 film_lock 卡）。分流若没接线
-    （形状回落整条查面），声音节里的锁句会蒙混过关、本断言当场红。形状本身
-    由后半派生口直钉补：同一条目集同一镜头表，文生事实下定 t2v 段形状、
-    不带事实回落文本支 base 段形状（t2v 与 base 拦截结果同形，分不出身）。"""
+    音节时词终审 approve 被 identity_break 422 拦下。分流若没接线（形状回落
+    整条查面），声音节里的锁句会蒙混过关、本断言当场红。
+
+    #455 起词终审复算入口会自动给存量逐镜词补注入锁定句（见
+    ``_repair_per_shot_prompt_locks``），那会把声音节里的锁句补进描述节、
+    使本用例测不到查面分流；这里显式关掉自愈注入，锁句只留在声音节，
+    钉住「t2v 段形状的 POST 只查描述节」这一条。形状本身由后半派生口直钉
+    补：同一条目集同一镜头表，文生事实下定 t2v 段形状、不带事实回落文本支
+    base 段形状（t2v 与 base 拦截结果同形，分不出身）。"""
     monkeypatch.setenv(ENV, "1")
     root, _model = workbench
     app = create_app(sessions_root=root, runtime_config=RUNTIME)
@@ -323,19 +327,33 @@ def test_director_t2v_post_gate_uses_description_scope(workbench, monkeypatch):
         _advance_to_gate(client, session_id)
         directory = root / Path(session_id)
         session_file = directory / SESSION_FILENAME
-        disk = session_file.read_text(encoding="utf-8")
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        stage = data["stage_state"]
+        disk = json.dumps(stage, ensure_ascii=False)
         assert _T2V_QC_LOCK not in disk
-        card_json = (
-            '{"appearance": ["' + _T2V_QC_LOCK + '"], "defects": [],'
-            ' "exclusions": [], "music_intent": ""}'
-        )
-        needle = '"stage_state": {'
-        assert disk.count(needle) >= 1
-        disk = disk.replace(
-            needle, '"stage_state": {"film_lock": ' + card_json + ", ", 1)
-        session_file.write_text(disk, encoding="utf-8")
+        stage["film_lock"] = {
+            "appearance": [_T2V_QC_LOCK], "defects": [],
+            "exclusions": [], "music_intent": ""}
+        session_file.write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8")
         detail = _approve(client, session_id, "mainstream_shot_review")
         assert len(_pending(detail, "mainstream_prompt_review")) == 1, detail
+        # 镜头审批准后才产出逐镜词：先把盘面上的锁句挪到声音节，只留声音节
+        # 一份——描述节查面必拦，整条查面会放行。
+        data = json.loads(session_file.read_text(encoding="utf-8"))
+        rows = list(data["stage_state"].get("per_shot_prompts") or [])
+        assert rows, "镜头审批准后盘面应有逐镜词"
+        for row in rows:
+            prompt = str(row.get("prompt") or "").replace(_T2V_QC_LOCK, "")
+            marker = "overall_soundscape:\n"
+            assert marker in prompt, "桩逐镜词缺声音节，需同步夹具"
+            row["prompt"] = prompt.replace(
+                marker, marker + _T2V_QC_LOCK + " ", 1)
+        session_file.write_text(
+            json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        monkeypatch.setattr(
+            jobs_module.JobRunner, "_repair_per_shot_prompt_locks",
+            staticmethod(lambda state: False))
         resp = client.post(
             f"/api/v1/sessions/{session_id}/action-items/"
             f"{_pending(detail, 'mainstream_prompt_review')[0]['item_id']}/resolve",

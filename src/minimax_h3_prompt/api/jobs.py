@@ -3296,9 +3296,20 @@ class JobRunner:
                         if (_qc_session is not None
                                 and target.kind
                                 == step_machine.ACTION_MAINSTREAM_PROMPT_REVIEW):
+                            _before_prompts = list(
+                                _qc_state.get("per_shot_prompts") or [])
                             reports = self._fresh_prompt_review_reports(
                                 _qc_session, _qc_state)
                             report = reports.get(gate) or {}
+                            # 复算入口给存量逐镜词补锁句后，审批通过时必须把修复
+                            # 结果随裁定同一笔写回 state，并在本函数外层补写
+                            # shots/shot-NN.md；否则盘面仍是旧词、下次复算重复缺句
+                            # （#455：第 9 镜 ``## `` 节头漏注入现场）。
+                            if _qc_state.get(
+                                    "per_shot_prompts") != _before_prompts:
+                                stage_state = _qc_state
+                                holder["prompt_locks_repaired"] = list(
+                                    _qc_state.get("per_shot_prompts") or [])
                         blocking = [
                             i for i in (report.get("issues") or [])
                             if i.get("blocking")]
@@ -3640,6 +3651,12 @@ class JobRunner:
                         registry.record, idempotency_key,
                         fingerprint=payload, response={})
                 return None, False
+            if holder.get("prompt_locks_repaired"):
+                # 与 state 落盘分两步的只有产物文件：锁内不写盘（mutate 持有
+                # 会话锁），裁定生效后在锁外把修复后的逐镜词重写为产物（#455）。
+                await asyncio.to_thread(
+                    self._write_per_shot_artifacts, session_id, job.job_id,
+                    {"per_shot_prompts": holder["prompt_locks_repaired"]})
             self._started_at[job.job_id] = job.started_at
             await asyncio.to_thread(self._write_active_job, session_id, job.job_id, "")
             event = threading.Event()
@@ -8140,6 +8157,51 @@ class JobRunner:
         return "\n\n".join(part for part in (_render_one(g) for g in gates) if part)
 
     @staticmethod
+    def _repair_per_shot_prompt_locks(state: dict[str, Any]) -> bool:
+        """存量逐镜词重走锁定注入（#455）：旧会话在修复节头识别后无需整跑即可自愈。
+
+        写词节点的 ``apply_film_lock`` 曾因节头识别过窄漏注入（如 ``## `` 无冒号
+        节头：``_section_span`` 返回 None，组装器静默原样返回）。只在判定层放宽
+        识别而不回填已落盘的逐镜词，旧会话仍会缺锁定句、被 POST 拦死。这里按
+        镜号逐条重走同一 ``apply_film_lock(route="base", segment_index=number-1)``
+        （与写词节点、返工出口同一口径，defects 轮转与幂等性才不会漂），改动写回
+        ``state["per_shot_prompts"]`` 并返回是否有改动。坏条目原样保留，交给各自
+        落盘/校验口报错，不在修复口吞掉或造新形状。
+        """
+        from ..film_lock import FilmLockCard, apply_film_lock
+
+        rows = state.get("per_shot_prompts")
+        if not isinstance(rows, list) or not rows:
+            return False
+        card = FilmLockCard.from_state(state)
+        if card.empty:
+            return False
+        changed = False
+        repaired: list[Any] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                repaired.append(row)
+                continue
+            try:
+                number = int(row.get("number") or 0)
+            except (TypeError, ValueError):
+                number = 0
+            old = str(row.get("prompt") or "")
+            if number < 1 or not old.strip():
+                repaired.append(row)
+                continue
+            new = apply_film_lock(
+                old, card, route="base", segment_index=number - 1)
+            if new != old:
+                row = dict(row)
+                row["prompt"] = new
+                changed = True
+            repaired.append(row)
+        if changed:
+            state["per_shot_prompts"] = repaired
+        return changed
+
+    @staticmethod
     def _fresh_prompt_review_reports(
             session: Any, state: dict[str, Any]) -> dict[str, Any]:
         """按会话当前词面重算词终审两门报告（2026-12-16 旧会话自愈）。
@@ -8154,6 +8216,9 @@ class JobRunner:
         from ..film_lock import FilmLockCard
         from ..qc_gates import entry_shape_inputs, evaluate_post, evaluate_sequence
 
+        # 复算前先把存量逐镜词的锁定注入补齐（#455）：判定层按修复后的词面
+        # 求值才算自愈；调用方据 state 是否变化落盘并补写逐镜产物。
+        JobRunner._repair_per_shot_prompt_locks(state)
         reports = dict(state.get("qc_reports") or {})
         table_text = str(state.get("shot_table") or "")
         prompts = list(state.get("per_shot_prompts") or [])
@@ -8996,6 +9061,9 @@ class JobRunner:
                 state["per_shot_prompts"] = mainstream_rewrite_shots(
                     state.get("per_shot_prompts") or [], targets,
                     feedback_by_shot)
+                # 返工复算同样先补存量逐镜词锁句（#455）：未被点名镜若因旧节头
+                # 漏注入，不补齐会在这里被 POST 误拦成 identity_break。
+                self._repair_per_shot_prompt_locks(state)
                 from ..film_lock import FilmLockCard
                 from ..qc_gates import (
                     entry_shape_inputs, evaluate_post, evaluate_sequence)
@@ -9249,6 +9317,9 @@ class JobRunner:
                     existing[int(number)] = rewritten_prompt
             state["per_shot_prompts"] = [
                 existing[n] for n in sorted(existing)]
+            # 未被点名的存量镜同样重走锁定注入（#455），与 approve 复算口
+            # 同一 helper；改后的词随后由 _write_stage1_artifacts 落盘。
+            self._repair_per_shot_prompt_locks(state)
             card = FilmLockCard.from_state(state)
             reports = dict(state.get("qc_reports") or {})
             table_text = str(state.get("shot_table") or "")
@@ -9256,6 +9327,9 @@ class JobRunner:
             # 与图内 qc_post 节点的入参同一条路（图节点侧 ``_qc_semantic_scores``）。
             from ..graph.nodes import _qc_semantic_scores
 
+            # 语义自评必须读返工后的逐镜词（#455）：graph_state 是进入循环前的
+            # 快照，不刷新它，被点名镜改完自评仍按旧词报阻断，返工等于白跑。
+            graph_state["per_shot_prompts"] = state["per_shot_prompts"]
             sem_scores, sem_blocking = _qc_semantic_scores(agents, graph_state)
             # 真实续段与图节点同一派生口（#420）：形状与时长现推，节点层不拼
             # 第二份 mode 口径。
