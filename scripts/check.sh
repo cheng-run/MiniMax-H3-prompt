@@ -281,6 +281,14 @@ FAST_TESTS=(
   # 真实/桩路径只换点名根文件、单帧变体拒绝另一帧、失败保留原根词与逐镜词——端到端
   # 用例约数秒（假模型/假管线），漏挂则导演台根帧词入口回退只能在实跑时撞见。
   tests/test_root_frame_prompt_revision_452.py
+  # 单帧重出反馈进帧节点（#454）：真实 base FL2VA 现场触发语句走真图真落盘，钉住
+  # 帧节点请求逐字带本轮修订、只换一帧与定向台账 active_revisions——端到端约秒级，
+  # 漏挂则反馈丢失只能等真实验收才露头（#370 同族）。
+  tests/test_single_frame_redo_feedback_454.py
+  # 混形状逐镜词身份破裂误报（#454）：真实 director i2v 首轮现场数据（3341 字节
+  # shot1 + 真 shot2/3 + 24 条锁定句）纯函数毫秒级守卫——混形状逐条按自身形状
+  # 取锁定范围、在场句不误报、缺句仍拦与段条目不放宽（#370 同族）。
+  tests/test_mixed_shape_identity_break_454.py
   # verify-workbench helper 证据轮次命名（retro 2026-12-17）：同名证据换 -r2/-r3
   # 不覆盖前一轮——纯函数毫秒级守卫，漏挂则旧证据被覆盖的老缺陷只能靠实跑撞见。
   tests/test_verify_workbench_helper.py

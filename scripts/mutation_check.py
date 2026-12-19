@@ -4019,7 +4019,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 「锁定句只查正文节」这条守卫当场红（#424 立样板；验收修正后查面
         # 改认组装器注入口节 detailed_description，反面用例为锁句只在定义节、须红）。
         "src/minimax_h3_prompt/qc_gates.py",
-        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
+        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(row_shape)\n"
         "            check_text = scope_fn(text) if scope_fn is not None else text",
         "            check_text = text  # 变异：查面退回整条（#424/#420/#427）",
         ("tests/test_qc_gates_407.py"
@@ -4033,7 +4033,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 「锁定句只查描述节」这条守卫当场红（#420）。锚与 #424 变异同一行：
         # 改查面入口一份既红两处，新增段形状的查面一并被这条钉住。
         "src/minimax_h3_prompt/qc_gates.py",
-        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
+        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(row_shape)\n"
         "            check_text = scope_fn(text) if scope_fn is not None else text",
         "            check_text = text  # 变异：查面退回整条（#420）",
         ("tests/test_qc_gates_407.py"
@@ -4066,13 +4066,33 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 文生段条目查面被改成整条：声音节复读锁定句也会放行——
         # 「锁定句只查画面描述节」这条守卫当场红（#427）。
         "src/minimax_h3_prompt/qc_gates.py",
-        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)\n"
+        "            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(row_shape)\n"
         "            check_text = scope_fn(text) if scope_fn is not None else text",
         "            check_text = text  # 变异：查面退回整条（#427）",
         ("tests/test_qc_gates_407.py"
          "::test_t2v_segment_lock_clause_must_be_in_description_section",),
         "查面退回整条＝声音节复读锁定句蒙混过关、画面描述被改写无人拦——"
         "「锁定句只查画面描述节」这条守卫必须咬住（#427）",
+    ),
+    Mutation(
+        "qc_mixed_shape_rows_share_group_scope",
+        # 混形状条目查面仍按整组形状套用（#454 修复前形态）：真实验收 director i2v
+        # 首轮第 1 镜是 Markdown ``## `` 节头（shot 形状）、第 2/3 镜是冒号三字段
+        # （base_segment 形状），整组套 base_segment 后第 1 镜切不出节返回空串、
+        # 字面在场的锁定句被误报 identity_break——混形状回归用例当场红。
+        "src/minimax_h3_prompt/qc_gates.py",
+        "        row_shape = entry_shape\n"
+        "        if entry_shape in SEGMENT_ENTRY_SHAPES:\n"
+        "            row_shape = resolve_entry_shape(text)\n",
+        "        row_shape = entry_shape  # 变异：整组套首个段形状（#454）\n"
+        "        if False:\n"
+        "            row_shape = resolve_entry_shape(text)\n",
+        ("tests/test_mixed_shape_identity_break_454.py"
+         "::test_real_first_round_mixed_shapes_no_false_identity_break_on_present_clause",
+         "tests/test_mixed_shape_identity_break_454.py"
+         "::test_mixed_shape_with_all_clauses_completed_passes_post"),
+        "整组套首个段形状＝混形状里 shot 条目被当 base 切空查面、在场锁句误报破裂——"
+        "「每条按自身形状取锁定范围」这条守卫必须咬住（#454）",
     ),
     Mutation(
         "qc_t2v_segment_tiers_detach",
@@ -4779,6 +4799,33 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_prompt_review_single_frame_redo_replaces_only_last_frame",),
         "决议侧单帧档位被吞＝续段无从分流单帧重出——"
         "「单帧经 holder 交续段」这条守卫必须咬住（#422）",
+    ),
+    Mutation(
+        "frame_redo_round_revisions_not_injected",
+        # 单帧重出分支不把本轮修订写进帧节点入参（#454 修复前形态）：真实验收
+        # 「首帧重出：…」revise 后根帧词与上一轮逐字节相同，帧节点请求里没有
+        # 用户意见——真实触发语句回归用例在请求断言处当场红。
+        "src/minimax_h3_prompt/api/jobs.py",
+        "            for _rev_ms in (revisions or []):\n"
+        "                _rev_text_ms = str(_rev_ms.get(\"text\") or \"\").strip()\n"
+        "                if not _rev_text_ms:\n"
+        "                    continue\n"
+        "                round_revisions_ms.append(_record_revision_ms(\n"
+        "                    updated_ms,\n"
+        "                    layer=str(_rev_ms.get(\"layer\") or _FRAME_LAYER_MS),\n"
+        "                    text=_rev_text_ms))\n",
+        "            for _rev_ms in ():  # 变异：本轮修订不进帧节点（#454）\n"
+        "                _rev_text_ms = str(_rev_ms.get(\"text\") or \"\").strip()\n"
+        "                if not _rev_text_ms:\n"
+        "                    continue\n"
+        "                round_revisions_ms.append(_record_revision_ms(\n"
+        "                    updated_ms,\n"
+        "                    layer=str(_rev_ms.get(\"layer\") or _FRAME_LAYER_MS),\n"
+        "                    text=_rev_text_ms))\n",
+        ("tests/test_single_frame_redo_feedback_454.py"
+         "::test_first_frame_redo_feedback_reaches_frame_node_request",),
+        "本轮修订不进帧节点＝单帧重出请求里没有用户修改意见、根帧词原地重掷——"
+        "「单帧重出反馈必达帧节点」这条守卫必须咬住（#454）",
     ),
     Mutation(
         "root_frame_redo_frames_reads_placeholder",

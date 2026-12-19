@@ -782,12 +782,21 @@ def evaluate_post(table: str, prompts: list[dict],
                 issues.append(QCIssue(
                     CODE_FRAME_ANCHOR, number,
                     f"第 {number} 镜（{frame_variant}）帧锚行不合规：{anchor_problem}"))
+        # 混形状（#454）：整组形状只用于长度档与「这组含段条目」的判断，不能给
+        # 每一条套同一查面——真实验收 director i2v 首轮第 1 镜是 Markdown ``## ``
+        # 节头（resolve_entry_shape 判 shot），第 2/3 镜是冒号三字段（判
+        # base_segment）；整组套 base_segment 后 ``_base_segment_lock_scope(shot1)``
+        # 切不出节返回空串，字面就在正文里的锁定句被误报 identity_break。
+        # 仅在整组已判为段形状时逐条按自身形状取查面；整组 shot 保持既有整条行为。
+        row_shape = entry_shape
+        if entry_shape in SEGMENT_ENTRY_SHAPES:
+            row_shape = resolve_entry_shape(text)
         for clause in lock_clauses:
             # 锁定句查面按条目形状分流（#424/#420/#427）：段条目只查各自定义节
             # （``_LOCK_SCOPE_BY_SHAPE`` 一份映射），正文别节出现不算引用；
             # shot 查整条（既有行为）。查面只此一份声明，节点层不许按 mode
             # 另拼一份。
-            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(entry_shape)
+            scope_fn = _LOCK_SCOPE_BY_SHAPE.get(row_shape)
             check_text = scope_fn(text) if scope_fn is not None else text
             if clause and clause not in check_text:
                 issues.append(QCIssue(

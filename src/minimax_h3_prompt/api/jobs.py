@@ -8706,6 +8706,7 @@ class JobRunner:
         frame_name: str, fresh_bundle: Any,
         feedback_text: str, base_used: bool,
         round_index_override: int | None = None,
+        active_revisions_override: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """单帧定向重出合并口（#422）：合并、断言另一帧逐字节未动、落台账。
 
@@ -8747,10 +8748,17 @@ class JobRunner:
 
         round_index = (round_index_override if round_index_override is not None
                        else next_round(state))
+        # 台账活动的修订清单默认取 state 里的整片清单；主流单帧重出（#454）不走
+        # 整片清单（#407 排除口径，避免污染后续无关唤醒），由调用方把本轮意见
+        # 作为 override 传进来只记台账——否则真实验收里该轮 active_revisions 恒为 []。
+        recorded_active = (
+            active_revisions_override
+            if active_revisions_override is not None
+            else active_revisions(state))
         log_frame_round(
             directory, round_index=round_index, layer=LAYER_FRAME,
             feedback_this_round=feedback_text,
-            active_revisions=active_revisions(state),
+            active_revisions=recorded_active,
             bundle=merged_dict, base_used=base_used)
         return state
 
@@ -9137,6 +9145,13 @@ class JobRunner:
             from ..user_revisions import (
                 FRAME_REVOKED_KEY as _FRAME_REVOKED_MS,
             )
+            from ..user_revisions import LAYER_FRAME as _FRAME_LAYER_MS
+            from ..user_revisions import (
+                active_revisions as _active_revisions_ms,
+            )
+            from ..user_revisions import (
+                record_user_revision as _record_revision_ms,
+            )
             from ..user_revisions import (
                 render_baseline_block as _render_baseline_ms,
             )
@@ -9147,6 +9162,23 @@ class JobRunner:
                 _fagents_ms, _fmodel_ms, brief, self.config)
             updated_ms = dict(state)
             updated_ms["brief"] = brief
+            # 本轮修订进帧节点上下文（#454）：帧节点靠
+            # ``render_revision_block(pending_revisions(state))`` 取用户修订块。
+            # 真实 base FL2VA 现场「首帧重出：…」revise 后根帧词与上一轮逐字节
+            # 相同，因为这里只注入了基线、没把本轮意见写进 updated_ms。写进
+            # 浅拷贝 updated_ms 而不写回持久化 state：与 ``_decide`` 有意把主流
+            # 检查点排除在整片 user_revisions 清单外（#407：定向意见不得污染
+            # 后续无关唤醒/段写段）同一纪律——意见只喂本轮节点，随后由
+            # ``_apply_single_frame_rerun`` 只记入定向台账。
+            round_revisions_ms: list[dict[str, Any]] = []
+            for _rev_ms in (revisions or []):
+                _rev_text_ms = str(_rev_ms.get("text") or "").strip()
+                if not _rev_text_ms:
+                    continue
+                round_revisions_ms.append(_record_revision_ms(
+                    updated_ms,
+                    layer=str(_rev_ms.get("layer") or _FRAME_LAYER_MS),
+                    text=_rev_text_ms))
             baseline_ms = _render_baseline_ms(state.get("fl2va_prompt_bundle"))
             if baseline_ms:
                 updated_ms[_FRAME_BASELINE_MS] = baseline_ms
@@ -9181,7 +9213,11 @@ class JobRunner:
             state = self._apply_single_frame_rerun(
                 directory, state, frame_name=frame_redo,
                 fresh_bundle=fresh_bundle_ms,
-                feedback_text=feedback_text_ms, base_used=base_used_ms)
+                feedback_text=feedback_text_ms, base_used=base_used_ms,
+                # 台账记本轮意见只走 override（#454），不把定向意见塞进整片
+                # state["user_revisions"]——与 #407 排除口径不打架。
+                active_revisions_override=[
+                    *_active_revisions_ms(state), *round_revisions_ms])
         else:
             # 定向返工：只重写被点名镜（或未点名时整表），其余条目原样保留。
             existing = {
