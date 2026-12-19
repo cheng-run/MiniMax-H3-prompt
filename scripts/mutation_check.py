@@ -5072,6 +5072,27 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「官方段提示词里凡 [Shot N] 都是结构标记」这条守卫必须咬住（2026-12-17）",
     ),
     Mutation(
+        "legacy_wizard_retirement_notice_off",
+        # 旧终端向导的退役提示被摘掉＝向导重新冒充现行入口（#447）。
+        "src/minimax_h3_prompt/main.py",
+        "    _print_retirement_notice()\n"
+        "\n"
+        '    if args.command == "create-video":',
+        "    pass  # 变异：退役提示不打了（#447）\n"
+        "\n"
+        '    if args.command == "create-video":',
+        ("tests/test_legacy_wizard_retirement_447.py"
+         "::test_brief_dry_run_prints_retirement_notice_and_keeps_semantics",
+         "tests/test_legacy_wizard_retirement_447.py"
+         "::test_no_args_wizard_entry_prints_notice_before_handoff",
+         "tests/test_legacy_wizard_retirement_447.py"
+         "::test_subcommand_entry_prints_notice_and_keeps_semantics",
+         "tests/test_legacy_wizard_retirement_447.py"
+         "::test_machine_readable_json_stdout_stays_clean_with_notice_on_stderr"),
+        "退役提示被删除＝旧终端向导启动面不再说破「只作历史、现行入口是工作台」、"
+        "重新冒充现行流程——「启动时输出退役提示」这条守卫必须咬住（#447）",
+    ),
+    Mutation(
         "verify_helper_evidence_stem_overwrites_previous_round",
         # 同名证据不换轮次后缀＝同一审查卡第二轮覆盖第一轮 before/after（实跑缺陷）。
         ".cursor/skills/verify-workbench/scripts/wb_verify.py",

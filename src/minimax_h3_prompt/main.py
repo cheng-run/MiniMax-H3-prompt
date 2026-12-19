@@ -1,6 +1,8 @@
-"""由 ``launch.py`` 调用的 CLI 实现；项目唯一启动入口是 ``uv run launch.py``。
+"""由 ``launch.py`` 调用的旧终端 CLI 实现（已退役，#447）。
 
-``main()`` 保留为内部可测试函数，不作为独立命令注册。
+``main()`` 保留为内部可测试函数，不作为独立命令注册；现行入口是 Web 工作台
+（``scripts/start_web.py`` / ``start_web.cmd``），本链只作历史兼容保留，
+启动时由 ``_print_retirement_notice`` 当面说破。
 
 资产库（Assets 主题 / 项目文档 / Workflow Profile / 分段执行闭环）已整体移除，
 本 CLI 只保留面向用户的统一链向导与 brief 快路径，以及 generate-prompts 入口。
@@ -488,6 +490,26 @@ def _run_preflight(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_retirement_notice() -> None:
+    """旧终端向导退役提示（#447，spec #437「旧脚本、测试与前端残留」节）。
+
+    为什么只打提示、不切断行为：#437 明说「不物理删除旧终端向导代码；
+    是否删除另行评估」，现行入口已是工作台——定位降格靠启动时这句话说破，
+    因为脚本/排障残留入口还要能用；返回值、落盘与退出码一律照旧，本函数
+    不参与任何分支语义。
+
+    为什么走 stderr 而不是 stdout：``ledger --json`` 与 ``generate-prompts
+    --dry-run`` 的 stdout 是契约面（脚本整份取走、``_run_cli`` 产出处明写
+    「stdout 要能整份取走」），提示若混进 stdout，下游 ``json.loads`` 撞上
+    「[提示]」当场崩（#447 实测 ``test_ledger_cli`` 的 JSON 用例即因此红）；
+    退役公告本就是给人看的附注，与终端并显、又不污染机器可读分支。
+    """
+    print("[提示] 旧终端向导（launch.py）只作历史兼容入口，现行入口是 Web 工作台：",
+          file=sys.stderr)
+    print("       请用 scripts/start_web.py 或根目录 start_web.cmd 启动（本链行为不变）。",
+          file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     """进程入口：顶层异常边界（体检 P2-6，2026-11-02）。
 
@@ -530,6 +552,9 @@ def _record_fatal(exc: BaseException) -> None:
 
 def _dispatch(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # 退役提示挂在解析之后、任何分支分派之前（#447）：无参向导 / --brief /
+    # 子命令三面共用这一个启动面，「哪条入口没提示」靠位置而不是逐个分支补。
+    _print_retirement_notice()
 
     if args.command == "create-video":
         return _run_create_video(args)

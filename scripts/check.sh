@@ -271,6 +271,9 @@ FAST_TESTS=(
   # verify-workbench helper 证据轮次命名（retro 2026-12-17）：同名证据换 -r2/-r3
   # 不覆盖前一轮——纯函数毫秒级守卫，漏挂则旧证据被覆盖的老缺陷只能靠实跑撞见。
   tests/test_verify_workbench_helper.py
+  # 旧终端向导退役提示（#447）：无参向导 / --brief / 子命令三面启动 stdout 冒烟+
+  # 退役提示变异专属用例所在文件——毫秒级，漏挂则提示被删只能在全量才露头（#370 同族）。
+  tests/test_legacy_wizard_retirement_447.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。
