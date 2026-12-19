@@ -673,6 +673,27 @@ MUTATIONS: tuple[Mutation, ...] = (
         "引用未入库的 docs 路径＝干净检出丢掉证据（#157 复审）",
     ),
     Mutation(
+        "history_banner_mark_ignored",
+        "tests/test_history_banner_guard.py",
+        'BANNER_MARK = "历史快照，不代表现行流程"',
+        'BANNER_MARK = "历史快照，不存在横幅标记"',
+        ("tests/test_history_banner_guard.py"
+         "::test_history_docs_carry_boundary_banner",),
+        "横幅机读标记改错＝守卫永远找不到横幅、要么全红要么被下一步放宽成"
+        "恒真——#438 横幅守卫必须咬住标记本身",
+    ),
+    Mutation(
+        "history_draft_reference_reintroduced",
+        "src/minimax_h3_prompt/tools/frame_match.py",
+        '"""帧数 / fps / 宽高 / 时长。读不到时返回空 dict。"""',
+        '"""帧数 / fps / 宽高 / 时长。见 docs/design/pipeline'
+        '-current-2026-12-13.md。读不到时返回空 dict。"""',
+        ("tests/test_history_banner_guard.py"
+         "::test_deleted_pipeline_draft_has_no_residual_reference",),
+        "已删伪现行底稿的路径重新出现在源码里＝断链复活，"
+        "#438 的残留引用守卫必须当场红",
+    ),
+    Mutation(
         "sidecar_merge_dropped",
         "src/minimax_h3_prompt/director/frame_meta.py",
         "    merged: dict[str, object] = dict(read_frame_meta(prompt_path) or {})",

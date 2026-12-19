@@ -1,5 +1,7 @@
 # GitHub 高星 AI 视频/生图提示词仓库普查
 
+> **历史快照，不代表现行流程**：本文记录成文当时的设计/调研/交接结论，其中代码名、流程与口径可能已被后续变更取代；现行口径以 CONTEXT.md 与 docs/agents/workbench.md 为准，不以本文为依据。
+
 调研日期：**2026-09-26**（所有 star 数均为**截至 2026-09-26 经 GitHub search API 读取**；star 会变，引用时务必带上这个日期）
 调研目的：按星数普查 AI 视频生成提示词 / 提示词模板类仓库，找出对本仓（MiniMax H3 视频提示词 + Flux.2/Z-Image 生图提示词）**真正可用**的东西。
 方法：`gh`（v2.101.0，已在 PATH）与 GitHub search API，`sort=stars&order=desc&per_page=30`；JSON 先过 python 只抽 `full_name` / `stargazers_count` / `description` / `pushed_at` 四字段再打印；README 只 grep 结构与关键词窗口。

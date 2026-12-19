@@ -104,6 +104,9 @@ FAST_TESTS=(
   # 手工扫查出 15 处——`ui/menu.py` 删了还被 6 处记忆引用、`tools/flicker_metric.py`
   # 实际在 `scripts/`。这类规则不报错，只是悄悄变成噪音，所以做成秒级守卫。
   tests/test_dangling_refs_guard.py
+  # 历史文档边界横幅与伪现行底稿删除（#438）：三类日期文档缺横幅即红，
+  # 已删底稿在任何 tracked 文本里复活引用即红——都是读文件断言的秒级守卫。
+  tests/test_history_banner_guard.py
   tests/test_path_root_guard.py
   tests/test_wizard_size.py
   tests/test_spike_exe.py

@@ -1,5 +1,7 @@
 # D5-1 打包 spike：Python 3.14 + PyInstaller + pywebview（#236）
 
+> **历史快照，不代表现行流程**：本文记录成文当时的设计/调研/交接结论，其中代码名、流程与口径可能已被后续变更取代；现行口径以 CONTEXT.md 与 docs/agents/workbench.md 为准，不以本文为依据。
+
 > 结论先行：**三条全部成立**（2026-11-12 本机实测）。pywebview 能在 Python 3.14 上建
 > WebView2 窗口，PyInstaller 能产出脱离本机 Python 的 onedir EXE，Playwright 能用
 > `connect_over_cdp` 连上**打包后的**真实窗口。D5 后续票按「桌面外壳」推进，**不降级**。

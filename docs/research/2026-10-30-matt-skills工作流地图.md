@@ -1,5 +1,7 @@
 # matt skills 工作流地图（本机 41 个 skill 的分工与实测调用画像）
 
+> **历史快照，不代表现行流程**：本文记录成文当时的设计/调研/交接结论，其中代码名、流程与口径可能已被后续变更取代；现行口径以 CONTEXT.md 与 docs/agents/workbench.md 为准，不以本文为依据。
+
 日期：2026-10-30
 状态：**只读勘察**——读了 27 份 SKILL.md 正文、比对了上游清单、统计了本项目会话日志；**未改任何 skill、未改本仓代码**。
 依据：`~/.cc-switch/skills/`（cc-switch 管理，symlink 进 `~/.claude/skills/`）；上游 `github.com/mattpocock/skills`（`gh api` 取目录清单）。

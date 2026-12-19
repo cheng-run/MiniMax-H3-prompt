@@ -1,5 +1,7 @@
 # MiniMax H3 量化方案调研（AMD ROCm / RX 9070 16GB 版）
 
+> **历史快照，不代表现行流程**：本文记录成文当时的设计/调研/交接结论，其中代码名、流程与口径可能已被后续变更取代；现行口径以 CONTEXT.md 与 docs/agents/workbench.md 为准，不以本文为依据。
+
 调研日期：2026-09-24
 目标硬件：**AMD Radeon RX 9070（RDNA4 / gfx1201），16 GB VRAM，Windows 11，32 GB 系统 RAM**
 ComfyUI v0.31.0，启动参数 `--enable-dynamic-vram --disable-pinned-memory --fast-disk`
