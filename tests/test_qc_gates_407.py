@@ -671,6 +671,54 @@ def test_pose_words_count_as_action_in_pre_and_post():
     assert qc_gates.has_action_text(pose_only) is True
 
 
+def test_camera_motion_counts_as_action_and_static_compounds_do_not():
+    """2026-12-19 实跑误报回归：运镜词算「这一镜在动什么」，静态合成词不算动作。
+
+    卜算子第 4 镜只有「机位以 Pan Right…摇向江尾阔水…进入画面」一项运动，
+    旧裸子串词表漏掉全部运镜词、把它判成静态阻断；反过来「机位保持 Static
+    Shot」里的「持」被单字词表命中，真静态句反被当成有动作。两条都要钉死，
+    另一头——真静态无动态句仍要判 False，防止运镜/动态词表放宽成永真。
+    """
+    # 真实第 4 镜行（现场原文）：Pan Right + 摇向/进入画面，必须放行。
+    shot4 = (
+        "[Shot 4] 远景（wide shot），构图：leading lines + negative space；"
+        "长江尾阔水浓雾，水面宽、水色更沉，远岸一扇暗木格窗，中远水面一至两片"
+        "低对比远帆，近岸浅水缺口；岸边一个深青长衫、深青布巾裹髻的远影，"
+        "脸不可辨；晨雾最重，水面灰白，冷青灰，无暖色；声音：低沉江声，"
+        "女声旁白「君住长江尾」。揭示：两人不共时空，只共用同一条水。\n"
+        "**机位运动**：机位以 Pan Right 大幅慢速从无岸水面延展摇向江尾阔水，"
+        "远帆、暗窗与远影依次进入画面。\n"
+        "**时长与切点**：At 00:13.000，5s（至 00:18.000）\n"
+    )
+    assert qc_gates.evaluate_pre(shot4).blocked is False
+    assert qc_gates.has_action_text("The camera pushes in with small amplitude.") is True
+    assert qc_gates.has_action_text("The camera pans right, revealing the doorway.") is True
+    assert qc_gates.has_action_text("机位以 Push In 小幅慢速向她的脸靠近。") is True
+    # 官方白名单派生（真源表行）：Static Shot / POV 是静止口径与视角，不算运动。
+    assert "Pan Right" in qc_gates.CAMERA_MOTION_TERMS
+    assert "Static Shot" not in qc_gates.CAMERA_MOTION_TERMS
+    assert "POV" not in qc_gates.CAMERA_MOTION_TERMS
+    # 反例一：静态机位且无任何画面内动态——「保持」不能把「持」算成动作。
+    assert qc_gates.has_action_text(
+        "机位保持 Static Shot，画面构图对称，青灰冷色。") is False
+    # 反例二：静态机位但有画面内动态（水纹/雾缓慢移动）——这是合法写法。
+    assert qc_gates.has_action_text(
+        "机位保持 Static Shot，画面内只有水纹与雾层缓慢移动。") is True
+
+
+def test_storyboard_prompt_states_shot_motion_requirement():
+    """产出端必须知道动作判据（2026-12-19）：分镜提示词没写「每镜写清在动什么」，
+    模型只写静态陈设就被 QC 反复拦下。判据与产出端同一口径，缺这条当场红。"""
+    from pathlib import Path
+
+    import minimax_h3_prompt
+
+    prompt = (Path(minimax_h3_prompt.__file__).parent
+              / "prompts" / "storyboard.md").read_text(encoding="utf-8")
+    assert "每镜必须写清「这一镜在动什么」" in prompt
+    assert "Static Shot" in prompt
+
+
 def test_resolve_entry_shape_derives_from_official_headers():
     """形状从条目文本派生（#420）：六节齐→ref_segment、三节齐→base_segment、
     都缺→shot。主流逐镜词本就是官方三段式（``_GOOD_SHOT_ONE``）——派生出

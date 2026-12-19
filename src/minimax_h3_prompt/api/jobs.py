@@ -3277,6 +3277,18 @@ class JobRunner:
                         if revisions:
                             raise FrameInvalid(
                                 "检查点通过不接受 revisions：要改请选 revise。")
+                        # 镜头审与词终审同一口径（2026-12-19 重做动作判据后补）：
+                        # 批准前按当前镜头表现算 PRE，不读落盘旧报告——判定代码
+                        # 修好后，旧会话盘面仍存着旧规则报出的 missing_action，
+                        # 只读旧报告等于让过期误报永久拦死已经合法的会话。
+                        if (_qc_session is not None
+                                and target.kind
+                                == step_machine.ACTION_MAINSTREAM_SHOT_REVIEW):
+                            _record_fresh_pre_report(
+                                _qc_state,
+                                str(_qc_state.get("shot_table") or ""))
+                            reports = dict(_qc_state.get("qc_reports") or {})
+                            report = reports.get(gate) or {}
                         # 词终审判定按**当前**词面重算 POST/SEQUENCE，不读历史
                         # qc_reports 快照：判定代码修过（如 2026-12-16 终态/
                         # 序列误报收窄）后，旧会话盘面仍存着旧规则落下的阻断项；

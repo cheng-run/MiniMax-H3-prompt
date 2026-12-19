@@ -105,9 +105,17 @@ FACE_RISK_WORDS: tuple[str, ...] = (
 # 静态描述当不了「这一镜在动」——ADR 0045 的「动作缺失」阻断项。词表取
 # 中英双语的常见运动动词（与 ``h3-guard-lexicon-language-coupling`` 同一条
 # 纪律：词侧必须双语，否则中文路径整类误判）。
+# 2026-12-19 第三次实跑误报后重做（卜算子第 4 镜「Pan Right…摇向…进入画面」
+# 被判静态；旧判据是裸子串，既漏运镜词又被「保持」里的「持」误命中）：
+# 补常用接触动词，并把匹配改成词边界＋剥静态合成词（见 ``has_action_text``）。
 _ACTION_WORDS: tuple[str, ...] = (
     "走", "跑", "抬", "落", "推", "拉", "转身", "回头", "低头", "伸手", "握",
     "递", "开门", "关门", "坐下", "起身", "站起", "停下", "望向", "看向",
+    # 2026-12-19 卜算子实跑第 8 镜「站在门前…伸向灯芯但停在半空」：旧表漏了
+    # 站/伸/停/悬的常用双字形，只能靠「保持」里的「持」误命中放行。
+    "站在", "站着", "站定", "伸向", "伸出", "探向", "探入", "停在", "停住",
+    "悬停", "微张", "张开", "垂落", "掏出", "取出", "放入", "交给", "接过",
+    "拿起", "端起", "倒入", "饮下", "俯下", "弯下",
     "walks", "walk", "runs", "lifts", "lowers", "pushes", "pulls", "turns",
     "looks", "reaches", "opens", "closes", "sits", "stands", "stops",
     "crossing", "moving", "approaches", "retreats",
@@ -130,7 +138,99 @@ _POSE_ACTION_WORDS: tuple[str, ...] = (
     "points at",
 )
 
-ACTION_WORDS: tuple[str, ...] = _ACTION_WORDS + _POSE_ACTION_WORDS
+# 静态机位下的画面内动态（2026-12-19 重做）：机位保持 Static Shot 时，水纹、
+# 雾、雨、灯、光的变化同样是「这一镜在动什么」。旧表只认人体动作，模型写
+# 「水纹与雾层缓慢移动」竟靠「保持」里的「持」误命中才放行；这里补双字动态词，
+# 不用单字（单字「落/走」会落进「角落/走廊」这类静态合成词，误命中面太大）。
+_INFRAME_MOTION_WORDS: tuple[str, ...] = (
+    "移动", "流动", "漂移", "飘动", "晃动", "摇曳", "闪烁", "起伏", "漫过",
+    "掠过", "滑过", "滚动", "翻涌", "荡漾", "涌动", "滴落", "飘落", "散开",
+    "聚集", "变幻", "变化", "亮起", "熄灭",
+    "flowing", "drifting", "flickering", "swaying", "rippling",
+    "shimmering", "billowing", "falling", "floating",
+)
+
+# 运镜词表（2026-12-19 重做）：从视频半真源的「官方白名单」表行派生，不手抄
+# 第二份——真源增删运镜词时这里自动跟随。Static Shot 是静止口径、POV 是视角
+# 不是运镜，两者不进「在动」词。为何必须算：storyboard.md 铁律「只有距离或
+# 轻微角度不同时改用机位运动完成」，镜头表把机位运动单列一行；第 4 镜
+# 「Pan Right…摇向…进入画面」被旧表整个漏掉才判成静态阻断。
+_CAMERA_MOTION_ZH_WORDS: tuple[str, ...] = (
+    "推近", "推拉", "拉远", "拉近", "摇向", "横摇", "纵摇", "平摇", "摇镜",
+    "平移", "横移", "升降", "环绕", "跟拍", "俯仰", "滚转", "抖动", "变焦",
+    "焦点转移",
+)
+# 英文屈折词干：白名单写原形（Push In），自然句常写 pushes in / pans right /
+# pulling back——只认原形会把「The camera pushes in…」整类漏掉。
+_CAMERA_VERB_STEMS: dict[str, str] = {
+    "push": r"push(?:es|ing)?",
+    "pull": r"pull(?:s|ing)?",
+    "pan": r"pan(?:s|ning|ned)?",
+    "truck": r"truck(?:s|ing)?",
+    "tilt": r"tilt(?:s|ing)?",
+    "pedestal": r"pedestal(?:s|ing)?",
+    "zoom": r"zoom(?:s|ing)?",
+    "arc": r"arc(?:s|ing)?",
+    "track": r"track(?:s|ing)?",
+    "shake": r"shak(?:e|es|ing)",
+    "roll": r"roll(?:s|ing)?",
+}
+
+
+def _official_camera_motion_terms() -> tuple[str, ...]:
+    """从 ``film-language-video.md`` 的官方白名单表行派生英文运镜词（唯一真源）。"""
+    from .film_language import video_source_text
+
+    row = next((line for line in video_source_text().splitlines()
+                if line.startswith("| 运动类型 |")), "")
+    terms: list[str] = []
+    for cell in re.findall(r"`([^`]+)`", row):
+        for term in cell.split(" / "):
+            term = term.strip()
+            if term and term not in ("Static Shot", "POV"):
+                terms.append(term)
+    return tuple(terms)
+
+
+def _camera_term_pattern(term: str) -> str:
+    lowered = term.lower()
+    verb, _, rest = lowered.partition(" ")
+    stem = _CAMERA_VERB_STEMS.get(verb, re.escape(verb))
+    if not rest:
+        return rf"\b{stem}\b"
+    if verb in ("shake", "roll"):
+        # 官方名带幅度/方向词（Shake Slightly / Roll Clockwise），自然句常省
+        return rf"\b{stem}\b"
+    if rest == "shot":
+        # Arc Shot / Tracking Shot：真源示范句写 arcs around / tracks her
+        return (rf"\b{stem}\s+(?:shot|around|over|above|to|across|behind"
+                rf"|from|the|her|him|them)\b")
+    if rest == "out":
+        # Pull Out 的自然句也写 pulling back（真源示范句原话）
+        return rf"\b{stem}\s+(?:out|back)\b"
+    return rf"\b{stem}\s+{re.escape(rest)}\b"
+
+
+CAMERA_MOTION_TERMS: tuple[str, ...] = _official_camera_motion_terms()
+_CAMERA_MOTION_RE = re.compile("|".join(
+    [*(_camera_term_pattern(term) for term in CAMERA_MOTION_TERMS),
+     *(re.escape(word) for word in _CAMERA_MOTION_ZH_WORDS)]),
+    re.IGNORECASE,
+)
+ACTION_WORDS: tuple[str, ...] = (
+    _ACTION_WORDS + _POSE_ACTION_WORDS + _INFRAME_MOTION_WORDS)
+# 英文按词边界匹配并容许常见屈折后缀；中文走子串但先剥静态合成词——旧裸子串
+# 让「保持」里的「持」把整镜判成有动作（实跑现场，见 has_action_text）。
+_ASCII_ACTION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"(?<![a-z]){re.escape(word)}(?:s|es|ed|d|ing)?(?![a-z])")
+    for word in ACTION_WORDS if word.isascii())
+_ZH_ACTION_WORDS: tuple[str, ...] = tuple(
+    word for word in ACTION_WORDS if not word.isascii())
+_NON_ACTION_COMPOUNDS: tuple[str, ...] = (
+    "保持", "维持", "主持", "支持", "坚持", "持续", "秉持", "把持",
+    "角落", "段落", "部落", "坐落", "走廊", "跑道",
+    "推敲", "推测", "推理", "推荐", "拉链",
+)
 
 # 终态信号：一镜词若声明「未完待续」类开口结尾（未完待续/to be continued），
 # 最后一镜的终态就是错的——终态不对阻断项。只认明确指向故事未完结的措辞本身：
@@ -569,13 +669,22 @@ def _has_action(text: str) -> bool:
 
 
 def has_action_text(text: str) -> bool:
-    """这一段文本是否带动作信号（公开口，#420）：PRE 与 POST 共用这一个判据。
+    """这一段文本是否带动作信号（公开口，#420；2026-12-19 重做匹配方式）。
 
-    公开它是为调用层认领「位姿类词才算有动作」这项验收提供同一判据面——
-    扩表只改 ``ACTION_WORDS`` 一份，公开口跟着变。不另立第二份动作判据。
+    PRE 与 POST 共用这一处。判据三路取一：官方运镜白名单派生词（含英文屈折与
+    中文运镜词）、动作/位姿/画面内动态词表（英文按词边界容许屈折；中文先剥
+    「保持/角落」等静态合成词再子串匹配）。三路缺一，真实输出就会在
+    「Pan Right…摇向」「机位保持 Static Shot」这类常见句上两头误判。
     """
     lowered = str(text or "").lower()
-    return any(word in lowered for word in ACTION_WORDS)
+    if _CAMERA_MOTION_RE.search(lowered):
+        return True
+    stripped = lowered
+    for compound in _NON_ACTION_COMPOUNDS:
+        stripped = stripped.replace(compound, "□" * len(compound))
+    if any(word in stripped for word in _ZH_ACTION_WORDS):
+        return True
+    return any(pattern.search(stripped) for pattern in _ASCII_ACTION_PATTERNS)
 
 
 def _negated_rendered_text(prefix: str) -> bool:
