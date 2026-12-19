@@ -258,14 +258,12 @@ _LEVEL_TWO_HEADINGS: tuple[str, ...] = (
     "## 项目流程总览（先读这一节）",
     "## 进度口径（汇报用）",
     "## 视频结构与拆段",
-    "## 桥接机制",
     "## 空间关系（画面里的「谁在哪一侧」）",
     "## 设计产物与素材库",
     "## 多参生成路线（ref2va）",
     "## 起步澄清",
     "## 阶段 1 的意见与质检",
     "## 提示词字段",
-    "## 摘要与核对",
     "## 断点恢复",
     "## 调用等待与卡住",
     "## 观测与取证",
@@ -279,6 +277,7 @@ _LEVEL_TWO_HEADINGS: tuple[str, ...] = (
     "## 不迁清单（刻意不搬的导演台纪律）",
     "## 明确不做（本批记下、暂不实现）",
     "## 前端工作台",
+    "## 历史词条归档入口（#441）",
 )
 
 
@@ -316,6 +315,85 @@ def test_level_two_headings_are_pinned() -> None:
         list(_LEVEL_TWO_HEADINGS),
     )
     assert not problems, "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------
+# #441：CONTEXT 瘦身——历史词条迁出主文件，现行八路线分叉口径钉住
+# ---------------------------------------------------------------------------
+# **为什么需要新守卫**：#441 把旧圆桌 / 桥接帧 / 旧阶段 2 断点 / 旧段账等历史词条迁出
+# CONTEXT.md（迁入 ``docs/research/2026-12-18-CONTEXT-历史词条归档.md`` 并在主文件留归档
+# 入口），并修正「分叉只在阶段 1 之后」的错误概括（ref 在阶段 1 节点内早退、审查卡
+# 不同，见研究文档 Q1/Q3 与 ``docs/agents/workbench.md``）。节清单相等判据（Q20）只保证
+# 「节名集合不变」，保证不了「历史词条真的搬走了」与「错误概括真的改掉了」——后两者
+# 不钉就会静默回潮：有人再往主文件贴一条桥接帧词条、或把「统一链 / 分叉只在之后」
+# 写回总览，上面四条结构判据一个字也不会响。下面四条各自能单独变红，锚点全部取
+# **现行真源里的原文**（研究文档 Q1/Q3 与本文件迁出清单），不复刻实现算法。
+
+
+def _context_text() -> str:
+    """读 CONTEXT.md 全文（新守卫共用，报错时能直接拿来比对）。"""
+    return CONTEXT_PATH.read_text(encoding="utf-8")
+
+
+def test_historical_terms_are_moved_out_of_context() -> None:
+    """#441 迁出清单里的历史词条，必须已不在 CONTEXT.md 主文件（在归档文件里留存）。"""
+    moved = (
+        "**尾帧桥接（bridge frame）**:",
+        "**尾帧剥离（extract tail frame)**:",
+        "**锚帧来源校验（anchor provenance check）**:",
+        "**交接校验（handoff check）**:",
+        "**锚帧语义校验（anchor semantic check）**:",
+        "**末段尾帧核验（last-frame check）**:",
+        "**闸门遭遇记录（gate-log）**:",
+        "**段首末帧语义核验（segment semantic check）**:",
+        "**修改提示词（rewrite the segment prompt）**:",
+        "**按需写段（write segment on demand）**:",
+        "**段产出账（segment ledger）**:",
+        "**分段规划（segment plan）**:",
+        "**段尾钩子（end_hook）**:",
+        "**分段锚定行**:",
+        "**阶段 2 断点（stage2 checkpoint）**:",
+        "**分段续跑（segment resume）**:",
+        "**质量判据清单（quality criteria checklist）**:",
+        "**中文摘要（summary）**:",
+    )
+    text = _context_text()
+    still_present = [heading for heading in moved if heading in text]
+    assert not still_present, (
+        "这些历史词条按 #441 已迁出 CONTEXT.md 主文件（现行八路线术语与归档入口才留），"
+        "又贴回来等于旧链重新冒充现行口径：\n  " + "\n  ".join(still_present))
+    # 归档入口必须在主文件里、且归档文件真的存在（悬空入口＝读者按指针找不到东西）。
+    archive = CONTEXT_PATH.parent / "docs/research/2026-12-18-CONTEXT-历史词条归档.md"
+    assert archive.is_file(), f"归档文件不见了，主文件的归档入口悬空：{archive}"
+    assert "2026-12-18-CONTEXT-历史词条归档.md" in text, (
+        "CONTEXT.md 里必须留一条归档入口，指到迁出词条的归档文件落点")
+
+
+def test_ref_early_exit_and_review_card_difference_are_stated() -> None:
+    """ref 的「阶段 1 节点内早退」与审查卡差异必须写明（#441 修正错误概括的 AC 本体）。
+
+    旧概括是「八条路线共用统一阶段 1 链，分叉只在阶段 1 之后」——它漏了两件事：
+    ref 在 ``parallel_image_prompts`` 等节点内早退（不产逐镜词/帧词，见研究文档
+    `## 4. base 多参` 后台第 2 步），且 ref 的阶段 1 审查卡是单卡 ``stage1_review``，
+    不是主流两卡（研究文档 Q1/Q3 与「岔路总览」表）。下面逐个钉这两个事实词。
+    """
+    text = _context_text()
+    for token in ("节点内早退", "stage1_review", "审查卡"):
+        assert token in text, (
+            f"「ref 在节点内早退、审查卡不同」必须写明「{token}」——"
+            "只留「共用统一链」会让读者以为 ref 与主流两卡同路（#441）")
+
+
+def test_no_unified_chain_fork_after_stage1_claim() -> None:
+    """错误概括「共用统一阶段 1 链，分叉只在阶段 1 之后」不许再出现在 CONTEXT.md（#441）。"""
+    offenders = [
+        line
+        for line in _context_text().splitlines()
+        if "分叉只在阶段 1 之后" in line
+    ]
+    assert not offenders, (
+        "「分叉只在阶段 1 之后」是 #441 要修正的错误概括（ref 在节点内早退、"
+        "审查卡不同），又出现即回潮：\n  " + "\n  ".join(offenders[:5]))
 
 
 def test_heading_guard_reports_a_rename_and_an_addition() -> None:

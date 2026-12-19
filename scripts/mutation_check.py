@@ -620,6 +620,37 @@ MUTATIONS: tuple[Mutation, ...] = (
         "不知道它归哪一层，下一轮重新讨论一遍要不要改优先级（#335 / #349）",
     ),
     Mutation(
+        "glossary_historical_terms_reintroduced",
+        # #441：把一条已迁出的历史词条（段产出账）贴回主文件。结构判据只检查术语体，
+        # 不会发现旧链词条重新冒充现行口径，只有迁出清单守卫会红。
+        "CONTEXT.md",
+        "**总时长（total duration）**:",
+        "**段产出账（segment ledger）**:",
+        ("tests/test_context_glossary.py::test_historical_terms_are_moved_out_of_context",),
+        "历史词条重新贴回主文件＝旧段账等旧链术语再次冒充现行口径，读者按主文件"
+        "会以为旧链仍在使用（#441）",
+    ),
+    Mutation(
+        "glossary_ref_early_exit_token_dropped",
+        # #441：把总览里「ref 在节点内早退」的明确说法换掉。只留「统一链」会让读者以为
+        # ref 与主流两卡同路，正是本次要修正的错误概括。
+        "CONTEXT.md",
+        "节点内早退",
+        "阶段内跳过",
+        ("tests/test_context_glossary.py::test_ref_early_exit_and_review_card_difference_are_stated",),
+        "总览不再写明 ref 节点内早退＝「ref 与主流共用统一阶段 1 链」的旧误解回潮，"
+        "读者以为 ref 也产逐镜词/帧词、也走主流两卡（#441）",
+    ),
+    Mutation(
+        "glossary_unified_chain_fork_claim_restored",
+        # #441：把「分叉不只在阶段 1 之后」改回旧的「分叉只在阶段 1 之后」，钉住禁止句。
+        "CONTEXT.md",
+        "但分叉不只在阶段 1 之后",
+        "但分叉只在阶段 1 之后",
+        ("tests/test_context_glossary.py::test_no_unified_chain_fork_after_stage1_claim",),
+        "旧的「分叉只在阶段 1 之后」错误概括复现＝忽略 ref 节点内早退与单卡审查差异（#441）",
+    ),
+    Mutation(
         "aspect_check_inverted",
         "src/minimax_h3_prompt/director/aspect.py",
         "        exceeds=relative_delta > tolerance + _TOLERANCE_EPSILON,",
