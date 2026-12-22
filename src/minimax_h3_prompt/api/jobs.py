@@ -35,6 +35,7 @@ if TYPE_CHECKING:  # 只用于段级注入卡写入口的签名，运行时按�
 
 from .. import step_machine
 from ..brief_parser import (
+    Brief,
     is_director_mode,
     is_mainstream_brief,
     is_ref_mode,
@@ -44,6 +45,7 @@ from ..brief_parser import (
     shot_prompt_frame_variant,
 )
 from ..errors import error_code
+from ..route_capabilities import RouteCapability, route_capabilities
 from ..film_lock import FilmLockCard
 from ..kinds import KIND_AUDIO, KIND_PICTURE, KIND_VIDEO
 from ..segment_validation import segment_submission_problems
@@ -165,6 +167,31 @@ def _record_fresh_pre_report(state: dict[str, Any], table_text: str) -> None:
     reports = dict(state.get("qc_reports") or {})
     reports["pre"] = evaluate_pre(table_text).to_dict()
     state["qc_reports"] = reports
+
+
+def _director_mode_capability(mode: Any) -> RouteCapability:
+    """按导演台模式字符串取能力表描述符（#457）。
+
+    为什么不是直接比较 ``plan.mode``／``brief.director_mode`` 字面量：模式决定帧
+    变体、素材台账与段硬切等多项行为，判据散在编排层就无法随路线表一起演进；
+    这里统一合成导演台 Brief 查表，未知/None 值也走表内同一份保守回落，不另写
+    第二张模式字面量表。
+    """
+    return route_capabilities(Brief(
+        mode="director", variant="T2VA", director_mode=str(mode or "")))
+
+
+def _is_director_t2v(brief: Any) -> bool:
+    """判断导演台文生路线（#427/#457）：保留旧 ``getattr`` 容错与主流面闸。
+
+    用能力描述符全等代替裸 ``director_mode == "t2v"``：描述符身份包含模式字段，
+    未知模式走 fallback，不会因字段拼凑而误判成 t2v。
+    """
+    descriptor = _director_mode_capability(
+        getattr(brief, "director_mode", "") or "")
+    return bool(
+        is_mainstream_brief(brief)
+        and descriptor == _director_mode_capability("t2v"))
 
 
 # 长片分段循环的 job kind 与进度节点名（D6 spec §5.3）。进度事件的 stage 取
@@ -1631,9 +1658,9 @@ class JobRunner:
             if loaded is None:
                 raise RuntimeError(f"会话文件读不到：{session_id}")
             brief = loaded.brief
-            if not (is_director_mode(brief.mode)
-                    and str(brief.director_mode) == "r2v"
-                    and route_uses_asset_ledger(brief)):
+            capability = route_capabilities(brief)
+            if not (capability.post_stage1_flow == "director_stage2_pack"
+                    and capability.uses_asset_ledger):
                 raise AssetReplaceUnsupported(
                     "素材替换只对导演台 r2v 开放：只有多参路线的参考素材"
                     "是通过段内子集挂进段词与导演包的。ref 的换图在素材"
@@ -1802,10 +1829,11 @@ class JobRunner:
             if loaded is None:
                 raise RuntimeError(f"会话文件读不到：{session_id}")
             brief = loaded.brief
-            director_mode = str(brief.director_mode or "")
-            # 槽位与路线配对表只住这里一处（五档）：开场档两模式共有、终帧只 fl2v、
-            # 段尾帧只 fl2v、段首帧只 i2v——配错回 409 点名当前路线，不默默落到
-            # 别的模式的半径上（拿 fl2v 半径套 i2v 段就是越界删词）。
+            capability = route_capabilities(brief)
+            # 槽位与路线的配对从描述符事实派生（#457）：开场槽两模式共有、终帧与
+            # 段尾帧要 FL2VA 帧、段首帧要 I2VA 帧——配错回 409 点名当前路线，不默默
+            # 落到别的模式的半径上（拿 fl2v 半径套 i2v 段就是越界删词）。模式标签表
+            # 只为错误文案复现旧措辞，不参与准入比较。
             _slot_modes = {
                 "opening": ("fl2v", "i2v"),
                 "segment_tail": ("fl2v",),
@@ -1814,18 +1842,24 @@ class JobRunner:
                 _slot_modes[slot] = ("fl2v",)
             elif slot == "segment_first":
                 _slot_modes[slot] = ("i2v",)
-            if not is_director_mode(brief.mode) or director_mode not in ("fl2v", "i2v"):
+            if not capability.requires_opening_still:
                 raise ImageSwapUnsupported(
                     "换图只对导演台 fl2v（开场／段尾帧／全片终帧三档）与 i2v"
                     "（开场／段首帧两档）开放：开场首帧、段首帧图、段尾帧图与"
                     "全片终帧图是两条路线的帧槽（给图契约 ``give_images_for``），"
                     "其余模式没有可换的帧槽。"
                     f"当前是 {brief.mode}/{brief.director_mode}。")
+            slot_supported = {
+                "opening": capability.requires_opening_still,
+                "segment_tail": capability.frame_variant == "FL2VA",
+                "segment_first": capability.frame_variant == "I2VA",
+                "film_end": capability.frame_variant == "FL2VA",
+            }
             allowed_modes = _slot_modes.get(slot)
-            if allowed_modes is not None and director_mode not in allowed_modes:
+            if allowed_modes is not None and not slot_supported.get(slot, False):
                 raise ImageSwapUnsupported(
                     f"槽位 {slot} 只对导演台 {'/'.join(allowed_modes)} 开放："
-                    f"当前是 {brief.mode}/{director_mode}，该槽位在这一模式下"
+                    f"当前是 {brief.mode}/{brief.director_mode}，该槽位在这一模式下"
                     "不存在（给图契约无此槽位），换图无从作废。")
             if loaded.status == step_machine.STATUS_RUNNING:
                 raise SessionBusy("会话有任务在跑，等它停下再换图。")
@@ -1846,9 +1880,13 @@ class JobRunner:
                 raise FrameInvalid(
                     f"导演台段表读不回来，无法换图：{exc}") from exc
             plan_mode = str(plan.mode)
-            if plan_mode != director_mode:
+            # 段表与会话必须同属一个导演模式（#457）：比较能力描述符全等，既保留
+            # 旧严格字符串口径（未知/大小写变体仍不一致），又不靠裸模式字面量。
+            if (_director_mode_capability(plan_mode)
+                    != _director_mode_capability(brief.director_mode)):
                 raise ImageSwapUnsupported(
-                    f"段表模式是 {plan_mode}，与会话模式 {director_mode} 不一致："
+                    f"段表模式是 {plan_mode}，与会话模式 "
+                    f"{brief.director_mode or ''} 不一致："
                     "换图只对与会话同模式的段表开放（拿错表换图会把半径落到错段上）。")
             segment_types = {
                 int(seg.index): str(seg.type) for seg in plan.segments}
@@ -1860,8 +1898,8 @@ class JobRunner:
                         f"收到 segment={segment}。")
                 number = 1
                 # 开场半径两模式同一事实（只有第 1 段）：i2v 经 ``i2v_image_swap_opening``
-                # 委托同一纯函数，不在这里分叉成两份返回——模式分流只认 plan.mode。
-                if plan_mode == "i2v":
+                # 委托同一纯函数，不在这里分叉成两份返回——模式分流认描述符帧变体。
+                if _director_mode_capability(plan_mode).frame_variant == "I2VA":
                     affected = _cascade.i2v_image_swap_opening(
                         segment_types, mode=plan_mode)
                 else:
@@ -2263,7 +2301,8 @@ class JobRunner:
         from ..director import cascade
 
         cache_directory = self._director_cache_directory(brief)
-        follow_downstream = (str(brief.director_mode) != "i2v")
+        follow_downstream = (
+            _director_mode_capability(brief.director_mode).frame_variant != "I2VA")
         try:
             return cascade.cascade_rerun(
                 directory, from_segment=index, total_segments=total,
@@ -4055,21 +4094,22 @@ class JobRunner:
         return int(settings.width), int(settings.height)
 
     def _ensure_director_start_image(self, session_id: str) -> None:
-        """导演台 i2v/fl2v 起跑前的开场首帧闸门（D8 spec §7.3 / §15）。
+        """导演台 i2v/fl2v 起跑前的开场首帧闸门（D8 spec §7.3 / §15；#457）。
 
         只在「下一次会进阶段 2」的会话上判：刚建的会话先跑阶段 1，那时还没有首帧
-        可言。判据复用打包器的那一份（``opening_start_still_missing``），扩展名偏好
-        与落点目录不会与打包分家。
+        可言。是否要开场首帧从路线描述符的 ``requires_opening_still`` 读表，不再在
+        这里拼 ``is_director`` 与模式字面量；判据复用打包器的那一份
+        （``opening_start_still_missing``），扩展名偏好与落点目录不会与打包分家。
         """
         session = load_session(self.store.session_directory(session_id))
-        if session is None or not session.brief.is_director:
+        if session is None:
             return
-        from ..director.aspect_flow import PRECHECK_MODES
+        capability = route_capabilities(session.brief)
+        if not capability.requires_opening_still:
+            return
         from ..director.pack import opening_start_still_missing
 
         mode = session.brief.director_mode
-        if mode not in PRECHECK_MODES:
-            return
         if self._resume_step(session_id) != step_machine.STEP_STAGE2:
             return
         missing = opening_start_still_missing(
@@ -4446,7 +4486,8 @@ class JobRunner:
                 # segment_video(1)，seg2 永远轮不到）。判据只看主流 fl2v
                 # 这一份；四格汇合后 ``is_mainstream_brief`` 含 r2v，但门只对
                 # fl2v 开（补写/跳过集与闸三处同一条件，不各写一份）。
-                if (str(session.brief.director_mode or "") == "fl2v"
+                if (_director_mode_capability(session.brief.director_mode).frame_variant
+                        == "FL2VA"
                         and is_mainstream_brief(session.brief)
                         and not self._director_segments_ready(directory)):
                     return step_machine.STEP_SEGMENTING
@@ -4551,28 +4592,18 @@ class JobRunner:
 
     @staticmethod
     def _needs_segment_loop(brief: Any) -> bool:
-        """阶段 2 之后接不接段循环：门槛是**路线属性**，不是会话属性（D7 §5.4；#408/#410 收口）。
+        """阶段 2 之后接不接段循环：只由路线描述符的流派事实派生（D7 §5.4；#457）。
 
-        - 主流 brief（base 三档与导演台）恒不进：``is_mainstream_brief`` 排除款住在这里
-          一处，所以 base 三档**不再**按 >10 秒进机械拆段循环（旧 D6 §3 阈值废止）；
-        - ref 一律进——≤ 单次生成上限的会话走「1 段」直出，它仍是同一个段循环（同一套
-          待办、双闸门与拼接），不是长片；
-        - 导演台**不在这里**：它的阶段 2 只做规划 + 写段，打包与段循环是后面的独立
-          步骤（#263 / #264）。返回 False 只表示「不归这个函数管」，不是「导演台没有
-          段循环」——照旧口径把它塞进 ``segmenting`` 会让还没规划过的会话走 base 的
-          分段规划器，那是另一张段表。
-
-        末尾表达式里的 ``step_machine.is_long_form(brief.duration)`` 是旧链遗留：
-        走到这一行时主流 brief 已被上面排除，非主流恒为 ref，``brief.is_ref`` 短路，
-        ``is_long_form`` 在生产路径上永不被调用（#445 核查，常量待单独清理）。
+        - 主流 brief（base 三档与导演台）与导演台都不在这里：它们的流派不是
+          ``ref_asset_segment``，返回 False 只表示「不归这个函数管」——导演台阶段 2
+          只做规划 + 写段，打包与段循环是后面的独立步骤；
+        - ref 一律进——≤ 单次生成上限的会话走「1 段」直出，它仍是同一个段循环
+          （同一套待办、双闸门与拼接），不是长片；
+        - 旧实现里 ``is_director`` / ``is_mainstream_brief`` / ``is_ref`` 与末尾恒不被
+          调用的 ``is_long_form`` 是拼出来的三份判据（#445 核查），现统一从
+          ``post_stage1_flow`` 读表，避免改路线表时漏掉这里的某一支。
         """
-        if brief.is_director:
-            return False
-        # 新主干文生（#408/#410）：逐镜文件即最终产物，长片也不进机械拆段循环——
-        # 排除款住在这里一处（``_finish_stage2`` 与续跑判定共用同一份判据）。
-        if is_mainstream_brief(brief):
-            return False
-        return brief.is_ref or step_machine.is_long_form(brief.duration)
+        return route_capabilities(brief).post_stage1_flow == "ref_asset_segment"
 
     def _cleanup(self, session_id: str, job_id: str) -> None:
         self._cancel_events.pop(job_id, None)
@@ -5213,7 +5244,7 @@ class JobRunner:
                 ])
                 skipped = True
             else:
-                if plan.mode == "r2v":
+                if _director_mode_capability(plan.mode).uses_asset_ledger:
                     # 打包器只认 ``asset-ledger.json``（CLI 的素材库台账形态）；
                     # 工作台的登记住在会话状态里，不落这一份就「没有参考图可挂」。
                     self._materialize_director_asset_ledger(session, directory)
@@ -5454,7 +5485,8 @@ class JobRunner:
             # 都在 ``read_plan_json`` 里抛，绝不拿错表往下写段。写段入参（定义块/
             # 尾帧描述）等真要写缺段时按**本会话**重建（见 ``_director_resume_context``）。
             plan = read_plan_json(plan_file)
-            if plan.mode != mode:
+            if (_director_mode_capability(plan.mode)
+                    != _director_mode_capability(mode)):
                 raise ValueError(
                     f"director/plan.json 的模式是 {plan.mode}，与本次会话的 {mode} "
                     "不一致：不能拿错表续跑")
@@ -5474,7 +5506,8 @@ class JobRunner:
         # 审批卡（不接打包），卡挂出来之前词必须在盘上，否则用户点批准时决议
         # 面会以「词文件不见了」422（#386 同口径：卡必须指向真文件）。这里只
         # 补产缺着的词、不挂卡（挂卡仍由收尾闸一处判），与 i2v 批次同一形态。
-        if (mode == "fl2v" and is_mainstream_brief(session.brief)):
+        if (_director_mode_capability(mode).frame_variant == "FL2VA"
+                and is_mainstream_brief(session.brief)):
             self._write_director_firstframe_batch(
                 session_id, job_id, cancel_event, session, plan, directory)
         descriptions: dict[int, str] | None = None
@@ -5498,7 +5531,8 @@ class JobRunner:
         # 有槽段的运动词由段循环在批准后逐段补写（``_director_segment_step`` 的审批步
         # 只挡在「该段还没写运动词」时——已批准且已写过的段不重挡）。旧链 fl2v 一字不变。
         fl2v_unapproved: set[int] = set()
-        if mode == "fl2v" and is_mainstream_brief(session.brief):
+        if (_director_mode_capability(mode).frame_variant == "FL2VA"
+                and is_mainstream_brief(session.brief)):
             from ..director.frames import needs_first_frame_image as _needs_first
             # 跳过集改判据为**槽位感知**（#430 复审修订）：原「有任一槽且双批才写」
             # 实测死循环——第 1 段有首帧槽却根本没有 frame 审批要过（开场批
@@ -5571,7 +5605,7 @@ class JobRunner:
 
         非 r2v 没有参考素材，返回空表与 ``None``（写段也不会用到）。
         """
-        if mode != "r2v":
+        if not _director_mode_capability(mode).uses_asset_ledger:
             return (), None
         from ..director import refdefs
 
@@ -5612,7 +5646,8 @@ class JobRunner:
             session, state, directory, mode)
         # #448：资产类别在规划之前取一次——规划预算、写段预算、改词都用这同一份；
         # 非 r2v 没有参考素材，空表即不改变旧路径。
-        kinds = self._ref_asset_kinds(session) if mode == "r2v" else {}
+        kinds = (self._ref_asset_kinds(session)
+                 if _director_mode_capability(mode).uses_asset_ledger else {})
         subject_definitions = (sections.subject_definitions
                                if sections is not None else "")
         if self.fake_pipeline:
@@ -5620,7 +5655,7 @@ class JobRunner:
 
             plan = director_plan(mode, session.brief.duration)
             budget = None
-            if mode == "r2v":
+            if _director_mode_capability(mode).uses_asset_ledger:
                 # 预算仍由**真实**的闭包/锚降级算出（桩只替规划师挑了哪几张）。
                 from ..director.planning import build_asset_budget
 
@@ -5664,7 +5699,9 @@ class JobRunner:
                     and start_still(directory, position=1) is not None)
                 # 全片尾帧与开场首帧同一取数口的另一半：i2v 无全片尾帧槽，
                 # 描述恒空（与旧链 i2v 该槽恒空同形），不读图、不落 sidecar。
-                film_end_present = mode == "fl2v" and film_end_still(directory) is not None
+                film_end_present = (
+                    _director_mode_capability(mode).frame_variant == "FL2VA"
+                    and film_end_still(directory) is not None)
                 planning_start_description = ""
                 context_start_description = ""
                 context_film_end = film_end_present
@@ -5743,7 +5780,8 @@ class JobRunner:
             session, session.stage_state, directory, mode)
         # #448：续写缺段的写段预算/超限先舍道具要与当轮规划同一份类别表；按本会话
         # 盘上事实重算，不读实例残留。
-        kinds = self._ref_asset_kinds(session) if mode == "r2v" else {}
+        kinds = (self._ref_asset_kinds(session)
+                 if _director_mode_capability(mode).uses_asset_ledger else {})
         # #324：起点/终点画面事实与当轮规划同一个取数口（描述命中 sidecar 不重读）。
         # 续写缺段必须与首写看到**同一份**描述，否则续写段词会悄悄换口径。
         # 新主干 i2v（#428）续跑同口径关闭读图：与当轮规划同一个分叉点，
@@ -5756,11 +5794,15 @@ class JobRunner:
             film_end_description = ""
             start_frame = False
             start_frame_description = ""
-        elif is_mainstream_brief(session.brief):
+        elif _director_mode_capability(mode).stage1_mainstream_surface:
+            # 续跑主流面分支从导演台模式描述符读（#457）：不直接摸 session.brief
+            # 的裸字段，同时兼容只有模式盘面事实的旧会话与测试夹具。
             from ..director.frames import FIRST_SEGMENT_TYPE, needs_first_frame_image
             from ..director.pack import film_end_still, start_still
 
-            film_end = mode == "fl2v" and film_end_still(directory) is not None
+            film_end = (
+                _director_mode_capability(mode).frame_variant == "FL2VA"
+                and film_end_still(directory) is not None)
             film_end_description = ""
             start_frame = (
                 needs_first_frame_image(FIRST_SEGMENT_TYPE, mode)
@@ -5840,9 +5882,11 @@ class JobRunner:
         # 带本段读图描述与累积修订」。首轮的「只写第 1 段」仍走下面的桩文本——那条
         # 路径不经模型，没有可断言的请求；单段 i2v 与 fl2v/t2v 也保持原样。
         route_i2v_write_through_model = (
-            self.fake_pipeline and plan.mode == "i2v"
+            self.fake_pipeline
+            and _director_mode_capability(plan.mode).frame_variant == "I2VA"
             and len(plan.segments) > 1 and not opening_only)
-        if (self.fake_pipeline and plan.mode != "r2v"
+        if (self.fake_pipeline
+                and not _director_mode_capability(plan.mode).uses_asset_ledger
                 and not route_i2v_write_through_model):
             from types import SimpleNamespace
 
@@ -5871,7 +5915,7 @@ class JobRunner:
                     StubChatModel, director_segment_prompt, director_segment_reply,
                 )
 
-                if plan.mode == "r2v":
+                if _director_mode_capability(plan.mode).uses_asset_ledger:
                     llm = StubChatModel(director_segment_reply())
                 else:
                     # i2v 多段（复审 B）：桩回一份三字段合格正文；写段请求仍由真实的
@@ -5938,7 +5982,7 @@ class JobRunner:
         """
         from ..director.frames import needs_first_frame_image
 
-        if plan.mode != "i2v":
+        if _director_mode_capability(plan.mode).frame_variant != "I2VA":
             # fl2v 的 camera_cut/ending 也有首帧槽，但它们是段循环里逐段产词、逐段
             # 交图的连续段，不是「一次挂出 N 段词等审批」的硬切段；先图后词只属于
             # i2v 多段（ADR 0043）。按段类型判不够——camera_cut 在两种模式下都合法。
@@ -5969,7 +6013,7 @@ class JobRunner:
             # 出口要给有首帧槽的段先把词产齐（收尾闸要挂审批卡，卡须指向真
             # 文件，见 ``_execute_director_stage2`` 的 fl2v 补产支）。段集按
             # 给图契约现推（段 2..N 有首帧槽），不在这里抄段类型字面量。
-            if (str(plan.mode) == "fl2v"
+            if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
                     and is_mainstream_brief(session.brief)):
                 from ..director.frames import needs_first_frame_image
 
@@ -7321,7 +7365,8 @@ class JobRunner:
         # 判定；不在，停在补写运动词的执行步（``DIRECTOR_STEP_SEGMENT_WRITE``，
         # 执行体与阶段 2 写段同源、只写缺的那一段）。否则批下来的段会卡在
         # 「等段图」而没有段词可对，跟判回阶段 2 死循环是同一个坑的另一面。
-        if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)):
+        if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                and is_mainstream_brief(session.brief)):
             _ff_ready = (
                 needs_first_frame_image(segment.type, plan.mode)
                 and firstframe_path(directory, number).is_file())
@@ -7338,7 +7383,8 @@ class JobRunner:
         # 判据与 fl2v 兜底同款（图在＋批在＋词不在），模式只认 i2v 一份：
         # i2v 旧链与主流 fl2v 该支恒假、行为不变；不在批前先判——未批时落回
         # 下面切镜段审批步停机（先图后词闸与帧词批准门分列两条，不合并）。
-        if (plan.mode == "i2v" and is_mainstream_brief(session.brief)
+        if (_director_mode_capability(plan.mode).frame_variant == "I2VA"
+                and is_mainstream_brief(session.brief)
                 and needs_first_frame_image(segment.type, plan.mode)
                 and number > 1
                 and firstframe_path(directory, number).is_file()
@@ -7361,8 +7407,9 @@ class JobRunner:
             # fl2v 双批准门·段首帧词（#430）：词在盘上但未经人批准时停在审批步，
             # 不挂段图待办、不写该段运动词。判据只问主流 fl2v 一份（生成模式），
             # 旧链 fl2v 与 i2v 的步进一字不变；i2v 的批准事实由阶段 2 收尾门管，
-            # 这里不重复判（``plan.mode == "fl2v"`` ＋主流才拦）。
-            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)
+            # 这里不重复判（描述符帧变体 FL2VA ＋主流才拦）。
+            if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                    and is_mainstream_brief(session.brief)
                     and not self._director_frame_prompt_approved(
                         session, number,
                         step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)):
@@ -7372,7 +7419,8 @@ class JobRunner:
             # fl2v 同款（主流＋未批），只扩到 i2v 一份：i2v 旧链该支恒假。
             # 未批时停在这里，不落到下面的段图判据；批准后由上方兜底支在
             # 「词缺」时补写段词、词在时落回段图判据（图已在盘则等视频）。
-            if (plan.mode == "i2v" and is_mainstream_brief(session.brief)
+            if (_director_mode_capability(plan.mode).frame_variant == "I2VA"
+                    and is_mainstream_brief(session.brief)
                     and not self._director_frame_prompt_approved(
                         session, number,
                         step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW)):
@@ -7392,7 +7440,8 @@ class JobRunner:
             # 不挂 ``segment_video``——尾帧词经人批准才允许交该段成片。
             # ``ending`` 已给全片尾帧时 ``skip_ending`` 为真、尾帧词根本不产，
             # 这里不拦（作者终点优先，与写词步同一跳过判据）。
-            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)
+            if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                    and is_mainstream_brief(session.brief)
                     and not skip_ending
                     and tailframe_path(directory, number).is_file()
                     and not self._director_frame_prompt_approved(
@@ -8212,7 +8261,6 @@ class JobRunner:
         模型侧语义自评不重跑：分数与语义阻断镜号沿用已落盘 POST 报告里的
         记录（判定层确定性项全部现算，锁句按 FilmLockCard 现读）。
         """
-        from ..brief_parser import is_mainstream_brief
         from ..film_lock import FilmLockCard
         from ..qc_gates import entry_shape_inputs, evaluate_post, evaluate_sequence
 
@@ -8224,9 +8272,7 @@ class JobRunner:
         prompts = list(state.get("per_shot_prompts") or [])
         brief = session.brief
         card = FilmLockCard.from_state(state)
-        director_t2v = bool(
-            is_mainstream_brief(brief)
-            and str(getattr(brief, "director_mode", "") or "") == "t2v")
+        director_t2v = _is_director_t2v(brief)
         shape, duration_s = entry_shape_inputs(
             prompts, table_text,
             total_duration_s=float(brief.duration),
@@ -8575,7 +8621,8 @@ class JobRunner:
 
             start_image = None
             start_description = ""
-            if plan.mode == "fl2v" and is_mainstream_brief(session.brief):
+            if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                    and is_mainstream_brief(session.brief)):
                 # 主流口：起点文本取已批帧词文本（读图第三关 #430 同口），
                 # 不读图——与 ``_execute_director_tailframe`` 的主流支同一取法。
                 from ..director.firstframe import firstframe_path as _ff_path
@@ -8704,7 +8751,7 @@ class JobRunner:
             int(seg.index): str(seg.type) for seg in plan.segments}
         # ① 删词：先校验后删、最后写作废行——校验跑完之前一个文件都不删。
         # 半径纯函数按 plan.mode 分流（fl2v 三档／i2v 两档同口），不按 slot 分叉。
-        if str(plan.mode) == "i2v":
+        if _director_mode_capability(plan.mode).frame_variant == "I2VA":
             result_cascade = _cascade.i2v_image_swap_rerun(
                 directory, segments=affected, segment_types=segment_types,
                 mode=str(plan.mode), cache_directory=None,
@@ -9076,9 +9123,7 @@ class JobRunner:
                 # 形状现推而不是沿用首轮入参——沿用一份旧入参就是第二份口径。
                 # 文生事实（#427）：续段复算与首轮同一派生口、同一 brief 事实，
                 # 不沿用首轮入参也不另拼 mode 口径（#420 同纪律）。
-                _director_t2v = bool(
-                    is_mainstream_brief(session.brief)
-                    and str(getattr(session.brief, "director_mode", "") or "") == "t2v")
+                _director_t2v = _is_director_t2v(session.brief)
                 shape, duration_s = entry_shape_inputs(
                     prompts, table_text,
                     total_duration_s=float(session.brief.duration),
@@ -9334,9 +9379,7 @@ class JobRunner:
             # 真实续段与图节点同一派生口（#420）：形状与时长现推，节点层不拼
             # 第二份 mode 口径。
             # 文生事实（#427）：与图节点、桩续段同一派生口同一 brief 事实。
-            _director_t2v = bool(
-                is_mainstream_brief(brief)
-                and str(getattr(brief, "director_mode", "") or "") == "t2v")
+            _director_t2v = _is_director_t2v(brief)
             shape, duration_s = entry_shape_inputs(
                 list(state["per_shot_prompts"]), table_text,
                 total_duration_s=float(brief.duration),
@@ -9453,9 +9496,9 @@ class JobRunner:
             # ``opening_start_still_missing``（传会话模式本身，它内部问给图契约，
             # 不在这里抄模式字面量），缺图时先挂开场交图卡停 awaiting_human——
             # 交图决议走既有 ``_BRANCH_DIRECTOR_START_IMAGE`` 通用分派续跑阶段 2，
-            # 不新开卡。t2v 无开场首帧槽，该函数恒返回 None、该支恒假行为不变。
+            # 不新开卡。是否要开场首帧从路线描述符读表（#457）：t2v/r2v 恒为假。
             _start_missing = None
-            if is_mainstream_brief(session.brief):
+            if route_capabilities(session.brief).requires_opening_still:
                 from ..director.pack import opening_start_still_missing
 
                 _start_missing = opening_start_still_missing(
@@ -9858,7 +9901,9 @@ class JobRunner:
         self._write_active_job(session_id, job_id, node)
 
         state = dict(session.stage_state)
-        sections = split_ref_sections(before) if plan.mode == "r2v" else None
+        sections = (split_ref_sections(before)
+                    if _director_mode_capability(plan.mode).uses_asset_ledger
+                    else None)
         shot_table = str(state.get("shot_table") or "")
         if self.fake_pipeline:
             # 桩模式不读图（与阶段 2 桩分支同形）：仍走 ``build_chat_model`` 这一个
@@ -9881,13 +9926,15 @@ class JobRunner:
             from ..director.frames import FIRST_SEGMENT_TYPE, needs_first_frame_image
             from ..director.pack import film_end_still, start_still
 
-            film_end = plan.mode == "fl2v" and film_end_still(directory) is not None
+            film_end = (
+                _director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                and film_end_still(directory) is not None)
             film_end_description = ""
             start_frame = (
                 needs_first_frame_image(FIRST_SEGMENT_TYPE, plan.mode)
                 and start_still(directory, position=1) is not None)
             start_frame_description = ""
-            if plan.mode == "i2v":
+            if _director_mode_capability(plan.mode).frame_variant == "I2VA":
                 segment_start_descriptions = {}
                 for hard_cut in self._director_hard_cut_segments(plan):
                     text_path = firstframe_path(directory, hard_cut.index)
@@ -9910,7 +9957,8 @@ class JobRunner:
             # 块——首写能写、改词看不到起点，两条路径就在同一个请求契约上分家了。
             segment_start_descriptions = (
                 segment_start_descriptions_for(directory, plan)
-                if plan.mode == "i2v" else None)
+                if _director_mode_capability(plan.mode).frame_variant == "I2VA"
+                else None)
             llm = build_chat_model()
         if cancel_event.is_set():
             raise JobCancelled(node)
@@ -9922,7 +9970,8 @@ class JobRunner:
             mode=plan.mode, state=state, brief=session.brief,
             session_dir=directory, segment_index=number)
         # #448：改词子集重裁也按共用素材规则先舍道具——类别与首写同源。
-        kinds = self._ref_asset_kinds(session) if plan.mode == "r2v" else {}
+        kinds = (self._ref_asset_kinds(session)
+                 if _director_mode_capability(plan.mode).uses_asset_ledger else {})
         try:
             outcome = rewrite_director_segment(
                 plan, segment, llm=llm, current_text=before,
@@ -9970,7 +10019,7 @@ class JobRunner:
             from ..director.film_canvas import film_settings
             from ..director.pack import prepare_director_pack
 
-            if plan.mode == "r2v":
+            if _director_mode_capability(plan.mode).uses_asset_ledger:
                 # 打包器只认 ``asset-ledger.json``：工作台登记住在会话状态里，
                 # 不落这一份就没有参考图可挂（与 ``_execute_pack`` 同一处纪律）。
                 self._materialize_director_asset_ledger(session, directory)
@@ -10456,7 +10505,8 @@ class JobRunner:
         # 停点被误报成技术故障（实测：交图后本步必炸）。取图只在旧链与真读图
         # 路径（下方非主流支）需要；主流支直接进文本映射组装。
         _mainstream_fl2v = (
-            plan.mode == "fl2v" and is_mainstream_brief(session.brief))
+            _director_mode_capability(plan.mode).frame_variant == "FL2VA"
+            and is_mainstream_brief(session.brief))
         start_image = (
             None if _mainstream_fl2v
             else self._director_start_image(directory, plan, segment))
@@ -10476,7 +10526,8 @@ class JobRunner:
             # 以已批帧词文本为准（切镜段取本段首帧词正文，引导段起点即上一段
             # 终点、取上一段已批尾帧词正文）。旧链照旧走读图口。
             start_descriptions: dict[int, str] = {}
-            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)):
+            if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                    and is_mainstream_brief(session.brief)):
                 from ..director.firstframe import firstframe_path as _ff_path
                 from ..director.tailframe import tailframe_path as _tf_path
 
@@ -10846,7 +10897,8 @@ class JobRunner:
         number = int(result["number"])
         session = load_session(self.store.session_directory(session_id))
         if (session is not None and is_mainstream_brief(session.brief)
-                and str(session.brief.director_mode) == "fl2v"):
+                and _director_mode_capability(session.brief.director_mode).frame_variant
+                == "FL2VA"):
             return self._hang_director_frame_review(
                 session_id, job_id, number,
                 step_machine.ACTION_DIRECTOR_FIRSTFRAME_REVIEW,
@@ -10871,7 +10923,8 @@ class JobRunner:
                 session_id, job_id, number, step_machine.ACTION_SEGMENT_VIDEO)
         session = load_session(self.store.session_directory(session_id))
         if (session is not None and is_mainstream_brief(session.brief)
-                and str(session.brief.director_mode) == "fl2v"):
+                and _director_mode_capability(session.brief.director_mode).frame_variant
+                == "FL2VA"):
             return self._hang_director_frame_review(
                 session_id, job_id, number,
                 step_machine.ACTION_DIRECTOR_TAILFRAME_REVIEW,
@@ -11194,7 +11247,8 @@ class JobRunner:
             # 调用方问它时 plan 是 i2v 形态，fl2v 到这里恒放行、死循环起包（#430
             # 实测：19 连击 pack succeeded、无待办、状态恒 running）。挪到这里
             # 与 ``_finish_stage2``/主流续段收尾两处调用点同形，不各判一份。
-            if (plan.mode == "fl2v" and is_mainstream_brief(session.brief)):
+            if (_director_mode_capability(plan.mode).frame_variant == "FL2VA"
+                    and is_mainstream_brief(session.brief)):
                 from ..director.frames import needs_first_frame_image
 
                 fl2v_items: list[ActionItemOut] = []

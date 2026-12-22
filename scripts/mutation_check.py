@@ -2860,8 +2860,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "director_i2v_rerun_cascades_to_downstream",
         "src/minimax_h3_prompt/api/jobs.py",
-        '        follow_downstream = (str(brief.director_mode) != "i2v")\n',
-        "        follow_downstream = True\n",
+        '        follow_downstream = (\n'
+        '            _director_mode_capability(brief.director_mode).frame_variant != "I2VA")\n',
+        "        follow_downstream = True  # 变异：i2v 重跑误级联下游\n",
         ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
          "test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment",),
         "i2v 重跑一段仍作废下游＝用户只换第 1 段却要把第 2..N 段全部重跑重付；"
@@ -3879,22 +3880,20 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "mainstream_stage2_finish_bypassed",
-        # 新主干长片排除款失效（#411 第二次重锚）：整片组装已于 #410 全删，
-        # 旧锚「把新主干分叉改恒假」在现行收尾上不再有任何盘面后果——正确
-        # 分叉与绕开它都落「完成且无 video-prompt.md」，变异实测存活。
+        # 新主干长片排除款失效（#411 第二次重锚；#457 改读能力描述符后第三次重锚）：
+        # 整片组装已于 #410 全删，旧锚「把新主干分叉改恒假」在现行收尾上不再有任何
+        # 盘面后果——正确分叉与绕开它都落「完成且无 video-prompt.md」，变异实测存活。
         # 现行可达后果只剩一处：``_needs_segment_loop`` 对新主干 brief 的
-        # 排除款——删掉它，长片新主干会落进机械拆段规划、盘面长出 segments/
-        # 且不 completed。锚改挂排除款，守的正是「逐镜即交付、长片也不拆段」
-        # 这一条现行判据。目标用例直调判据真函数双向钉（长片新主干为假、
+        # 排除款——放宽流派判断，长片新主干会落进机械拆段规划、盘面长出 segments/
+        # 且不 completed。目标用例直调判据真函数双向钉（长片新主干为假、
         # 长片旧链为真）——不走 HTTP 闭环：新主干两卡 approve 走续段收尾
         # （``_finish_mainstream_continue``）直落 completed，根本不经
         # ``_finish_stage2`` 的段循环分叉，HTTP 闭环上该变异无从咬人
         # （#411 三次存活实测，见用例 docstring）。
         "src/minimax_h3_prompt/api/jobs.py",
-        "        if is_mainstream_brief(brief):\n"
-        "            return False\n",
-        "        if False:  # 变异：新主干长片排除失效（#411）\n"
-        "            return False\n",
+        '        return route_capabilities(brief).post_stage1_flow == "ref_asset_segment"\n',
+        '        return route_capabilities(brief).post_stage1_flow in (\n'
+        '            "ref_asset_segment", "base_complete")  # 变异：新主干长片排除失效\n',
         ("tests/test_mainstream_per_shot_408.py"
          "::test_mainstream_long_form_needs_no_segment_loop",),
         "排除款失效＝长片新主干落进机械拆段、盘面长段词且不完成——"
@@ -5903,6 +5902,17 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_final_review_revision_reaches_director_stage2_and_pack",),
         "写段出口不把上下文里的终审逐镜词交给请求组装＝阶段 2 仍漏读 per_shot_prompts，"
         "终审修订不进导演包（#451）",
+    ),
+    Mutation(
+        "jobs_bare_route_mode_comparison_reintroduced",
+        # AC5 静态守卫只认语法树里的裸 mode/director_mode 比较；这条变异把
+        # 硬切分流改回旧写法（行为逐路线等价），确保只有守卫咬得住退化（#457）。
+        "src/minimax_h3_prompt/api/jobs.py",
+        '        if _director_mode_capability(plan.mode).frame_variant != "I2VA":\n',
+        '        if plan.mode != "i2v":  # 变异：重新引入裸模式比较（#457）\n',
+        ("tests/test_api_jobs_route_capabilities_457.py"
+         "::test_jobs_api_has_no_bare_route_mode_comparisons",),
+        "任务编排重新用裸 mode 比较代替路线能力描述符＝路线口径重新分叉到两处（#457）",
     ),
 )
 
