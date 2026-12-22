@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-import ast
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +16,11 @@ import pytest
 
 from minimax_h3_prompt.brief_parser import Brief
 from minimax_h3_prompt.route_capabilities import route_capabilities
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import route_mode_guard as route_mode_guard  # noqa: E402
 
 CASES = (
     ("base-t2va", Brief(mode="base", variant="T2VA"), False),
@@ -204,50 +209,20 @@ def test_final_film_delivery_gate_passes_route_mode_through(
     assert seen == [str(brief.director_mode)]
 
 
-def _is_bare_mode_ref(expr):
-    """识别直接摸原始路线模式值的表达式（含 str/getattr/去空白包装）。"""
-    if isinstance(expr, ast.Attribute) and expr.attr in ("mode", "director_mode"):
-        return True
-    if isinstance(expr, ast.Name) and expr.id in ("mode", "plan_mode"):
-        return True
-    if isinstance(expr, ast.Call):
-        func = expr.func
-        if (isinstance(func, ast.Name) and func.id == "getattr"
-                and len(expr.args) >= 2
-                and isinstance(expr.args[1], ast.Constant)
-                and expr.args[1].value in ("mode", "director_mode")):
-            return True
-        if isinstance(func, ast.Name) and func.id in ("str", "bool") and expr.args:
-            return _is_bare_mode_ref(expr.args[0])
-        if (isinstance(func, ast.Attribute)
-                and func.attr in ("strip", "lower", "upper", "casefold")
-                and _is_bare_mode_ref(func.value)):
-            return True
-    if isinstance(expr, ast.BoolOp):
-        return any(_is_bare_mode_ref(value) for value in expr.values)
-    if isinstance(expr, ast.IfExp):
-        return any(_is_bare_mode_ref(part)
-                   for part in (expr.test, expr.body, expr.orelse))
-    return False
-
-
 def test_jobs_api_has_no_bare_route_mode_comparisons():
     """AC5 静态守卫：任务编排不再用裸 mode/director_mode 比较决定路线分支。
 
     为什么用 AST 而不是复查清单：行为等价测试在迁移前也能全绿，抓不住日后
-    新增一条 ``mode == "r2v"``；直接按语法树钉住裸比较一旦重新引入就报红。
+    新增一条 ``mode == "r2v"``；判据统一复用唯一 AST 守卫扫描器
+    ``scripts/route_mode_guard.py``（#464 复审收口，不在这里维护第二份副本）。
     """
     source_path = (
-        Path(__file__).resolve().parents[1]
-        / "src" / "minimax_h3_prompt" / "api" / "jobs.py")
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    offenders = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare):
-            continue
-        operands = [node.left, *node.comparators]
-        if any(_is_bare_mode_ref(operand) for operand in operands):
-            offenders.append(f"jobs.py:{node.lineno}: {ast.unparse(node)}")
+        ROOT / "src" / "minimax_h3_prompt" / "api" / "jobs.py")
+    hits = route_mode_guard.bare_route_mode_comparisons(
+        source_path.read_text(encoding="utf-8"))
+    offenders = [
+        f"jobs.py:{lineno}: {expr}" for lineno, expr in hits
+    ]
     assert offenders == []
 
 

@@ -52,10 +52,18 @@ EXEMPTIONS: dict[str, str] = {
     "src/minimax_h3_prompt/route_capabilities.py": (
         "能力表本体（#456 唯一真源：fallback 里的 mode/director_mode 比较就是能力定义本身）"
     ),
-    "src/minimax_h3_prompt/brief_parser.py": (
-        "兼容委托层与旧终端 brief 文本解析（#455 豁免清单：route_capabilities 兼容"
-        "委托与原 parse_brief_text 的旧 CLI 入口，不属工作台活跃分流）"
-    ),
+}
+
+# 符号级豁免（#464 复审缩窄）：整文件豁免 brief_parser 会连兼容委托一起放过，
+# 日后委托层写回 ``.mode == "ref"`` 守卫抓不住；这里只豁免冻结旧 CLI 仍保留的
+# 文本解析函数 ``parse_brief_text``，同文件其余活跃代码照常扫描，且条目过期即报。
+SYMBOL_EXEMPTIONS: dict[str, dict[str, str]] = {
+    "src/minimax_h3_prompt/brief_parser.py": {
+        "parse_brief_text": (
+            "旧 CLI 终端 brief 文本解析入口（#455 豁免清单：只此函数保留旧模式字面量；"
+            "兼容委托已改走能力表流字段，不再享受豁免）"
+        ),
+    },
 }
 
 # 基线只许减少不许增加（#464）。四张后端迁移票（#457/#458/#459/#460）落地后活跃
@@ -92,6 +100,9 @@ class GuardReport:
     baseline: tuple[tuple[str, int], ...]
     baseline_max_total: int
     skipped_reason: str = ""
+    # 符号级豁免清单与路径豁免分开快照：报告始终可见，避免整文件豁免扩大成后门
+    # （#464 复审：brief_parser 只剩旧 CLI 解析函数一个符号豁免）。
+    symbol_exemptions: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -158,13 +169,50 @@ def _has_route_literal(expr: ast.AST) -> bool:
     return False
 
 
-def bare_route_mode_comparisons(source: str) -> list[tuple[int, str]]:
-    """返回源码中「一方是原始路线模式值、另一方含路线词」的比较节点。"""
+def _walk_compare_nodes(
+    node: ast.AST, skip_symbols: frozenset[str]
+) -> list[ast.Compare]:
+    """收集比较节点，但跳过符号豁免名单里的函数/类整棵子树（#464 复审）。
+
+    为什么按定义节点跳过而不是按行号切片：符号级豁免必须只在定义体内部生效，
+    同一文件其他函数与模块级代码仍要逐节点扫描；行号切片遇到嵌套定义或装饰器
+    时容易把边界外的裸比较一起吞掉。
+    """
+    if (
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and node.name in skip_symbols
+    ):
+        return []
+    found: list[ast.Compare] = []
+    if isinstance(node, ast.Compare):
+        found.append(node)
+    for child in ast.iter_child_nodes(node):
+        found.extend(_walk_compare_nodes(child, skip_symbols))
+    return found
+
+
+def defined_symbol_names(source: str) -> set[str]:
+    """源码里定义的函数/类名，供符号豁免过期检查确认目标仍在。"""
     tree = ast.parse(source)
+    return {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+
+
+def bare_route_mode_comparisons(
+    source: str, *, skip_symbols: Sequence[str] = ()
+) -> list[tuple[int, str]]:
+    """返回源码中「一方是原始路线模式值、另一方含路线词」的比较节点。
+
+    ``skip_symbols`` 非空时只忽略这些函数/类定义体内的比较，文件其余部分照扫
+    （#464 复审缩窄 brief_parser 豁免用）。
+    """
+    tree = ast.parse(source)
+    skipped = frozenset(skip_symbols)
     hits: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare):
-            continue
+    for node in _walk_compare_nodes(tree, skipped):
         operands = [node.left, *node.comparators]
         if any(_is_bare_mode_value(operand) for operand in operands) and any(
             _has_route_literal(operand) for operand in operands
@@ -216,6 +264,44 @@ def check_exemptions(
     return issues
 
 
+def check_symbol_exemptions(
+    relative_files: Sequence[str],
+    symbol_exemptions: Mapping[str, Mapping[str, str]],
+    path_by_relative: Mapping[str, Path],
+) -> list[str]:
+    """符号级豁免的过期检查（#464 复审缩窄 brief_parser 后新增）。
+
+    两条都必须成立：目标文件仍在源码面里、目标函数/类定义仍在 AST 里；任一条
+    消失还留在表里就是过期后门，必须报 FAIL 促使删条目而不是永久放行。
+    """
+    issues: list[str] = []
+    existing = set(relative_files)
+    for relative, symbols in symbol_exemptions.items():
+        if not str(relative).strip():
+            issues.append(f"符号豁免项缺少路径：{relative!r}")
+            continue
+        if relative not in existing:
+            issues.append(f"符号豁免路径已无对应源码（过期项请删除）：{relative}")
+            continue
+        for symbol, reason in symbols.items():
+            if not str(symbol).strip() or not str(reason).strip():
+                issues.append(f"符号豁免项缺少符号或理由：{relative}::{symbol}")
+                continue
+            try:
+                names = defined_symbol_names(
+                    path_by_relative[relative].read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError, OSError) as exc:
+                # 语法坏掉由主扫描另报 parse_issue；这里不重复叠加同一错误。
+                if isinstance(exc, (UnicodeDecodeError, OSError)):
+                    issues.append(f"符号豁免目标无法读取：{relative}::{symbol}（{exc}）")
+                continue
+            if symbol not in names:
+                issues.append(
+                    f"符号豁免目标已不存在（过期项请删除）：{relative}::{symbol}"
+                )
+    return issues
+
+
 def baseline_problems(
     findings: Sequence[Finding],
     baseline: Mapping[str, int],
@@ -264,13 +350,22 @@ def run_guard(
     baseline: Mapping[str, int] | None = None,
     max_total: int | None = None,
     exemptions: Mapping[str, str] | None = None,
+    symbol_exemptions: Mapping[str, Mapping[str, str]] | None = None,
 ) -> GuardReport:
     """扫描活跃源码并给出可审计结论；配置表快照随报告一起返回，保证可见。"""
     repo_root = ROOT if root is None else Path(root)
     exemption_table = EXEMPTIONS if exemptions is None else exemptions
+    symbol_table = (
+        SYMBOL_EXEMPTIONS if symbol_exemptions is None else symbol_exemptions
+    )
     baseline_table = BASELINE if baseline is None else baseline
     limit = BASELINE_MAX_TOTAL if max_total is None else max_total
     exemptions_snapshot = tuple(exemption_table.items())
+    symbol_exemptions_snapshot = tuple(
+        (relative, symbol, reason)
+        for relative, symbols in symbol_table.items()
+        for symbol, reason in symbols.items()
+    )
     baseline_snapshot = tuple(sorted(baseline_table.items()))
 
     package_dir = repo_root / SRC_REL
@@ -288,6 +383,7 @@ def run_guard(
             baseline=baseline_snapshot,
             baseline_max_total=limit,
             skipped_reason=f"源码目录不存在：{SRC_REL}（未安装或不在仓库根）",
+            symbol_exemptions=symbol_exemptions_snapshot,
         )
     files = _package_files(repo_root)
     if not files:
@@ -303,9 +399,11 @@ def run_guard(
             baseline=baseline_snapshot,
             baseline_max_total=limit,
             skipped_reason=f"源码目录 {SRC_REL} 下没有 .py 文件（未安装或空安装）",
+            symbol_exemptions=symbol_exemptions_snapshot,
         )
 
     relative_files = [relative for relative, _path in files]
+    path_by_relative = {relative: path for relative, path in files}
     exempt_files: list[str] = []
     findings: list[Finding] = []
     parse_issues: list[str] = []
@@ -317,7 +415,9 @@ def run_guard(
         scanned_files += 1
         try:
             source = path.read_text(encoding="utf-8")
-            hits = bare_route_mode_comparisons(source)
+            hits = bare_route_mode_comparisons(
+                source, skip_symbols=tuple(symbol_table.get(relative, ()))
+            )
         except (SyntaxError, UnicodeDecodeError, OSError) as exc:
             # 语法坏掉不是「跳过」：它意味着源码面没被检查，必须显式失败。
             parse_issues.append(f"{relative}: 解析/读取失败：{exc}")
@@ -325,6 +425,9 @@ def run_guard(
         findings.extend(Finding(relative, lineno, expr) for lineno, expr in hits)
 
     exemption_issues = check_exemptions(relative_files, exemption_table)
+    exemption_issues.extend(
+        check_symbol_exemptions(relative_files, symbol_table, path_by_relative)
+    )
     baseline_issues = baseline_problems(findings, baseline_table, max_total=limit)
     failed = bool(parse_issues or exemption_issues or baseline_issues)
     status = STATUS_FAIL if failed else STATUS_PASS
@@ -339,6 +442,7 @@ def run_guard(
         exemptions=exemptions_snapshot,
         baseline=baseline_snapshot,
         baseline_max_total=limit,
+        symbol_exemptions=symbol_exemptions_snapshot,
     )
 
 
@@ -365,6 +469,14 @@ def format_report(report: GuardReport) -> str:
     lines.append(f"豁免清单（显式可见，{len(report.exemptions)} 项）：")
     for pattern, reason in report.exemptions:
         lines.append(f"  - {pattern} — {reason}")
+    lines.append(
+        f"符号豁免清单（显式可见，{len(report.symbol_exemptions)} 项）："
+    )
+    if report.symbol_exemptions:
+        for path, symbol, reason in report.symbol_exemptions:
+            lines.append(f"  - {path}::{symbol} — {reason}")
+    else:
+        lines.append("  - （空）")
     lines.append(
         f"基线清单（只许减少不许增加，上限 {report.baseline_max_total} 条）："
     )

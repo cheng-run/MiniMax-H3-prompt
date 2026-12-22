@@ -5860,6 +5860,35 @@ MUTATIONS: tuple[Mutation, ...] = (
         "活跃源码重新用裸 mode 比较分流＝路线能力表被旁路，"
         "AST 守卫的新增裸比较判据必须报红（#464）",
     ),
+    Mutation(
+        "route_mode_guard_scans_brief_parser_outside_cli_symbol",
+        # #464 复审：brief_parser 从整文件豁免缩窄成单符号 parse_brief_text 豁免；
+        # 兼容委托 is_ref_mode 写回旧裸比较（行为逐值等价）时，守卫必须仍能扫到并报红，
+        # 否则缩窄豁免就只是换了张名单的整文件盲区。
+        "src/minimax_h3_prompt/brief_parser.py",
+        '    return (\n'
+        '        route_capabilities(Brief(mode=mode)).post_stage1_flow\n'
+        '        == "ref_asset_segment"\n'
+        '    )\n',
+        '    return route_capabilities(Brief(mode=mode)).mode == "ref"'
+        '  # 变异：兼容委托写回裸比较（#464）\n',
+        ("tests/test_route_mode_ast_guard.py"
+         "::test_active_source_has_no_new_bare_route_mode_comparisons",),
+        "brief_parser 兼容委托重新写回裸 mode 比较＝缩窄后的符号豁免留下整文件盲区，"
+        "AST 守卫必须证明同文件函数外仍被扫描（#464 复审）",
+    ),
+    Mutation(
+        "migration_459_workbench_bare_mode_compare_reintroduced",
+        # #459 保留逐文件静态断言的专属变异：断言已改用唯一守卫扫描器，把工作台存储
+        # 改回裸 mode 比较（行为对九条合法路线等价）时必须被该断言咬住（#464 复审）。
+        "src/minimax_h3_prompt/workbench_store.py",
+        '    if route_capabilities(brief).post_stage1_flow == "director_stage2_pack":\n',
+        '    if brief.mode == "director":  # 变异：重新引入裸模式比较（#459）\n',
+        ("tests/test_route_capability_migration_459.py"
+         "::test_workbench_store_route_extraction_has_no_bare_route_mode_comparisons",),
+        "工作台存储路线分流重新用裸 mode 比较＝#459 逐文件 AST 断言改接唯一扫描器后"
+        "必须仍会报红，不能只是转发一个永绿函数（#464 复审）",
+    ),
 )
 
 

@@ -92,37 +92,64 @@ def test_scanned_route_words_come_from_capability_table() -> None:
 # ---- 豁免、基线与跳过语义（#464）----
 
 _EXEMPT_SAMPLES = (
-    _OLD_CLI, _TOPIC, _WIZARD, _DIRECTOR, _BRIEF, _TABLE,
+    _OLD_CLI, _TOPIC, _WIZARD, _DIRECTOR, _TABLE,
 )
 
 
 def _seed_exempt_files(root: Path) -> None:
-    """在临时仓库里给每类豁免放一条裸比较：豁免必须显式不报且清单可见。"""
+    """在临时仓库里给每类路径豁免放一条裸比较：豁免必须显式不报且清单可见。"""
     for relative in _EXEMPT_SAMPLES:
         _write(root, relative, 'def legacy(mode):\n    return mode == "ref"\n')
+    # 符号豁免指向的文件也必须存在，否则其余用例会被「过期符号豁免」误判成 FAIL。
+    _seed_brief_parser(root)
+
+
+def _seed_brief_parser(root: Path, *, active_bare: bool = False) -> None:
+    """brief_parser 只做符号级豁免：旧 CLI 解析函数内的裸比较放行，函数外照扫。
+
+    为什么不能整份文件豁免（#464 复审）：兼容委托层 ``is_ref_mode`` 等函数也在
+    同一文件里，整文件豁免会让日后委托层重新写回 ``.mode == "ref"`` 从守卫底下
+    静默溜走；所以这里种两条，``active_bare`` 打开时函数外那条必须被报出来。
+    """
+    body = (
+        'def parse_brief_text(text):\n'
+        '    brief = make_brief(text)\n'
+        '    return brief.mode == "base"  # 旧 CLI 入口的既有裸比较\n'
+        '\n'
+        'def is_ref_mode(mode):\n'
+        + ('    return mode == "ref"\n' if active_bare
+           else '    return bool(mode)\n')
+    )
+    _write(root, _BRIEF, body)
 
 
 def test_exemption_list_is_explicit_and_classified() -> None:
-    """冻结旧 CLI、导演台内部策略、能力表本体、兼容委托层都必须显式列在豁免表。"""
+    """冻结旧 CLI、导演台内部策略、能力表本体必须显式列在豁免表；brief_parser 只按符号豁免。"""
     assert set(guard.EXEMPTIONS) == {
         _OLD_CLI,
         _TOPIC,
         "src/minimax_h3_prompt/ui/",
         "src/minimax_h3_prompt/director/",
         _TABLE,
-        _BRIEF,
     }
+    # #464 复审：brief_parser 不得整份文件豁免（兼容委托仍在活跃面），只豁免旧 CLI 解析符号。
+    assert _BRIEF not in guard.EXEMPTIONS
     assert all(reason.strip() for reason in guard.EXEMPTIONS.values())
     assert "旧 CLI" in guard.EXEMPTIONS[_OLD_CLI]
     assert "旧 CLI" in guard.EXEMPTIONS[_TOPIC]
     assert "旧向导" in guard.EXEMPTIONS["src/minimax_h3_prompt/ui/"]
     assert "导演台" in guard.EXEMPTIONS["src/minimax_h3_prompt/director/"]
     assert "能力表" in guard.EXEMPTIONS[_TABLE]
-    assert "兼容" in guard.EXEMPTIONS[_BRIEF]
+    assert set(guard.SYMBOL_EXEMPTIONS) == {_BRIEF}
+    assert set(guard.SYMBOL_EXEMPTIONS[_BRIEF]) == {"parse_brief_text"}
+    brief_reason = guard.SYMBOL_EXEMPTIONS[_BRIEF]["parse_brief_text"]
+    assert "旧 CLI" in brief_reason
+    assert "解析" in brief_reason
 
 
 def test_exempt_paths_are_not_reported(tmp_path: Path) -> None:
     _seed_exempt_files(tmp_path)
+    _seed_brief_parser(tmp_path)
     _write(tmp_path, _ACTIVE, 'x = cap.post_stage1_flow\n')
     report = guard.run_guard(tmp_path)
     assert report.passed, report
@@ -132,6 +159,38 @@ def test_exempt_paths_are_not_reported(tmp_path: Path) -> None:
     for key, reason in guard.EXEMPTIONS.items():
         assert key in text
         assert reason in text
+    for path, symbols in guard.SYMBOL_EXEMPTIONS.items():
+        for symbol, reason in symbols.items():
+            assert f"{path}::{symbol}" in text
+            assert reason in text
+
+
+def test_brief_parser_symbol_exemption_only_skips_that_symbol(tmp_path: Path) -> None:
+    """符号豁免只放行函数体内的旧比较；同一文件里的兼容委托重新长回裸比较必须报红。"""
+    _seed_exempt_files(tmp_path)
+    _seed_brief_parser(tmp_path, active_bare=True)
+    _write(tmp_path, _ACTIVE, 'x = 1\n')
+    report = guard.run_guard(tmp_path)
+    assert report.status == "FAIL"
+    assert not report.passed
+    assert [(f.path, f.lineno) for f in report.findings] == [(_BRIEF, 6)]
+    assert _BRIEF not in report.exempt_files
+
+    # 旧 CLI 函数内的比较仍被跳过（同一个报告里能读出符号豁免本身）。
+    _write(tmp_path, _ACTIVE, 'x = 2\n')
+    _seed_brief_parser(tmp_path, active_bare=False)
+    clean_report = guard.run_guard(tmp_path)
+    assert clean_report.findings == ()
+
+
+def test_stale_symbol_exemption_is_reported(tmp_path: Path) -> None:
+    """符号豁免指向的函数改名/删掉后必须报过期，不能变成永久后门。"""
+    _seed_exempt_files(tmp_path)
+    _write(tmp_path, _BRIEF, 'def other(mode):\n    return bool(mode)\n')
+    _write(tmp_path, _ACTIVE, 'x = 1\n')
+    report = guard.run_guard(tmp_path)
+    assert report.status == "FAIL"
+    assert any("parse_brief_text" in issue for issue in report.exemption_issues), report
 
 
 def test_active_injection_is_reported(tmp_path: Path) -> None:
@@ -235,7 +294,13 @@ def test_active_source_has_no_new_bare_route_mode_comparisons() -> None:
     assert _OLD_CLI in report.exempt_files
     assert _TOPIC in report.exempt_files
     assert _TABLE in report.exempt_files
-    assert _BRIEF in report.exempt_files
+    # #464 复审：brief_parser 不再整文件豁免，报告里以符号豁免形式可见。
+    assert _BRIEF not in report.exempt_files
+    symbol_entries = {(path, symbol): reason
+                      for path, symbol, reason in report.symbol_exemptions}
+    assert (_BRIEF, "parse_brief_text") in symbol_entries
+    assert "旧 CLI" in symbol_entries[(_BRIEF, "parse_brief_text")]
+    assert f"{_BRIEF}::parse_brief_text" in text
     assert any(path.startswith("src/minimax_h3_prompt/director/")
                for path in report.exempt_files)
     assert any(path.startswith("src/minimax_h3_prompt/ui/")

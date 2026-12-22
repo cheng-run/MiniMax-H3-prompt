@@ -3,103 +3,37 @@
 为什么需要这组守卫：
 - 票面 AC5 要求活跃源码里不再保留裸路线 ``mode``／``director_mode`` 比较；只看
   人工 grep 抓不住 ``str(getattr(brief, "director_mode", "") or "") == "t2v"``
-  这类嵌套写法，所以用 AST 比较守卫逐文件钉住，并自带「会报红」的合成样本。
+  这类嵌套写法，所以逐文件钉住；扫描判据统一用唯一真源
+  ``scripts/route_mode_guard.py``（#464 复审收口，本文件不再自带第二份扫描器）。
 - 迁移只换判据来源，不许换行为：ref 与导演台 r2v 的画布／画幅分流、素材台账与
   素材替换、各导演台模式的假管线产物、未知与非法组合的保守拦截都必须保持迁移前
   的既有结果。期望值取既有业务函数或规格字面量，不从能力表反算（避免同义反复）。
 """
 from __future__ import annotations
 
-import ast
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
 
-from minimax_h3_prompt.route_capabilities import DIRECTOR_MODES, ROUTE_MODES
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "minimax_h3_prompt"
+import route_mode_guard as guard  # noqa: E402
 
-# 路线词表从唯一真源派生（守卫形态从常量派生：加路线模式时自动覆盖，不重抄字面）。
-_ROUTE_MODE_WORDS = frozenset(ROUTE_MODES) | frozenset(DIRECTOR_MODES)
-
-
-def _mentions_mode_field(node: ast.AST) -> bool:
-    """表达式里是否引用了路线模式字段（``mode`` / ``director_mode`` 等）。
-
-    递归走完整棵子树：裸 ``mode``、属性 ``payload.mode``，以及
-    ``getattr(brief, "director_mode", "")`` 这种把字段名写成字符串的写法都要命中。
-    否则迁移前假管线那处 ``str(getattr(brief, "director_mode", "") or "") == "t2v"``
-    会从守卫底下溜走（实测首版探测就漏过它）。
-    """
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name) and (
-                child.id == "mode" or child.id.endswith("_mode")):
-            return True
-        if isinstance(child, ast.Attribute) and (
-                child.attr == "mode" or child.attr.endswith("_mode")):
-            return True
-        if isinstance(child, ast.Constant) and isinstance(child.value, str) and (
-                child.value == "mode" or child.value.endswith("_mode")):
-            return True
-    return False
-
-
-def _route_mode_literals(node: ast.AST) -> list[str]:
-    """表达式里出现的路线词字面量（含元组/列表里的成员，大小写归一）。"""
-    found: list[str] = []
-    for child in ast.walk(node):
-        if isinstance(child, ast.Constant) and isinstance(child.value, str):
-            if child.value.lower() in _ROUTE_MODE_WORDS:
-                found.append(child.value)
-    return found
-
-
-def bare_route_mode_comparisons(source: str) -> list[tuple[int, str]]:
-    """返回源码中「比较的一方是路线模式字段、另一方是路线词」的位置。"""
-    tree = ast.parse(source)
-    hits: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare):
-            continue
-        if _route_mode_literals(node) and _mentions_mode_field(node):
-            hits.append((node.lineno, ast.unparse(node)))
-    return sorted(hits)
+SRC = ROOT / "src" / "minimax_h3_prompt"
 
 
 def _file_bare_route_mode_comparisons(relative: str) -> list[str]:
+    """用唯一 AST 守卫扫描单文件（#464 复审：不再在测试里复制扫描逻辑）。"""
     path = SRC / relative
-    hits = bare_route_mode_comparisons(path.read_text(encoding="utf-8"))
+    hits = guard.bare_route_mode_comparisons(path.read_text(encoding="utf-8"))
     return [f"{relative}:{lineno}（{expr}）" for lineno, expr in hits]
 
 
-# ---- 守卫自检：证明守卫能红，也证明它不把描述符/变体比较误判成裸路线比较 ----
-
-@pytest.mark.parametrize(("source", "expected_line"), [
-    ('if mode != "director":\n    pass\n', 1),
-    ('x = payload.mode in ("ref", "director")\n', 1),
-    ('if mode == "i2v" and float(total_s) > 24:\n    pass\n', 1),
-    (
-        'flag = bool(\n'
-        '    brief is not None\n'
-        '    and str(getattr(brief, "director_mode", "") or "") == "t2v")\n',
-        3,
-    ),
-], ids=["not-director", "membership-tuple", "long-total", "getattr-nested"])
-def test_guard_flags_bare_route_mode_comparisons(source: str, expected_line: int) -> None:
-    assert [line for line, _expr in bare_route_mode_comparisons(source)] == [expected_line]
-
-
-@pytest.mark.parametrize("source", [
-    'if cap.post_stage1_flow != "director_stage2_pack":\n    pass\n',
-    'if payload.variant != "FL2VA":\n    pass\n',
-    'if capability.uses_asset_ledger:\n    pass\n',
-    'x = capability.root_frame_redo_frames == ("first", "last")\n',
-], ids=["flow-descriptor", "variant-check", "ledger-descriptor", "redo-roles"])
-def test_guard_does_not_flag_descriptor_or_variant_checks(source: str) -> None:
-    assert bare_route_mode_comparisons(source) == []
-
+# ---- 逐文件静态守卫：判据本身由 scripts/route_mode_guard.py 与其自检覆盖 ----
 
 def test_sessions_route_extraction_has_no_bare_route_mode_comparisons() -> None:
     """创建路由的路线判定必须走能力描述符；四条裸比较（#459 开工现场）要清零。"""

@@ -139,8 +139,14 @@ def is_ref_mode(mode: str) -> bool:
     仍只认精确小写 ``ref``：``REF`` / ``Ref`` 是拼错的路线值，静默放宽等于把一条本来
     该报错的路读成多参（``parse_brief_text`` 的「模式」键已按小写归一，这里的严格
     只兜住会话文件与外部调用方）。行为与迁移前逐位相同。
+
+    #464 复审收窄豁免：本文件不再整份豁免，委托改读能力表流字段——fallback 对
+    未知值给 base 流，只有精确 ``ref`` 得到 ``ref_asset_segment``，与旧判据同值。
     """
-    return route_capabilities(Brief(mode=mode)).mode == "ref"
+    return (
+        route_capabilities(Brief(mode=mode)).post_stage1_flow
+        == "ref_asset_segment"
+    )
 
 
 def validate_route_mode(mode: str) -> str:
@@ -165,8 +171,14 @@ def is_director_mode(mode: str) -> bool:
 
     只认精确小写 ``director``：``DIRECTOR`` / ``Director`` 是拼错的路线值，静默放宽
     等于把一条本该报错的路读成导演台。行为与迁移前逐位相同。
+
+    #464 复审收窄豁免：同 ``is_ref_mode``，改读能力表流字段而不是裸比较；
+    fallback 只对精确 ``director`` 给导演台流，大小写变体与未知值均为 base 流。
     """
-    return route_capabilities(Brief(mode=mode)).mode == "director"
+    return (
+        route_capabilities(Brief(mode=mode)).post_stage1_flow
+        == "director_stage2_pack"
+    )
 
 
 def validate_director_mode(value: str) -> str:
