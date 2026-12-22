@@ -50,3 +50,27 @@ def test_the_moved_constants_are_the_same_objects_everywhere():
     assert workflow_config.KINDS is kinds.KINDS
     assert state.ASSET_KIND_FIELDS is kinds.ASSET_KIND_FIELDS
     assert state.ASSET_PROMPT_KEYS is kinds.ASSET_PROMPT_KEYS
+
+
+def test_route_capabilities_is_a_pure_leaf_module():
+    """路线能力表是自底向上的事实表：不许反向 import brief_parser/项目模块或带 IO。
+
+    #456 的边界：route_capabilities 住词汇常量与九行表，只允许 dataclasses/typing
+    这类纯标准库；若它反过来 import brief_parser，环只是换个方向，且把模型/磁盘
+    依赖拖进路线查询，违背「纯 module、零 IO」的深模块约束。
+    """
+    tree = ast.parse((SRC / "route_capabilities.py").read_text(encoding="utf-8"))
+    external: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                external.add("." * node.level + (node.module or ""))
+            elif node.module not in ("__future__", "dataclasses", "typing"):
+                external.add(node.module or "")
+        elif isinstance(node, ast.Import):
+            external.update(alias.name for alias in node.names
+                            if alias.name not in ("__future__", "dataclasses", "typing"))
+    assert external == set(), (
+        "route_capabilities.py 只许依赖纯标准库（dataclasses/typing），实际多出："
+        + ", ".join(sorted(external))
+    )

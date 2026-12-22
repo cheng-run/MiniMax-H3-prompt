@@ -336,11 +336,26 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "asset_modes_drop_r2v",
-        "src/minimax_h3_prompt/brief_parser.py",
-        'DIRECTOR_ASSET_MODES = ("r2v",)',
-        'DIRECTOR_ASSET_MODES = ()',
+        # #456：九行表是路线能力唯一住户，r2v 行的 emits_asset_prompts 直接声明事实。
+        "src/minimax_h3_prompt/route_capabilities.py",
+        '        emits_asset_prompts=True, uses_asset_ledger=True, frame_variant="",\n',
+        '        emits_asset_prompts=False, uses_asset_ledger=True, frame_variant="",  '
+        "# 变异：r2v 不产资产图提示词\n",
         ("tests/test_route_matrix.py",),
         "r2v 不再产出资产图提示词＝导演台 r2v 段没有参考素材",
+    ),
+    Mutation(
+        "route_capabilities_imports_brief_parser",
+        # #456：能力表必须是最底层纯模块，反向 import brief_parser 会把环换个方向
+        # 并把模型/磁盘依赖拖进查询；放 TYPE_CHECKING 里只为让运行时能正常导入。
+        "src/minimax_h3_prompt/route_capabilities.py",
+        "from typing import Protocol\n",
+        "from typing import TYPE_CHECKING, Protocol\n"
+        "if TYPE_CHECKING:  # 变异：反向 import brief_parser\n"
+        "    from .brief_parser import Brief\n",
+        ("tests/test_import_boundaries.py::"
+         "test_route_capabilities_is_a_pure_leaf_module",),
+        "route_capabilities 反向 import brief_parser＝纯 module 边界被打破",
     ),
     Mutation(
         "director_rewrite_scope_not_threaded",
@@ -2978,13 +2993,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "unreachable_return_after_return",
         "src/minimax_h3_prompt/brief_parser.py",
-        "    if is_director_mode(brief.mode):\n"
-        "        return brief.director_mode == \"r2v\"\n"
-        "    return is_ref_mode(brief.mode)",
-        "    if is_director_mode(brief.mode):\n"
-        "        return brief.director_mode == \"r2v\"\n"
-        "    return is_ref_mode(brief.mode)\n"
-        "    return is_ref_mode(brief.mode)",
+        "    return route_capabilities(brief).uses_asset_ledger\n",
+        "    return route_capabilities(brief).uses_asset_ledger\n"
+        "    return route_capabilities(brief).uses_asset_ledger\n",
         ("tests/test_unreachable_code.py::"
          "test_src_has_no_statements_after_return_or_raise",),
         "把不可达的重复 return 加回去＝#333 的结构守卫应当当场红；ruff 的可达性规则"
@@ -4966,18 +4977,17 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "root_frame_redo_frames_reads_placeholder",
-        # 导演台 variant 是 T2VA 占位（ADR 0024）：根帧词重出矩阵若照 brief.variant
-        # 判，i2v/fl2v 会得到空表、终审卡的「首帧重出/尾帧重出」入口整条被拒——真实
-        # 路径两条用例当场红（#452）。
-        "src/minimax_h3_prompt/brief_parser.py",
-        "        return tuple(variant_frame_names(director_frame_variant(brief)))",
-        "        return tuple(variant_frame_names(str(brief.variant or '').upper()))  "
-        "# 变异：照占位变体判根帧词（#452）",
+        # 导演台 i2v 根帧词矩阵在九行表里是显式声明；摘成空表等价于照 T2VA 占位变体
+        # 判，终审卡的「首帧重出」入口整条被拒——真实路径用例当场红（#452 / #456）。
+        "src/minimax_h3_prompt/route_capabilities.py",
+        '        root_frame_redo_frames=("first",), shot_prompt_frame_variant="",\n',
+        '        root_frame_redo_frames=(), shot_prompt_frame_variant="",  '
+        "# 变异：丢掉导演台 i2v 根首帧（#452）\n",
         ("tests/test_root_frame_prompt_revision_452.py"
          "::test_director_fl2v_tailframe_redo_replaces_only_last_root_prompt",
          "tests/test_root_frame_prompt_revision_452.py"
          "::test_director_i2v_firstframe_redo_replaces_only_root_first_prompt",),
-        "根帧词矩阵改照占位 brief.variant＝导演台 i2v/fl2v 的改词入口被拒——"
+        "根帧词矩阵丢掉导演台 i2v 的根首帧（等价于照占位变体判）＝i2v 改词入口被拒——"
         "「导演台根帧词按路线可用帧放行」这条守卫必须咬住（#452）",
     ),
     Mutation(
@@ -5404,12 +5414,16 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "per_shot_first_frame_route_admits_ref",
         # 路线门漏排 ref：ref I2VA 也被认为产逐镜首帧词，返工入口放行后找不到目标镜。
-        "src/minimax_h3_prompt/brief_parser.py",
-        "    return (not is_ref_mode(brief.mode)\n"
-        "            and not is_director_mode(brief.mode)\n"
-        "            and str(brief.variant or \"\").upper() == \"I2VA\")\n",
-        "    return (not is_director_mode(brief.mode)\n"
-        "            and str(brief.variant or \"\").upper() == \"I2VA\")  # 变异：漏排 ref（2026-12-16）\n",
+        "src/minimax_h3_prompt/route_capabilities.py",
+        "    emits_per_shot = (\n"
+        "        not is_ref\n"
+        "        and not is_director\n"
+        "        and str(variant or \"\").upper() == \"I2VA\"\n"
+        "    )\n",
+        "    emits_per_shot = (\n"
+        "        not is_director  # 变异：漏排 ref（2026-12-16）\n"
+        "        and str(variant or \"\").upper() == \"I2VA\"\n"
+        "    )\n",
         ("tests/test_i2va_per_shot_firstframe.py"
          "::test_new_state_key_is_declared_and_persisted_and_route_gate_is_narrow",),
         "路线门漏排 ref＝多参 I2VA 会话被当成产逐镜首帧词，返工入口与产物面口径分叉（2026-12-16）",
@@ -5418,13 +5432,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "r2v_brief_uses_refs_hidden",
         # r2v 摘出 brief_uses_refs：生产人/设计师看不到上传素材语义名，阶段 1 自造
         # 另一套资产名，素材循环按名字取词 AssetPromptMissing（2026-12-17 实跑）。
-        "src/minimax_h3_prompt/brief_parser.py",
-        "    if is_director_mode(brief.mode):\n"
-        "        return brief.director_mode == \"r2v\"\n"
-        "    return brief.mode == \"ref\" or brief.variant in FRAME_VARIANTS\n",
-        "    if is_director_mode(brief.mode):\n"
-        "        return False  # 变异：导演台 r2v 参考素材对阶段 1 不可见\n"
-        "    return brief.mode == \"ref\" or brief.variant in FRAME_VARIANTS\n",
+        "src/minimax_h3_prompt/route_capabilities.py",
+        "        uses_refs=True, min_refs=0,\n",
+        "        uses_refs=False, min_refs=0,  "
+        "# 变异：导演台 r2v 参考素材对阶段 1 不可见（2026-12-17）\n",
         ("tests/test_director_prompts.py"
          "::test_r2v_uploaded_semantic_names_reach_stage1_prompts",),
         "导演台 r2v 参考素材对阶段 1 不可见＝设计师自造资产名、素材循环 AssetPromptMissing——"

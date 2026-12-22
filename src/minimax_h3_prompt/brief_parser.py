@@ -26,6 +26,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 from .errors import UserInputError
+from . import route_capabilities as _route_capabilities
+from .route_capabilities import route_capabilities
+
+# 词汇常量的唯一住户已迁到 route_capabilities（#456）；本模块保留原导入路径作为
+# 同对象别名，既有调用方（向导/检查点/校验器等）无需改 import。不在这里重写字面量，
+# 否则改一处漏一处就是第二份口径。
+FRAME_VARIANTS = _route_capabilities.FRAME_VARIANTS
+ROUTE_MODES = _route_capabilities.ROUTE_MODES
+DIRECTOR_MODES = _route_capabilities.DIRECTOR_MODES
+DIRECTOR_ASSET_MODES = _route_capabilities.DIRECTOR_ASSET_MODES
+_DIRECTOR_FRAME_VARIANTS = _route_capabilities._DIRECTOR_FRAME_VARIANTS
 
 if TYPE_CHECKING:  # 防环：injection_card 顶层引 generation→本模块，只能单向
     from .injection_card import VideoOutputParams
@@ -119,26 +130,17 @@ class Brief:
 
 
 # 帧锚点变体：参考图是"首帧/尾帧"，不是角色/场景
-FRAME_VARIANTS = ("I2VA", "FL2VA", "L2VA")
+# （常量 FRAME_VARIANTS 的真实定义在 route_capabilities，这里只经上面别名暴露）
 
 
 def is_ref_mode(mode: str) -> bool:
-    """路线判据的**唯一真源**（父 spec #77）：多参路线＝``mode == "ref"``。
+    """路线判据的兼容委托（父 spec #77；#456 起真源在 route_capabilities）。
 
-    产线此前有三份同义写法（``Brief.is_ref``、``str(mode) == "ref"``、
-    ``generation._route_emits_asset_prompts``），改一处漏一处的后果是「产物出口按多参、
-    素材登记按首尾帧」——父 spec 逐字点名的错判据，也是本仓「同一契约两处口径」的
-    老形态。所有路线分叉都从这里派生，判据本身**只在这里**写一次。
-
-    只认精确小写 ``ref``：``REF`` / ``Ref`` 是拼错的路线值，静默放宽等于把一条本来
+    仍只认精确小写 ``ref``：``REF`` / ``Ref`` 是拼错的路线值，静默放宽等于把一条本来
     该报错的路读成多参（``parse_brief_text`` 的「模式」键已按小写归一，这里的严格
-    只兜住会话文件与外部调用方）。
+    只兜住会话文件与外部调用方）。行为与迁移前逐位相同。
     """
-    return mode == "ref"
-
-
-# 路线的三个合法值（父 spec #100）。顺序即「老路线优先」：base 是默认值。
-ROUTE_MODES = ("base", "ref", "director")
+    return route_capabilities(Brief(mode=mode)).mode == "ref"
 
 
 def validate_route_mode(mode: str) -> str:
@@ -157,23 +159,14 @@ def validate_route_mode(mode: str) -> str:
 
 
 # 导演台路线的四种生成模式（父 spec #100；#170 收口：v2v／rv2v／mixed 已取消）。
-# **唯一声明**：向导菜单、会话读回的校验、后续按模式分派的段规划与提示词出口都从这里取。
-# 顺序即菜单顺序。三种取消的模式不在这里留墓碑常量——旧值一律由「模式无效」兜底。
-DIRECTOR_MODES = ("t2v", "i2v", "fl2v", "r2v")
-
-
+# 常量 DIRECTOR_MODES 的真实定义已迁 route_capabilities（#456）；本处保留别名。
 def is_director_mode(mode: str) -> bool:
-    """路线判据的**唯一真源**（父 spec #100）：导演台路线＝``mode == "director"``。
-
-    与 ``is_ref_mode`` 并列、不合并成一个「是不是新路线」的模糊判断：两条新路线的
-    产物出口不同（导演包 vs 多参六段式），任何一处把二者混读都会让产物形状错位。
+    """路线判据的兼容委托（父 spec #100；#456 起真源在 route_capabilities）。
 
     只认精确小写 ``director``：``DIRECTOR`` / ``Director`` 是拼错的路线值，静默放宽
-    等于把一条本该报错的路读成导演台。``parse_brief_text`` 的「模式」键虽按小写归一，
-    但 brief 文件入口本票**不开**（见该函数末尾的显式拒绝），所以这里的严格只兜住
-    会话文件与外部调用方。
+    等于把一条本该报错的路读成导演台。行为与迁移前逐位相同。
     """
-    return mode == "director"
+    return route_capabilities(Brief(mode=mode)).mode == "director"
 
 
 def validate_director_mode(value: str) -> str:
@@ -194,154 +187,58 @@ def validate_director_mode(value: str) -> str:
 
 
 # 链选择开关已于 #435 收口删除：全产品只剩一条阶段 1 主干（ADR 0045）。
-# 这里保留路线判据，供检查点/逐镜词/QC 门等按会话路线分流；ref 仍走自己的
-# 分段循环与素材台账（不走逐镜词与 QC 检查点），base 与导演台全走主干。
+# 以下能力函数（#456 起）都是一行委托到 route_capabilities 的九行表；旧名与原导入路径
+# 保留给既有调用方，行为首版严格等价，不在这里再写一份判据。
 def is_mainstream_brief(brief: "Brief") -> bool:
-    """这条 brief 是否走主干逐镜/QC 行为面（#435 收口后无开关，按路线判别）。
-
-    旧链已删、只剩一条阶段 1 链；ref 仍在统一链上跑自己的分段循环与素材台账，
-    不需要逐镜词与 QC 检查点，所以返回 False；base 与导演台全走主干。
-    **唯一判据**：分叉点从这里取，不各写 mode 名单。
-    """
-    return not is_ref_mode(brief.mode)
+    """这条 brief 是否走阶段 1 主流面（base 与导演台；ref 走自己的素材/段循环）。"""
+    return route_capabilities(brief).stage1_mainstream_surface
 
 
-# 导演台里**产资产图提示词**的生成模式（设计 §4；父 spec #100「阶段 1 的产出随模式变化」）。
-# 收口后只剩 r2v：它用 `<Picture N>` 指称参考素材；t2v/i2v/fl2v 没有参考素材，
-# 给它们出资产图就是白付三次调用，还会让素材登记凭空多出条目。
-DIRECTOR_ASSET_MODES = ("r2v",)
-
-# 导演台生成模式 → 首尾帧链的帧变体（``director_frame_variant`` 的唯一映射）。
-# 导演台的 ``Brief.variant`` 恒为 T2VA 占位（ADR 0024：模式与变体是两套口径），照读它
-# 会让 i2v/fl2v 都按 T2VA 出词——首帧词静默不产，用户要等到导入导演包才发现段里没图。
-_DIRECTOR_FRAME_VARIANTS = {"i2v": "I2VA", "fl2v": "FL2VA"}
-
-
+# 导演台里产资产图提示词的生成模式等词汇常量已迁 route_capabilities（#456）；
+# 本模块保留 DIRECTOR_ASSET_MODES / _DIRECTOR_FRAME_VARIANTS 同对象别名（文件上部）。
 def route_emits_asset_prompts(brief: Brief) -> bool:
-    """该 brief 是否产**资产图提示词**（人物/道具/场景的生图词）。
-
-    路线能力判据的**唯一真源**（设计 §4）：替换 ``graph/nodes.py`` 里三处 ``brief.is_ref``
-    早退与 ``session_store._route_filtered_state`` 的过滤判据。为什么必须按模式分派而不是
-    「``is_ref`` 或 ``is_director``」：导演台的 t2v/i2v/fl2v 根本没有参考素材，
-    一句 ``or`` 会让每个导演台模式都白跑三个资产图节点，并把三键写进会话。
-
-    ref 恒为真、base 恒为假——两条老路线的判定与改动前逐位相同。
-    """
-    if is_director_mode(brief.mode):
-        return brief.director_mode in DIRECTOR_ASSET_MODES
-    return is_ref_mode(brief.mode)
+    """该 brief 是否产资产图提示词（委托 route_capabilities 表）。"""
+    return route_capabilities(brief).emits_asset_prompts
 
 
 def route_uses_asset_ledger(brief: Brief) -> bool:
-    """该 brief 的参考素材是否登记在**素材台账**里（D7 §4 / D8 §8.1）。
-
-    判据的**唯一真源**：``ref`` 整条路线，加上导演台的 ``r2v``——后者用 ``<Picture N>``
-    指称阶段 1 派生的参考素材，开场图也来自台账。导演台的 t2v/i2v/fl2v 没有参考素材，
-    一句 ``is_ref or is_director`` 会把这些模式一起放行：上传口接受语义名、素材循环
-    凭空多跑几轮——每一处都会把「没有台账」这件事写反。
-
-    ``ref`` 专属的行为（段循环的「只换视频」、段内子集算法那条路线）**不从**这里派生：
-    导演台有自己的段循环与子集口径，混用会让两条产物形状错位。
-    """
-    if is_director_mode(brief.mode):
-        return brief.director_mode == "r2v"
-    return is_ref_mode(brief.mode)
+    """该 brief 的参考素材是否登记素材台账（委托 route_capabilities 表）。"""
+    return route_capabilities(brief).uses_asset_ledger
 
 
 def director_frame_variant(brief: Brief) -> str:
-    """该 brief 的**有效帧变体**：导演台按生成模式映射，其余路线用它自己的 ``variant``。
-
-    为什么要有这一层：导演台的 ``variant`` 是 T2VA 占位（ADR 0024），而 ``i2v``/``fl2v``
-    实际需要首帧/首尾帧生图词。``_make_fl2va_frame_prompt_node`` 若照 ``brief.variant``
-    取句式，两条模式都会落进「T2VA 不需要帧」的早退（或按 T2VA 出词）——静默少图。
-    非导演台路线的返回值与 ``str(brief.variant).upper()`` 逐字相同（零变化）。
-    """
-    if is_director_mode(brief.mode):
-        return _DIRECTOR_FRAME_VARIANTS.get(brief.director_mode, "")
-    return str(brief.variant).upper()
+    """该 brief 的有效帧变体（导演台按模式映射，其余取自身 variant；委托能力表）。"""
+    return route_capabilities(brief).frame_variant
 
 
 def route_emits_frame_prompts(brief: Brief) -> bool:
-    """该 brief 是否产**关键帧生图提示词**（首帧/尾帧）。
-
-    导演台只有 ``i2v``（首帧）与 ``fl2v``（首尾帧）要帧图；base 按变体判；ref 恒为假
-    （多参没有帧槽，锚定由参考素材承担，ADR 0011）。判据同样只住这一处。
-    """
-    if is_director_mode(brief.mode):
-        return director_frame_variant(brief) in FRAME_VARIANTS
-    # 非导演台路线的判据与改动前逐字相同（``variant not in FRAME_VARIANTS`` 的补集）：
-    # 老会话里 ref+T2VA 恒为假、base+I2VA/FL2VA/L2VA 恒为真，一处行为都不动。
-    return str(brief.variant).upper() in FRAME_VARIANTS
+    """该 brief 是否产关键帧生图提示词（委托能力表）。"""
+    return route_capabilities(brief).emits_frame_prompts
 
 
 def route_emits_per_shot_first_frames(brief: Brief) -> bool:
-    """该 brief 是否走**逐镜首帧词**路线（本轮只开 base I2VA）。
-
-    为什么单立判据而不是在节点里裸读 ``brief.mode/variant``：帧词节点、产物落盘、
-    返工入口与 QC 检查都必须认同一道门；四处各写一次比较时，改一处就会让某一处
-    仍按「整片一份开场首帧」走，产物与检查面分叉。导演台 i2v 的段首帧词是另一条
-    既有路径，FL2VA 双帧与 T2VA 无帧也不进这里。
-    """
-    return (not is_ref_mode(brief.mode)
-            and not is_director_mode(brief.mode)
-            and str(brief.variant or "").upper() == "I2VA")
+    """该 brief 是否走逐镜首帧词路线（委托能力表）。"""
+    return route_capabilities(brief).emits_per_shot_first_frames
 
 
 def root_frame_redo_frames(brief: Brief) -> tuple[str, ...]:
-    """该 brief 可做**整片根帧词单帧重出**的帧名（#452，按 first/last 顺序）。
-
-    为什么单立这一份判据：终审卡 revise 入口要决定「本轮点名的首帧/尾帧重出允不允许」，
-    前端提示也要同一份矩阵。它不是「变体双帧才算」——导演台 i2v 有根首帧词（无尾帧）、
-    fl2v 有首尾两份，base L2VA 只有根尾帧词；反过来 base I2VA 的根首帧文件已退役
-    （逐镜首帧词走镜头审的「第 N 镜首帧重出」），ref/t2v/r2v 与 base T2VA 不产根帧词。
-    帧名映射复用 ``generation.variant_frame_names``（变体→帧名唯一真源），函数内延迟
-    导入避免 ``generation`` 顶层反向依赖本模块造成循环。
-    """
-    # 只服务走主干的路线（base 与导演台）；ref 不产根帧词。
-    if not is_mainstream_brief(brief) or route_emits_per_shot_first_frames(brief):
-        return ()
-    from .generation import variant_frame_names
-
-    try:
-        return tuple(variant_frame_names(director_frame_variant(brief)))
-    except KeyError:
-        # 非帧变体（T2VA/空串等）没有关键帧可言：返回空表，由调用方拒绝。
-        return ()
+    """该 brief 可整片根帧词单帧重出的帧名（委托能力表，按 first/last 顺序）。"""
+    return route_capabilities(brief).root_frame_redo_frames
 
 
 def shot_prompt_frame_variant(brief: Brief | None) -> str:
-    """逐镜词帧锚行判据认的变体（I2VA/T2VA 严格检查，其余返回空串不检查）。
-
-    导演台逐镜词不走本轮 base 帧锚口径，故恒返回空串；非 I2VA/T2VA 的 base 路线
-    （FL2VA 等）返回原变体但锚行检查只认前两者，等价放行。
-    """
-    if brief is None or is_director_mode(brief.mode):
-        return ""
-    return str(brief.variant or "").upper()
+    """逐镜词帧锚行判据认的变体（None 仍返回空串，其余委托能力表）。"""
+    return "" if brief is None else route_capabilities(brief).shot_prompt_frame_variant
 
 
 def brief_uses_refs(brief: Brief) -> bool:
-    """该 brief 是否需要参考图：ref 模式（角色/场景）、帧变体（首/尾帧锚点）或导演台 r2v。
-
-    工作台导演台 r2v 的素材与 ref 同口径由阶段 1 派生（零素材起跑），阶段 1 不注入
-    台账 refs；``brief.refs`` 非空只出现在 CLI 文件流程/直接构造的 Brief 上。保留 r2v
-    这一支让那两条入口的参考资产块仍可见（2026-12-17 director-r2v 实跑曾因不可见
-    出现 AssetPromptMissing）。
-    """
-    if is_director_mode(brief.mode):
-        return brief.director_mode == "r2v"
-    return brief.mode == "ref" or brief.variant in FRAME_VARIANTS
+    """该 brief 是否需要参考图（委托能力表；r2v 支保留给 CLI/直接构造入口）。"""
+    return route_capabilities(brief).uses_refs
 
 
 def min_refs(brief: Brief) -> int:
-    """该输入方式最少需要的参考图张数。"""
-    if brief.mode == "ref":
-        return 1
-    if brief.variant == "FL2VA":  # 首尾帧：首帧 + 尾帧
-        return 2
-    if brief.variant in ("I2VA", "L2VA"):  # 仅首帧 / 仅尾帧
-        return 1
-    return 0  # T2VA 纯文字
+    """该输入方式最少需要的参考图张数（委托能力表）。"""
+    return route_capabilities(brief).min_refs
 
 
 def parse_canvas_size(value: str) -> tuple[int, int]:

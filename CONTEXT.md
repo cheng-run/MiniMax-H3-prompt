@@ -18,11 +18,15 @@ FL2VA 首尾帧 / ref 多参）与导演台四模式（t2v / i2v / fl2v / r2v）
 `docs/research/2026-12-18-工作台八条验收路线流程.md` 与 `.cursor/skills/verify-workbench/`；
 本节只是索引。
 
-路线判据的唯一真源在 `brief_parser`：`is_mainstream_brief = not is_ref_mode`（ref 进入多参
-素材循环，其余走主流链）；`route_emits_asset_prompts`（产资产图词的路线）；`route_emits_frame_prompts`
-（director i2v/fl2v 或 base 帧链）；`route_emits_per_shot_first_frames` 只指 base I2VA；
-`route_uses_asset_ledger` = ref 或 director r2v；`director_frame_variant`：i2v→I2VA、fl2v→FL2VA。
-别在别处写裸 `mode` 比较。
+路线能力与判据的唯一真源在 `route_capabilities` 的九行 `RouteCapability` 能力表（#456）：
+`stage1_mainstream_surface`（旧 `is_mainstream_brief = not is_ref_mode`；ref 进入多参素材
+循环，其余走主流链）、`emits_asset_prompts`（产资产图词的路线）、`emits_frame_prompts`
+（director i2v/fl2v 或 base 帧链）、`emits_per_shot_first_frames`（只指 base I2VA）、
+`uses_asset_ledger`（ref 或 director r2v）、`frame_variant`（i2v→I2VA、fl2v→FL2VA）都是
+表字段。`brief_parser` 的 `is_mainstream_brief` / `route_emits_asset_prompts` /
+`route_emits_frame_prompts` / `route_emits_per_shot_first_frames` /
+`route_uses_asset_ledger` / `director_frame_variant` 等旧函数只保留一行委托，别在别处写裸
+`mode` 比较或复制表。
 
 阶段 1 统一主管线（`graph/pipeline.py` 的 `_MAIN_STREAM_STAGE1_CHAIN`）：
 
@@ -159,10 +163,11 @@ producer → director → screenwriter → parallel_designers → art_director
 
 改任何一步之前，按这张清单反查——本仓的「功能缺失」绝大多数不是写错，而是**只改了一条路径、漏了另一条**。
 
-1. **路线判据**：只在 `brief_parser` 的 `is_mainstream_brief` /
+1. **路线判据**：唯一真源是 `route_capabilities.py` 的九行能力表（词汇常量与
+   `RouteCapability` 字段，见「路线能力表」词条）；`brief_parser` 的 `is_mainstream_brief` /
    `route_emits_asset_prompts` / `route_emits_frame_prompts` /
    `route_emits_per_shot_first_frames` / `route_uses_asset_ledger` / `director_frame_variant`
-   里改；节点早退、产物出站、前端能力判据都从这些派生，别新增裸 `mode` 比较。
+   只是旧名一行委托。节点早退、产物出站、前端能力判据都从这些派生，别新增裸 `mode` 比较。
 2. **统一阶段 1 链增删**：`graph/pipeline.py` 的 `_MAIN_STREAM_STAGE1_CHAIN` 与
    `api/jobs.py` 的续段收尾/停点（`mainstream_shot_review` / `mainstream_prompt_review`）
    必须同改；检查节点产物导出、节点清单 `node_manifest`、`session-state.json` 登记表、
@@ -188,6 +193,26 @@ producer → director → screenwriter → parallel_designers → art_director
 `interrupted`（启动对账把 running 收成此态，不自动续跑）。续跑走 `advance` / resolve /
 生产 API；旧终端状态（`stage1_running` / `awaiting_frames` / `segmented_running` /
 `ref_segments_running` / `director_segments_running`）只属于历史向导，不再解释现行流程。
+
+**路线能力表（RouteCapability）**:
+`route_capabilities.py` 是路线词汇与能力事实的唯一真源（#456）：冻结描述符 `RouteCapability` 分三组共 17 字段——身份（`mode`/`variant`/`director_mode`/`selectable`）、流与阶段（`post_stage1_flow`/`stage1_mainstream_surface`/`requires_opening_still`/`segment_prompt_family`）、产物与帧（`emits_asset_prompts`/`uses_asset_ledger`/`frame_variant`/`emits_frame_prompts`/`emits_per_shot_first_frames`/`root_frame_redo_frames`/`shot_prompt_frame_variant`/`uses_refs`/`min_refs`）。声明式九行表＝八条现行路线（base T2VA/I2VA/FL2VA、ref、导演台 t2v/i2v/fl2v/r2v）＋一行旧兼容 base L2VA（`selectable=False`）；全集只有九行，不含未知组合兜底行。对外查询只有 `route_capabilities(brief)` 与 `all_route_capabilities()`；未知/非法组合返回与迁移前旧判据逐字段等价的保守默认值而不抛错。它是纯 module：不导入 `brief_parser`/`generation`，无模型调用或磁盘 IO；`brief_parser` 旧谓词/能力函数保留为一行委托（常量以同对象别名暴露）。
+_Avoid_: 在别处新增裸 `mode` 比较或复制九行表；把兜底组合塞进 `all_route_capabilities()`；让 `route_capabilities` 反向依赖 `brief_parser`
+
+**阶段 1 后流程（post_stage1_flow）**:
+描述符中「阶段 1 之后走哪条流程」的三值词汇：`base_complete`（base 三档终审即 `completed`）、`ref_asset_segment`（ref 素材循环→注入卡→段循环）、`director_stage2_pack`（导演台阶段 2→打包→段循环→交付闸门）。它只描述阶段 1 之后的走向，不能拿来反推阶段 1 节点内行为：ref 虽属 `ref_asset_segment`，在阶段 1 节点内即提前退出并只挂单卡 `stage1_review`。
+_Avoid_: 用 `post_stage1_flow` 代替阶段 1 节点内的路线判断；把 `base_complete`/`ref_asset_segment`/`director_stage2_pack` 当成与 `mainstream` 同名的集合
+
+**阶段 1 主流面（stage1_mainstream_surface）**:
+描述符布尔位，等价旧 `is_mainstream_brief = not is_ref_mode`：非 ref（base 三档与导演台四模式）为真，ref 为假；为真表示走阶段 1 统一主干的逐镜/QC 与两张主流审查卡。必须与「同一条阶段 1 链」区分：ref 也在统一阶段 1 链上，但在节点内就跳过逐镜词/帧词生成、只挂单卡 `stage1_review`，所以「在统一链上」不等于「在主流面」。
+_Avoid_: 把「阶段 1 主流面」读成「八条路线都进两张主流卡」；把它与宽义「主流」混成同一判据
+
+**段提示词家族（segment_prompt_family）**:
+描述符路由段提示词写作用哪套提示词家族：`base`（base 三档）、`ref`（ref 与导演台 r2v）、`director`（导演台 t2v/i2v/fl2v）。导演台 r2v 虽属导演台路线，段提示词仍走 ref 家族（与素材台账同口径），不能按 `mode=director` 一律归 director。
+_Avoid_: 把导演台 r2v 归入 `director` 段词家族；用 `mode` 单值代替本字段
+
+**主流（mainstream）**:
+两义必须分开。**窄义（代码判据）**＝阶段 1 主流面（`stage1_mainstream_surface`／旧 `is_mainstream_brief`），只说明是否非 ref、是否走统一主干的逐镜/QC 与两张主流审查卡。**宽义（旧文档描述性称呼）**＝历史口径里的「base 主流三档」、旧「主流链」或「两张主流卡」这类集合/流程叫法，只用于历史叙述，不能当判据；写 mainstream 时先问是哪一义，代码判据一律取窄义 `stage1_mainstream_surface`。
+_Avoid_: 用宽义「主流」当路由判据；把「主流」与 `base` 或「非 ref」混写；把 ref 说成「不在统一链上」（它与其余路线共链，只是在节点内提前退出）
 
 ## 进度口径（汇报用）
 
