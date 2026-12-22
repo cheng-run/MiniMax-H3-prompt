@@ -5863,10 +5863,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 活跃源码重新长出裸路线比较：行为也许逐路线等价，但 AST 守卫必须报红
         # ——证明「新增裸比较」判据真的咬得住，不是永绿摆设（#464）。
         "src/minimax_h3_prompt/output/assembler.py",
-        '    family = route_capabilities(_RouteQuery(mode=mode)).segment_prompt_family\n',
+        '    family = lookup_route(mode).segment_prompt_family\n',
         '    if mode == "ref":  # 变异：重新引入裸路线模式比较（#464）\n'
         '        return prompt, ""\n'
-        '    family = route_capabilities(_RouteQuery(mode=mode)).segment_prompt_family\n',
+        '    family = lookup_route(mode).segment_prompt_family\n',
         ("tests/test_route_mode_ast_guard.py"
          "::test_active_source_has_no_new_bare_route_mode_comparisons",),
         "活跃源码重新用裸 mode 比较分流＝路线能力表被旁路，"

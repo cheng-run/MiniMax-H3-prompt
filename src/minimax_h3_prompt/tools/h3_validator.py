@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..route_capabilities import route_capabilities
+from ..route_query import lookup_route
 from ..text_patterns import (
     AT_TIMESTAMP as _TIME_RE,
     PICTURE_TAG as _PICTURE_RE,
@@ -653,18 +653,6 @@ def validate_ref(text: str, duration: float | None = None,
     return issues
 
 
-@dataclass
-class _RouteQuery:
-    """校验入口只拿得到 mode/variant 字符串，这里补出能力表查询需要的最小 brief 形状。
-
-    #460：不直接 import Brief，避免低层校验器被 brief_parser 的解析/文件依赖拖住；
-    能力表只读 ``mode``/``variant``/``director_mode`` 三个属性。
-    """
-    mode: str
-    variant: str = "T2VA"
-    director_mode: str = ""
-
-
 def validate_prompt(text: str, mode: str, duration: float | None = None, variant: str = "T2VA",
                     ref_meta: list[tuple[int, str, str]] | None = None) -> list[ValidationIssue]:
     """整片提示词校验：按路线能力表的 ``segment_prompt_family`` 分派。
@@ -675,11 +663,12 @@ def validate_prompt(text: str, mode: str, duration: float | None = None, variant
     指回正确的口；不抛错，因为阶段 1 管线对每条路线都会走一遍这条校验（抛错会把导演台
     会话的整条阶段 1 炸掉）。
 
-    #460：分支判据改从 ``route_capabilities`` 的 ``segment_prompt_family`` 取值，
-    不再在本地写裸 ``mode == "director"/"ref"`` 比较——能力表是路线事实唯一真源，
-    未知/非法组合的保守默认也由表统一给出，校验器不另立第二套分流口径。
+    #460：分支判据从能力表 ``segment_prompt_family`` 取值，不再在本地写裸
+    ``mode == "director"/"ref"`` 比较——能力表是路线事实唯一真源，未知/非法组合的
+    保守默认也由表统一给出，校验器不另立第二套分流口径。查询形状统一走
+    ``route_query.lookup_route``（#455 复审意见 3），这里不保留 ``_RouteQuery`` 副本。
     """
-    family = route_capabilities(_RouteQuery(mode=mode, variant=variant)).segment_prompt_family
+    family = lookup_route(mode, variant=variant).segment_prompt_family
     if family == "director":
         return [ValidationIssue(
             "warning", "DIRECTOR_WHOLE_PROMPT_UNUSED",

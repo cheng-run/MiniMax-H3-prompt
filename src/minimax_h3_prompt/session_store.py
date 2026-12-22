@@ -23,6 +23,7 @@ from .brief_parser import (
 from .kinds import ASSET_MANIFEST_KEYS, ASSET_PROMPT_KEYS
 from .observability import COST_TABLE_KEY, token_meter
 from .route_capabilities import route_capabilities
+from .route_query import DIRECTOR_STAGE2_FLOW, lookup_route
 
 SESSION_FILENAME = "session-state.json"
 # Windows 上 ``os.replace`` 遇到「读者还开着目标文件」会短暂 WinError 5；重试窗口
@@ -425,10 +426,7 @@ def _mode_is_director(mode: str) -> bool:
     导演台在表里（及未知组合兜底行）对应 ``director_stage2_pack``，base/ref 对应
     另外两档，判出来的集合与旧 ``is_director_mode`` 完全相同。
     """
-    return (
-        route_capabilities(Brief(mode=mode)).post_stage1_flow
-        == "director_stage2_pack"
-    )
+    return lookup_route(mode).post_stage1_flow == DIRECTOR_STAGE2_FLOW
 
 
 def _director_mode_from_dict(raw: dict[str, Any], mode: str) -> str:
