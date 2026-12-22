@@ -5846,6 +5846,20 @@ MUTATIONS: tuple[Mutation, ...] = (
          "::test_jobs_api_has_no_bare_route_mode_comparisons",),
         "任务编排重新用裸 mode 比较代替路线能力描述符＝路线口径重新分叉到两处（#457）",
     ),
+    Mutation(
+        "route_mode_guard_misses_bare_comparison_in_active_source",
+        # 活跃源码重新长出裸路线比较：行为也许逐路线等价，但 AST 守卫必须报红
+        # ——证明「新增裸比较」判据真的咬得住，不是永绿摆设（#464）。
+        "src/minimax_h3_prompt/output/assembler.py",
+        '    family = route_capabilities(_RouteQuery(mode=mode)).segment_prompt_family\n',
+        '    if mode == "ref":  # 变异：重新引入裸路线模式比较（#464）\n'
+        '        return prompt, ""\n'
+        '    family = route_capabilities(_RouteQuery(mode=mode)).segment_prompt_family\n',
+        ("tests/test_route_mode_ast_guard.py"
+         "::test_active_source_has_no_new_bare_route_mode_comparisons",),
+        "活跃源码重新用裸 mode 比较分流＝路线能力表被旁路，"
+        "AST 守卫的新增裸比较判据必须报红（#464）",
+    ),
 )
 
 
