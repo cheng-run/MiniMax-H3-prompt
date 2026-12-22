@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .route_capabilities import route_capabilities
+from .route_query import is_base_descriptor, lookup_route
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 # 规划验收闸的时长档**分路线**（ADR 0012）：
@@ -26,26 +26,14 @@ MAX_SEG_S = 15
 BASE_MAX_SEG_S = 10
 
 
-@dataclass
-class _RouteQuery:
-    """规划入口收 mode 字符串（base/ref）；补出能力表查询需要的最小 brief 形状（#460）。
-
-    不 import Brief：分段规划是阶段 1/多参共用的低层模块，不该被 brief 解析依赖拖住；
-    非冻结 dataclass 是为了与 ``_BriefLike`` 的可写协议成员相容（mypy 协议检查）。
-    """
-    mode: str
-    variant: str = "T2VA"
-    director_mode: str = ""
-
-
 def _segment_prompt_family(mode: str) -> str:
-    """把规划入口的 mode 字符串经路线能力表归一成段提示词族（#460）。
+    """把规划入口的 mode 字符串经共享查询适配归一成段提示词族（#460）。
 
     为什么不再写 ``mode == "ref"``：指令文件、时长档、start_state 必填与边界方向
-    四处分叉必须问同一张能力表；否则表一改、这里仍按旧 mode 字面量分流，
-    就是「同一契约两处口径」。
+    四处分叉必须问同一张能力表；查询形状与合成口收在 ``route_query.lookup_route``
+    （#455 复审意见 3），这里不再维护第三份 ``_RouteQuery`` 副本。
     """
-    return route_capabilities(_RouteQuery(mode=mode)).segment_prompt_family
+    return lookup_route(mode).segment_prompt_family
 
 # 注入规划请求的「关键帧实际画面」块标题（有读图结果时才出现）
 FRAME_CONTEXT_HEADER = "【关键帧实际画面（用户提交的图片读图结果，**唯一事实源**；与分镜表冲突时以画面为准）】"
@@ -264,7 +252,8 @@ def parse_segment_plan(text: str, total_s: int, *, mode: str = "base",
 
     #460：时长档、start_state 必填与边界方向都从能力表提示词族派生，不再裸比较 mode。
     """
-    family = _segment_prompt_family(mode)
+    descriptor = lookup_route(mode)
+    family = descriptor.segment_prompt_family
     limit = MAX_SEG_S if family == "ref" else BASE_MAX_SEG_S
     data = _extract_json(text)
     if not isinstance(data, dict):
@@ -318,10 +307,10 @@ def parse_segment_plan(text: str, total_s: int, *, mode: str = "base",
         if family == "ref":
             if not _boundaries_on_cuts(plans, shot_cuts):
                 return None
-        # 显式点名 base：将来第三条路线传 ``shot_cuts`` 时不许被静默套上 base 语义
-        # （``elif not …`` 会把所有非 ref 族都当 base）；family 从能力表来，未知路线兜底
-        # 由表统一决定。
-        elif family == "base" and not _base_boundaries_off_cuts(plans, shot_cuts):
+        # 精确 base 才套边界纪律（#455 复审意见 1）：旧判据只在 mode=="base" 判，
+        # 未知/非法 mode 回落行的提示词族虽同 base，这里必须跳过，不能把未知路线
+        # 静默当 base 拒收（0–5/5–10、切点 5 的两段规划应原样返回）。
+        elif is_base_descriptor(descriptor) and not _base_boundaries_off_cuts(plans, shot_cuts):
             return None
     return plans
 

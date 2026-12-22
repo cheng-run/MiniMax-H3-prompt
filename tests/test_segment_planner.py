@@ -426,6 +426,27 @@ def test_base_plan_without_shot_cuts_skips_the_constraint():
     assert parse_segment_plan(_BASE_ON_CUT_REPLY, total_s=12) is not None
 
 
+@pytest.mark.parametrize("mode", ["mystery", "BASE"])
+def test_unknown_mode_does_not_inherit_base_boundary_rule(mode):
+    """非法/未知 mode 不套 base 边界纪律（#455 复审意见 1）。
+
+    旧判据只在精确 ``mode == "base"`` 判边界；两段 0–5/5–10 且切点在 5，
+    未知 mode 必须返回两段而非因误套 base 规则被拒收。
+    """
+    reply = (
+        '{"segments": ['
+        '{"start_s": 0, "end_s": 5, "shots_in_segment": [1], '
+        '"summary": "A", "end_hook": "她停在栏杆边"},'
+        '{"start_s": 5, "end_s": 10, "shots_in_segment": [2], '
+        '"summary": "B", "end_hook": "她坐下"}]}'
+    )
+    plans = parse_segment_plan(
+        reply, total_s=10, mode=mode, shot_cuts=(5,))
+    assert plans is not None
+    assert [(plan.start_s, plan.end_s) for plan in plans] == [(0, 5), (5, 10)]
+    assert parse_segment_plan(reply, total_s=10, mode="base", shot_cuts=(5,)) is None
+
+
 def test_ref_plan_judges_the_same_replies_the_opposite_way():
     """多参同一份回复的判定与 base 相反（防两条判据串线）。"""
     cuts = (0, 6, 12)
