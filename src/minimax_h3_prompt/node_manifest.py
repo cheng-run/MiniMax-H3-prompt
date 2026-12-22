@@ -29,53 +29,27 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from . import route_capabilities
 from .graph.pipeline import (
     _MAIN_STREAM_STAGE1_CHAIN,
     _PARALLEL_GROUPS,
 )
 
-# 路线模式词表：与 ``SessionDetail.mode`` 同源（base/ref/director）。
-# ``MODES_BASE`` 含 director（#426/#428/#432）：新主干链从此有 base 与导演台 t2v/i2v/r2v
-# 三格会话共走（选链判据住 ``is_mainstream_brief`` 一份），三格的进度格必须同在清单
-# 里——modes 不含 director 时前端进度条按 modes 过滤会把整条新主干链格全数藏掉。
-# 这是模式的呈现面，不是选链面：放行哪一格仍只由 ``is_mainstream_brief`` 说了算，
-# 清单这边只声明「这些模式下可能发出该节点」，与 #415 既有 modes 口径同源。
-MODES_BASE = ("base", "director")
-# 统一链（#435）：base/ref/director 共用同一条链，公共步骤三种路线都能看见；
-# ref 的逐镜/QC 节点在节点内早退，进度按跳过不计。
-MODES_CHAIN = ("base", "ref", "director")
-MODES_DIRECTOR = ("director",)
-# 分段循环现行只有 ref（恒走分段，含 1 段直出）；导演台有自己的段循环节点。
-# #437 retro 修正：旧值含 base 是链切换遗留，base 三档已恒不进段循环（#408/#410/#435），
-# 继续列着会让 base 会话的节点面板永远挂四格「未开始」的分段节点（用户 2026-12-19 实测
-# 报「节点面板乱套」的同族形态）——「哪些路线真会走这条链」只认现行事实。
-MODES_SEGMENT = ("ref",)
-# 素材循环只在素材台账路线（ref 与导演台 r2v）里发生。
-MODES_ASSET = ("ref", "director")
-# ref 带意见改词只在 ref 路线出现（#425）：标签与导演台改词同模板、码单列。
-MODES_REF = ("ref",)
-
+# 路线级可见性不再手抄模式元组（#461）：``modes`` 由 ``route_capabilities`` 能力表
+# 按路线事实现推。为什么：能力表是路线事实的唯一住户，在本 module 另抄一份
+# ``("ref", "director")`` 之类的元组，改表时清单会静默漂移；这里只保留「哪类节点
+# 看哪个能力事实」的谓词，值随表走（每次构建现取，测试扰动能力行必须带动可见性）。
+# 统一链（#435）：base/ref/director 共用同一条阶段 1 链——「现行路线集合」取能力表
+# 的 ``selectable`` 行（旧兼容 base L2VA 不可选、不新增模式入口，mode 仍被 base 覆盖）。
 # 导演台生成模式的可见性细分（#437 retro）：``modes`` 只到路线级（base/ref/director），
 # 导演台四种生成模式（t2v/i2v/fl2v/r2v）共用 director 一格，r2v 的节点面板于是也列出
 # 首帧词/尾帧词这些它永远不跑的格，全显示「未开始」——用户 2026-12-19 实跑当场指出
 # 「导演台 r2v 要什么首帧词」。空元组＝不限导演台模式；非空＝只在这些模式出现。
+# 具体细分同样由能力表事实现推（#461）：资产词看 ``emits_asset_prompts``，素材循环看
+# ``uses_asset_ledger``，帧词看 ``emits_frame_prompts``，尾帧槽看有效帧变体是 FL2VA
+# （首尾帧）——不再抄常量元组，改一行能力事实对应节点组可见性随之变化。
 # 判据与 ``director/frames.give_images_for``、``tailframe.tailframe_segment_types``
 # 同一来源（段有没有首/尾帧槽），这里只是把「哪些模式可能有槽」登记成清单字段。
-DIRECTOR_MODES_R2V = ("r2v",)
-DIRECTOR_MODES_FRAMES = ("i2v", "fl2v")
-DIRECTOR_MODES_TAILFRAME = ("fl2v",)
-
-# 统一阶段 1 链上、只在导演台某些生成模式出现的节点（其余链节点四模式共用）。
-# 资产图提示词组与参考一致性只在产出资产图的 r2v 执行（``_SKIP_WHEN`` 同口径）；
-# 首尾帧词只在有帧链槽的 i2v/fl2v 执行。
-_DIRECTOR_MODES_BY_CODE: dict[str, tuple[str, ...]] = {
-    "parallel_image_prompts": DIRECTOR_MODES_R2V,
-    "image_prompt_character": DIRECTOR_MODES_R2V,
-    "image_prompt_prop": DIRECTOR_MODES_R2V,
-    "image_prompt_scene": DIRECTOR_MODES_R2V,
-    "reference_consistency": DIRECTOR_MODES_R2V,
-    "fl2va_frame_prompts": DIRECTOR_MODES_FRAMES,
-}
 
 
 @dataclass(frozen=True)
@@ -90,7 +64,7 @@ class NodeSpec:
     skip_when: str = ""
     per_segment: bool = False
     # 导演台路线内部的生成模式细分：空＝四种导演台模式都列出；非空＝只在这些模式列出
-    # （见文件头 ``DIRECTOR_MODES_*`` 常量）。其他路线不看这个字段。
+    # （见 ``_director_modes`` 按能力事实的派生）。其他路线不看这个字段。
     director_modes: tuple[str, ...] = ()
 
 
@@ -122,7 +96,7 @@ _LABELS: dict[str, str] = {
     "qc_sequence": "QC 序列检",
     # 新主干检查点之后的续段（写镜 / 收尾；#407）
     "mainstream_continue": "续段执行",
-    # 分段循环（现行只有 ref；``MODES_SEGMENT`` 仍含 base 是旧链遗留 #445）
+    # 分段循环（现行只有 ref，见 ``modes_segment`` 的能力事实派生）
     "segment_plan": "分段规划",
     "segment_write": "第 {n} 段写词",
     "segment_validate": "第 {n} 段校验",
@@ -204,6 +178,35 @@ _SKIP_WHEN: dict[str, str] = {
 }
 
 
+def _route_modes(predicate) -> tuple[str, ...]:
+    """按路线能力事实收集可见的路线级 mode（去重，保持能力表顺序）。
+
+    每次调用都走公开查询口 ``all_route_capabilities()`` 而非缓存模块常量：能力表
+    某行的事实一改，对应节点组的 ``modes`` 必须跟着变（#461 派生测试钉住）。
+    """
+    modes: list[str] = []
+    for capability in route_capabilities.all_route_capabilities():
+        if predicate(capability) and capability.mode not in modes:
+            modes.append(capability.mode)
+    return tuple(modes)
+
+
+def _director_modes(predicate) -> tuple[str, ...]:
+    """按导演台路线能力事实收集可见的导演台生成模式（去重，保持能力表顺序）。
+
+    只扫阶段 1 后走导演台流的行（``post_stage1_flow == "director_stage2_pack"``），
+    不比较 ``mode`` 字面量；能力表某行事实一改（例如给 t2v 开某项能力），对应节点组
+    的 ``director_modes`` 必须跟着变（#461 派生测试钉住）。
+    """
+    modes: list[str] = []
+    for capability in route_capabilities.all_route_capabilities():
+        if (capability.post_stage1_flow == "director_stage2_pack"
+                and capability.director_mode and predicate(capability)
+                and capability.director_mode not in modes):
+            modes.append(capability.director_mode)
+    return tuple(modes)
+
+
 def _spec(
     code: str,
     modes: tuple[str, ...],
@@ -237,6 +240,32 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     # 的模块级环（jobs 只在真正取清单时才加载）。
     from .api import jobs
 
+    # 路线级可见性事实（#461）：全部现取自能力表，不手抄模式元组。
+    modes_chain = _route_modes(lambda cap: cap.selectable)
+    modes_mainstream = _route_modes(lambda cap: cap.stage1_mainstream_surface)
+    modes_segment = _route_modes(
+        lambda cap: cap.post_stage1_flow == "ref_asset_segment")
+    modes_ref = _route_modes(lambda cap: not cap.stage1_mainstream_surface)
+    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger)
+    modes_director = _route_modes(
+        lambda cap: cap.post_stage1_flow == "director_stage2_pack")
+    # 导演台生成模式细分：资产词 / 素材台账 / 帧词 / 尾帧槽各取能力表相应事实。
+    director_modes_assets = _director_modes(lambda cap: cap.emits_asset_prompts)
+    director_modes_ledger = _director_modes(lambda cap: cap.uses_asset_ledger)
+    director_modes_frames = _director_modes(lambda cap: cap.emits_frame_prompts)
+    # 尾帧槽看有效帧变体是 FL2VA（首尾帧）：i2v 的有效帧变体是 I2VA，没有尾帧槽。
+    director_modes_tailframe = _director_modes(
+        lambda cap: cap.emits_frame_prompts and cap.frame_variant == "FL2VA")
+    # 统一阶段 1 链上、只在某些导演台生成模式出现的节点（其余链节点四模式共用）。
+    director_modes_by_code: dict[str, tuple[str, ...]] = {
+        "parallel_image_prompts": director_modes_assets,
+        "image_prompt_character": director_modes_assets,
+        "image_prompt_prop": director_modes_assets,
+        "image_prompt_scene": director_modes_assets,
+        "reference_consistency": director_modes_assets,
+        "fl2va_frame_prompts": director_modes_frames,
+    }
+
     specs: list[NodeSpec] = []
     seen: set[str] = set()
 
@@ -250,55 +279,55 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
         for code in chain:
             children = _PARALLEL_GROUPS.get(code, ())
             add(_spec(code, modes, name, children=children,
-                      director_modes=_DIRECTOR_MODES_BY_CODE.get(code, ())))
+                      director_modes=director_modes_by_code.get(code, ())))
             for child in children:
                 # 子项与组合节点同链、同模式；进度条展开子项时读的就是这些条目。
                 # director_modes 也按子项各自的代码取（``reference_consistency`` 与
                 # 同组 ``cinematographer`` 的适用模式不同：前者只跟资产图路线）。
                 add(_spec(child, modes, name,
-                          director_modes=_DIRECTOR_MODES_BY_CODE.get(child, ())))
+                          director_modes=director_modes_by_code.get(child, ())))
 
-    add_chain(_MAIN_STREAM_STAGE1_CHAIN, MODES_CHAIN, "stage1_mainstream")
+    add_chain(_MAIN_STREAM_STAGE1_CHAIN, modes_chain, "stage1_mainstream")
     # 新主干检查点决议后的续段 job（写镜或收尾）：名字不在链常量里，但同样发进度。
-    add(_spec(jobs.MAINSTREAM_CONTINUE_NODE, MODES_BASE, "stage1_mainstream"))
-    # 分段循环（现行只有 ref，见 ``MODES_SEGMENT``）。代码名带段号的前缀
+    add(_spec(jobs.MAINSTREAM_CONTINUE_NODE, modes_mainstream, "stage1_mainstream"))
+    # 分段循环（现行只有 ref，见 ``modes_segment``）。代码名带段号的前缀
     # 在 jobs 里用常量拼，这里标 per_segment，前端按事件里的两位段号展开模板。
-    add(_spec(jobs.SEGMENT_PLAN_NODE, MODES_SEGMENT, "segment"))
-    add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=True))
-    add(_spec(jobs.SEGMENT_VALIDATE_NODE, MODES_SEGMENT, "segment", per_segment=True))
-    add(_spec(jobs.SEGMENT_ASSEMBLE_NODE, MODES_SEGMENT, "segment"))
+    add(_spec(jobs.SEGMENT_PLAN_NODE, modes_segment, "segment"))
+    add(_spec(jobs.SEGMENT_WRITE_NODE, modes_segment, "segment", per_segment=True))
+    add(_spec(jobs.SEGMENT_VALIDATE_NODE, modes_segment, "segment", per_segment=True))
+    add(_spec(jobs.SEGMENT_ASSEMBLE_NODE, modes_segment, "segment"))
     # ref 带意见改词（#425）：图外步、按段展开——码取 jobs 常量，与进度事件同源。
-    add(_spec(jobs.REF_REWRITE_NODE, MODES_REF, "segment", per_segment=True))
+    add(_spec(jobs.REF_REWRITE_NODE, modes_ref, "segment", per_segment=True))
 
     # 素材循环（ref / 导演台 r2v）
-    add(_spec(jobs.ASSET_WRITE_NODE, MODES_ASSET, "asset",
-              director_modes=DIRECTOR_MODES_R2V))
-    add(_spec(jobs.ASSET_PROOFREAD_NODE, MODES_ASSET, "asset",
-              director_modes=DIRECTOR_MODES_R2V))
-    add(_spec(jobs.ASSET_REWORD_NODE, MODES_ASSET, "asset",
-              director_modes=DIRECTOR_MODES_R2V))
-    add(_spec(jobs.ASSET_RESTORE_NODE, MODES_ASSET, "asset",
-              director_modes=DIRECTOR_MODES_R2V))
+    add(_spec(jobs.ASSET_WRITE_NODE, modes_asset, "asset",
+              director_modes=director_modes_ledger))
+    add(_spec(jobs.ASSET_PROOFREAD_NODE, modes_asset, "asset",
+              director_modes=director_modes_ledger))
+    add(_spec(jobs.ASSET_REWORD_NODE, modes_asset, "asset",
+              director_modes=director_modes_ledger))
+    add(_spec(jobs.ASSET_RESTORE_NODE, modes_asset, "asset",
+              director_modes=director_modes_ledger))
     # 素材替换（#434）：不在链上、只对导演台 r2v（循环外的粗动作与循环 step 分开）。
-    add(_spec(jobs.ASSET_REPLACE_NODE, MODES_DIRECTOR, "asset",
-              director_modes=DIRECTOR_MODES_R2V))
+    add(_spec(jobs.ASSET_REPLACE_NODE, modes_director, "asset",
+              director_modes=director_modes_ledger))
 
     # 导演台阶段 2、段循环、打包与交付
-    add(_spec(jobs.DIRECTOR_OPENING_NODE, MODES_DIRECTOR, "director"))
-    add(_spec(jobs.DIRECTOR_PLAN_NODE, MODES_DIRECTOR, "director"))
+    add(_spec(jobs.DIRECTOR_OPENING_NODE, modes_director, "director"))
+    add(_spec(jobs.DIRECTOR_PLAN_NODE, modes_director, "director"))
     # 写段节点同一个代码名服务两处（#430）：阶段 2 整表写（代码无段号后缀）与
     # 段循环补写缺席运动词（代码带 NN 后缀）；清单按带段号形态标 per_segment，
     # 前端展开模板对两种事件都成立（无后缀事件保持原名展示，不回归）。
-    add(_spec(jobs.DIRECTOR_WRITE_NODE, MODES_DIRECTOR, "director", per_segment=True))
-    add(_spec(jobs.DIRECTOR_FIRSTFRAME_BATCH_NODE, MODES_DIRECTOR, "director",
-              director_modes=DIRECTOR_MODES_FRAMES))
-    add(_spec(jobs.DIRECTOR_STEP_FIRSTFRAME, MODES_DIRECTOR, "director",
-              per_segment=True, director_modes=DIRECTOR_MODES_FRAMES))
-    add(_spec(jobs.DIRECTOR_STEP_TAILFRAME, MODES_DIRECTOR, "director",
-              per_segment=True, director_modes=DIRECTOR_MODES_TAILFRAME))
-    add(_spec(jobs.DIRECTOR_STEP_FINALIZE, MODES_DIRECTOR, "director", per_segment=True))
-    add(_spec(jobs.DIRECTOR_REWRITE_NODE, MODES_DIRECTOR, "director", per_segment=True))
-    add(_spec(jobs.DIRECTOR_PACK_NODE, MODES_DIRECTOR, "director"))
-    add(_spec(jobs.DIRECTOR_DELIVERY_NODE, MODES_DIRECTOR, "director"))
+    add(_spec(jobs.DIRECTOR_WRITE_NODE, modes_director, "director", per_segment=True))
+    add(_spec(jobs.DIRECTOR_FIRSTFRAME_BATCH_NODE, modes_director, "director",
+              director_modes=director_modes_frames))
+    add(_spec(jobs.DIRECTOR_STEP_FIRSTFRAME, modes_director, "director",
+              per_segment=True, director_modes=director_modes_frames))
+    add(_spec(jobs.DIRECTOR_STEP_TAILFRAME, modes_director, "director",
+              per_segment=True, director_modes=director_modes_tailframe))
+    add(_spec(jobs.DIRECTOR_STEP_FINALIZE, modes_director, "director", per_segment=True))
+    add(_spec(jobs.DIRECTOR_REWRITE_NODE, modes_director, "director", per_segment=True))
+    add(_spec(jobs.DIRECTOR_PACK_NODE, modes_director, "director"))
+    add(_spec(jobs.DIRECTOR_DELIVERY_NODE, modes_director, "director"))
 
     return tuple(specs)

@@ -4372,8 +4372,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 素材格 modes 摘掉 director：r2v 会话看不到素材格、步骤带回退阶段名——
         # 「素材格与 ref 同格定义」这条守卫必须咬住（#432，复用 #423 格条目）。
         "src/minimax_h3_prompt/node_manifest.py",
-        'MODES_ASSET = ("ref", "director")',
-        'MODES_ASSET = ("ref",)  # 变异：素材格摘掉 director（#432 点名）',
+        '    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger)\n',
+        '    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger and cap.post_stage1_flow == "ref_asset_segment")  # 变异：素材格摘掉 director（#432 点名）\n',
         ("tests/test_director_r2v_mainstream_432.py"
          "::test_asset_progress_cells_same_definition_for_ref_and_director_r2v",),
         "素材格摘掉 director＝r2v 进度条藏掉素材格——"
@@ -4682,19 +4682,39 @@ MUTATIONS: tuple[Mutation, ...] = (
         "node_manifest_per_segment_flag_off",
         # 带段号节点没标 per_segment：前端不展开模板，进度条显示 ``segment_write-02``。
         "src/minimax_h3_prompt/node_manifest.py",
-        '    add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=True))\n',
-        '    add(_spec(jobs.SEGMENT_WRITE_NODE, MODES_SEGMENT, "segment", per_segment=False))\n',
+        '    add(_spec(jobs.SEGMENT_WRITE_NODE, modes_segment, "segment", per_segment=True))\n',
+        '    add(_spec(jobs.SEGMENT_WRITE_NODE, modes_segment, "segment", per_segment=False))\n',
         ("tests/test_node_manifest.py"
          "::test_per_segment_nodes_are_flagged_for_template_expansion",),
         "带段号节点漏标 per_segment＝段号模板不展开、进度条又回英文原名（#415）",
+    ),
+    Mutation(
+        "node_manifest_handcopies_asset_modes",
+        # 素材链 modes 改回手抄常量：能力表里 ref 的 uses_asset_ledger 一改，清单不跟。
+        "src/minimax_h3_prompt/node_manifest.py",
+        '    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger)\n',
+        '    modes_asset = ("ref", "director")  # 变异：手抄素材链模式（#461）\n',
+        ("tests/test_node_manifest.py"
+         "::test_manifest_route_visibility_is_derived_from_route_capability_facts",),
+        "素材链模式手抄＝扰动 ref 的素材台账能力后资产节点仍显示 ref（#461）",
+    ),
+    Mutation(
+        "node_manifest_handcopies_frame_modes",
+        # 导演台帧词模式改回手抄常量：给 t2v 开 emits_frame_prompts，首帧词节点不跟。
+        "src/minimax_h3_prompt/node_manifest.py",
+        '    director_modes_frames = _director_modes(lambda cap: cap.emits_frame_prompts)\n',
+        '    director_modes_frames = ("i2v", "fl2v")  # 变异：手抄导演台帧模式（#461）\n',
+        ("tests/test_node_manifest.py"
+         "::test_manifest_director_visibility_is_derived_from_director_capability_facts",),
+        "导演台帧模式手抄＝扰动 t2v 的帧词能力后首帧词节点仍不显示 t2v（#461）",
     ),
     Mutation(
         "node_manifest_drops_director_mode_split",
         # 删掉 fl2va_frame_prompts 的导演台模式细分：r2v 节点面板又列出首尾帧提示词
         # （用户 2026-12-19 实跑当场指出「导演台 r2v 要什么首帧词」）。
         "src/minimax_h3_prompt/node_manifest.py",
-        '    "fl2va_frame_prompts": DIRECTOR_MODES_FRAMES,\n',
-        '    "fl2va_frame_prompts": (),  # 变异：不按导演台模式细分（#437 retro）\n',
+        '        "fl2va_frame_prompts": director_modes_frames,\n',
+        '        "fl2va_frame_prompts": (),  # 变异：不按导演台模式细分（#437 retro）\n',
         ("tests/test_node_manifest.py"
          "::test_r2v_never_lists_frame_prompt_nodes_but_keeps_asset_loop",),
         "导演台模式细分丢失＝r2v 面板重新列出首帧/尾帧词并永远显示未开始（#437 retro）",

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from workbench_client import workbench_client
@@ -348,3 +349,120 @@ def test_segment_loop_nodes_belong_to_ref_only() -> None:
     nodes = _by_code(_manifest())
     for code in ("segment_plan", "segment_write", "segment_validate", "segment_assemble"):
         assert nodes[code]["modes"] == ["ref"], f"{code} modes={nodes[code]['modes']}"
+
+
+# ---------------------------------------------------------------------------
+# 5. 路线可见性由能力表派生（#461）
+# ---------------------------------------------------------------------------
+
+def _manifest_specs() -> dict:
+    from minimax_h3_prompt.node_manifest import build_node_manifest
+
+    return {spec.code: spec for spec in build_node_manifest()}
+
+
+def test_manifest_route_visibility_is_derived_from_route_capability_facts(monkeypatch) -> None:
+    """路线级 ``modes`` 由能力表事实现推：改一行能力字段，对应节点组可见性跟着变（#461）。
+
+    基线先钉当前八条路线的分组可见性（迁移前内容不变），再逐个扰动能力行：
+    - ref 摘掉素材台账 → 素材链只剩 director；
+    - 给 t2v 换 ref 后流 → 分段链多出 director；
+    - t2v 摘掉阶段 1 主流面 → ref 专属链多出 director；
+    - ref 标为不可选（旧兼容行）→ 统一阶段 1 链只剩 base/director；
+    - base 三档全摘主流面 → 主流续段只剩 director。
+    清单若回到手抄元组，这些扰动断言立刻变红。
+    """
+    baseline = _manifest_specs()
+    assert baseline["producer"].modes == ("base", "ref", "director")
+    assert baseline["mainstream_continue"].modes == ("base", "director")
+    assert baseline["segment_plan"].modes == ("ref",)
+    assert baseline["ref_rewrite"].modes == ("ref",)
+    assert baseline["asset_write"].modes == ("ref", "director")
+    assert baseline["asset_replace"].modes == ("director",)
+    assert baseline["director_plan"].modes == ("director",)
+
+    from minimax_h3_prompt import route_capabilities
+    from minimax_h3_prompt.node_manifest import build_node_manifest
+
+    def _with_row(route: tuple[str, str, str], **changes: object) -> dict:
+        with monkeypatch.context() as patch:
+            patched = tuple(
+                replace(capability, **changes)
+                if (capability.mode, capability.variant, capability.director_mode) == route
+                else capability
+                for capability in route_capabilities.all_route_capabilities())
+            patch.setattr(route_capabilities, "all_route_capabilities", lambda: patched)
+            return {spec.code: spec for spec in build_node_manifest()}
+
+    assert _with_row(("ref", "T2VA", ""), uses_asset_ledger=False)[
+        "asset_write"].modes == ("director",)
+    assert _with_row(("director", "T2VA", "t2v"),
+                     post_stage1_flow="ref_asset_segment")[
+        "segment_plan"].modes == ("ref", "director")
+    assert _with_row(("director", "T2VA", "t2v"),
+                     stage1_mainstream_surface=False)[
+        "ref_rewrite"].modes == ("ref", "director")
+    assert _with_row(("ref", "T2VA", ""), selectable=False)[
+        "producer"].modes == ("base", "director")
+
+    with monkeypatch.context() as patch:
+        patched = tuple(
+            replace(capability, stage1_mainstream_surface=False)
+            if capability.mode == "base" else capability
+            for capability in route_capabilities.all_route_capabilities())
+        patch.setattr(route_capabilities, "all_route_capabilities", lambda: patched)
+        assert {spec.code: spec for spec in build_node_manifest()}[
+            "mainstream_continue"].modes == ("director",)
+
+
+def test_manifest_director_visibility_is_derived_from_director_capability_facts(
+        monkeypatch) -> None:
+    """导演台生成模式细分由能力表事实现推：扰动一行能力字段，对应节点组跟着变（#461）。
+
+    基线先钉当前细分（迁移前内容不变），再逐个扰动导演台能力行：
+    - 给 t2v 开素材台账 → 素材循环节点多出 t2v；
+    - 给 t2v 开资产图提示词 → 资产图词与参考一致性组多出 t2v；
+    - 给 t2v 开帧词 → 整片首尾帧词与段首帧词节点多出 t2v；
+    - 把 i2v 的有效帧变体改成 FL2VA → 尾帧词节点多出 i2v（尾帧槽看有效帧变体）；
+    - 共用阶段 2/打包节点仍不按导演台模式细分（空表＝四模式都列）。
+    清单若回到手抄常量，这些扰动断言立刻变红。
+    """
+    baseline = _manifest_specs()
+    assert baseline["asset_write"].director_modes == ("r2v",)
+    assert baseline["parallel_image_prompts"].director_modes == ("r2v",)
+    assert baseline["reference_consistency"].director_modes == ("r2v",)
+    assert baseline["fl2va_frame_prompts"].director_modes == ("i2v", "fl2v")
+    assert baseline["director_firstframe_batch"].director_modes == ("i2v", "fl2v")
+    assert baseline["director_firstframe"].director_modes == ("i2v", "fl2v")
+    assert baseline["director_tailframe"].director_modes == ("fl2v",)
+    assert baseline["director_plan"].director_modes == ()
+    assert baseline["director_pack"].director_modes == ()
+
+    from minimax_h3_prompt import route_capabilities
+    from minimax_h3_prompt.node_manifest import build_node_manifest
+
+    def _with_row(route: tuple[str, str, str], **changes: object) -> dict:
+        with monkeypatch.context() as patch:
+            patched = tuple(
+                replace(capability, **changes)
+                if (capability.mode, capability.variant, capability.director_mode) == route
+                else capability
+                for capability in route_capabilities.all_route_capabilities())
+            patch.setattr(route_capabilities, "all_route_capabilities", lambda: patched)
+            return {spec.code: spec for spec in build_node_manifest()}
+
+    t2v_ledger = _with_row(("director", "T2VA", "t2v"), uses_asset_ledger=True)
+    assert t2v_ledger["asset_write"].director_modes == ("t2v", "r2v")
+
+    t2v_assets = _with_row(("director", "T2VA", "t2v"), emits_asset_prompts=True)
+    for code in ("parallel_image_prompts", "image_prompt_character", "image_prompt_prop",
+                 "image_prompt_scene", "reference_consistency"):
+        assert t2v_assets[code].director_modes == ("t2v", "r2v"), code
+
+    t2v_frames = _with_row(("director", "T2VA", "t2v"), emits_frame_prompts=True)
+    for code in ("fl2va_frame_prompts", "director_firstframe_batch", "director_firstframe"):
+        assert t2v_frames[code].director_modes == ("t2v", "i2v", "fl2v"), code
+    assert t2v_frames["director_plan"].director_modes == ()
+
+    i2v_fl2va = _with_row(("director", "T2VA", "i2v"), frame_variant="FL2VA")
+    assert i2v_fl2va["director_tailframe"].director_modes == ("i2v", "fl2v")
