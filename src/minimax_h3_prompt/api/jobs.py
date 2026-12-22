@@ -4483,7 +4483,10 @@ class JobRunner:
                 # ``is_mainstream_fl2va`` 谓词一份（#466：补写/跳过集与闸三处同一
                 # 谓词，不各写一份）。描述符仍由会话简报的导演台模式经
                 # ``director_mode_capability`` 取得，base FL2VA 导演台模式为空走
-                # 保守回落、谓词为假，与原复合条件逐值等价。
+                # 保守回落、谓词为假；单源描述符不再读 brief 主流面，而导演台四行
+                # ``stage1_mainstream_surface`` 恒真，故只在合法会话内与原复合条件
+                # 等价——非法组合（如 mode="ref" 却带 director_mode="fl2va"）不等价
+                # （#465/#466）。
                 if (is_mainstream_fl2va(
                         director_mode_capability(session.brief.director_mode))
                         and not self._director_segments_ready(directory)):

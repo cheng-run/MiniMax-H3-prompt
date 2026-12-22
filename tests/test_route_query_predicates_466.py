@@ -16,7 +16,7 @@ from minimax_h3_prompt.route_query import (
 )
 
 # (模式, 变体, 导演台模式, 主流面, 帧变体, is_mainstream_fl2va, is_mainstream_i2va)
-# 前两列字段字面来自 #456 九行规格；后两列是两个谓词的期望真假，不从表反算。
+# 前五列字段字面来自 #456 九行规格；后两列是两个谓词的期望真假，不从表反算。
 _MATRIX = (
     ("base", "T2VA", "", True, "T2VA", False, False),
     ("base", "I2VA", "", True, "I2VA", False, True),
@@ -65,7 +65,9 @@ def test_mainstream_frame_variant_predicates_match_literal_matrix(
 def test_unknown_combinations_are_false_for_both_predicates(
     mode, variant, director_mode,
 ):
-    """未知组合走能力表保守回落：主流面为假即短路、帧变体为空，两谓词均假。"""
+    """未知组合走能力表保守回落，三例各让至少一个字段不命中（两谓词均假）：
+    unknown-mode 帧变体为空、ref+FL2VA 主流面为假、空模式两项都不命中
+    （主流面为真、帧变体为 T2VA）。"""
     descriptor = lookup_route(mode, variant, director_mode)
     assert is_mainstream_fl2va(descriptor) is False
     assert is_mainstream_i2va(descriptor) is False
