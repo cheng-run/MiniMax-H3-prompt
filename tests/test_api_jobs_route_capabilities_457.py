@@ -55,10 +55,14 @@ _DIRECTOR_T2V_CASES = (
     ("label", "brief", "expected"), _DIRECTOR_T2V_CASES,
     ids=[row[0] for row in _DIRECTOR_T2V_CASES])
 def test_jobs_director_t2v_gate_matches_legacy_matrix(label, brief, expected):
-    """任务编排的 t2v 闸与旧公式同值：主流面看 brief.mode，模式串仍严格小写 t2v。"""
+    """任务编排的 t2v 闸与旧公式同值：主流面看 brief.mode，模式串仍严格小写 t2v。
+
+    #466 删掉 jobs 模块级 ``_is_director_t2v`` 包装后，矩阵期望原样保留，只把
+    读口改为直接读导自 ``route_query`` 的共享实现 ``legacy_director_t2v_gate``。
+    """
     from minimax_h3_prompt.api import jobs
 
-    assert jobs._is_director_t2v(brief) is expected
+    assert jobs.legacy_director_t2v_gate(brief) is expected
 
 
 @pytest.mark.parametrize(("name", "brief", "expected"), CASES, ids=_IDS)

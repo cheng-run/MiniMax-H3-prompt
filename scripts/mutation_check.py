@@ -5932,6 +5932,26 @@ MUTATIONS: tuple[Mutation, ...] = (
         "后端能力表改动未同步生成前端夹具＝两端各持一份事实而测试仍绿；跨端 parity"
         "守卫必须报红（#455 复审意见 8）",
     ),
+    Mutation(
+        "route_predicates_matrix_catches_table_frame_variant_drift",
+        # #466：谓词矩阵必须钉住能力表字段本身。把导演台 fl2v 行的帧变体改成 I2VA
+        # （同结构补丁的另一个合法值）时，查找结果与手写字面期望分歧——矩阵守卫当场红；
+        # 若期望从表字段推导则永远同源绿，这条变异会存活。
+        "src/minimax_h3_prompt/route_capabilities.py",
+        '        mode="director", variant="T2VA", director_mode="fl2v", selectable=True,\n'
+        '        post_stage1_flow="director_stage2_pack", stage1_mainstream_surface=True,\n'
+        '        requires_opening_still=True, segment_prompt_family="director",\n'
+        '        emits_asset_prompts=False, uses_asset_ledger=False, frame_variant="FL2VA",\n',
+        '        mode="director", variant="T2VA", director_mode="fl2v", selectable=True,\n'
+        '        post_stage1_flow="director_stage2_pack", stage1_mainstream_surface=True,\n'
+        '        requires_opening_still=True, segment_prompt_family="director",\n'
+        '        emits_asset_prompts=False, uses_asset_ledger=False, frame_variant="I2VA",'
+        '  # 变异：导演台 fl2v 帧变体漂移（#466）\n',
+        ("tests/test_route_query_predicates_466.py"
+         "::test_mainstream_frame_variant_predicates_match_literal_matrix",),
+        "能力表导演台 fl2v 行的帧变体漂移＝主流 FL2VA 谓词漏认该路线；"
+        "手写期望矩阵守卫必须报红（#466）",
+    ),
 )
 
 

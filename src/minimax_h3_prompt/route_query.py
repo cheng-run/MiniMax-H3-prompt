@@ -2,8 +2,9 @@
 
 为什么单开这个内部模块而不是往 ``route_capabilities`` 加查询口：``#456`` 冻结的对外
 接口只有「描述符 ``RouteCapability`` + 两个查询口（按 brief 查、列全表）」；这里只做
-调用方适配（合成只读查询、兼容缺字段的旧夹具、从全表派生共享流/帧常量与身份谓词），
-不扩大能力表的公共 API，也不把路线事实再抄成第二份字面量表。
+调用方适配（合成只读查询、兼容缺字段的旧夹具、从全表派生共享流/帧常量、身份谓词
+与主流面×帧变体复合谓词），不扩大能力表的公共 API，也不把路线事实再抄成第二份
+字面量表（复合谓词自 #466 起收进这里，调用点不再各写一份合取）。
 """
 from __future__ import annotations
 
@@ -152,6 +153,33 @@ def legacy_director_t2v_gate(brief: Any) -> bool:
     return bool(
         brief_mainstream_surface(brief)
         and is_director_t2v_mode(getattr(brief, "director_mode", "") or "")
+    )
+
+
+def is_mainstream_fl2va(cap: RouteCapability) -> bool:
+    """主流面×FL2VA 帧变体复合谓词（#466 / #465 spec）。
+
+    为什么只收单个已查冻结描述符：编排侧原表达式的帧变体来源有三种（会话简报的
+    导演台模式、局部模式变量、计划对象模式），主流面另看会话简报；收成具名谓词后
+    两条件只读同一描述符的两个字段，改口径只改一处。未知导演台模式经
+    ``director_mode_capability`` 保守回落后帧变体为空，谓词为假；base FL2VA 走该口
+    时导演台模式为空同样为假（与 #457 迁移后的旧复合条件等价）。
+    """
+    return (
+        cap.stage1_mainstream_surface
+        and cap.frame_variant == FRAME_VARIANT_FL2VA
+    )
+
+
+def is_mainstream_i2va(cap: RouteCapability) -> bool:
+    """主流面×I2VA 帧变体复合谓词（#466 / #465 spec）：段步进两处的唯一口径。
+
+    判定与 ``is_mainstream_fl2va`` 同形：先看主流面再看帧变体字段——ref 配
+    FL2VA/I2VA 变体时主流面为假即短路，不把非主流面路线误当成主流 I2VA。
+    """
+    return (
+        cap.stage1_mainstream_surface
+        and cap.frame_variant == FRAME_VARIANT_I2VA
     )
 
 
