@@ -156,3 +156,35 @@ def test_frontend_generated_types_include_endpoint_and_models():
     assert f'"{_ENDPOINT}"' in generated
     assert "RouteCapabilitiesOut" in generated
     assert "RouteCapabilityOut" in generated
+
+
+# ---------------------------------------------------------------------------
+# 4. 跨端夹具一致性：前端 MSW 消费的生成 JSON 不得与后端表漂移
+# ---------------------------------------------------------------------------
+
+_FRONTEND_ROUTE_FIXTURE = (
+    ROOT / "frontend" / "src" / "test" / "routeCapabilities.generated.json")
+
+
+def test_frontend_route_capability_fixture_matches_every_backend_row_and_field():
+    """前端 MSW 的 JSON 夹具必须与能力表逐行、逐字段同值（#455 复审意见 8）。
+
+    为什么需要这条跨端守卫：前端测试跑在 jsdom 里拿不到 Python 真源，原先
+    ``frontend/src/test/routeCapabilities.ts`` 手抄九行×17 字段；后端改一行、漏改
+    手抄副本时组件测试仍全绿。夹具改由 ``scripts/export_route_capabilities_fixture.py``
+    从 ``all_route_capabilities()`` 生成，本用例逐行逐字段（含字段声明顺序）钉住
+    两端的同一份事实，任何一边单独改动都会当场报红。
+    """
+    import json
+
+    fixture = json.loads(_FRONTEND_ROUTE_FIXTURE.read_text(encoding="utf-8"))
+    expected = [_expected_row(capability) for capability in all_route_capabilities()]
+
+    assert isinstance(fixture, list), "夹具应是九行描述符的数组"
+    assert len(fixture) == len(expected) == 9
+    assert fixture == expected
+    for index, (row, expected_row) in enumerate(zip(fixture, expected)):
+        assert list(row) == list(_DESCRIPTOR_FIELDS), (
+            f"第 {index} 行字段集合/顺序应与 RouteCapability 声明同形："
+            f"{list(row)} != {list(_DESCRIPTOR_FIELDS)}")
+        assert row == expected_row

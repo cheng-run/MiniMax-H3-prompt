@@ -5901,6 +5901,36 @@ MUTATIONS: tuple[Mutation, ...] = (
         "工作台存储路线分流重新用裸 mode 比较＝#459 逐文件 AST 断言改接唯一扫描器后"
         "必须仍会报红，不能只是转发一个永绿函数（#464 复审）",
     ),
+    Mutation(
+        "route_capabilities_frontend_fixture_drifted_from_backend_table",
+        # #455 复审意见 8：前端 MSW 的 JSON 夹具若被手改出与后端表的差异，跨端
+        # parity 守卫必须当场报红，证明「不再手抄第二份表」真的有机检兜底。
+        "frontend/src/test/routeCapabilities.generated.json",
+        '    "frame_variant": "I2VA",\n'
+        '    "emits_frame_prompts": true,\n'
+        '    "emits_per_shot_first_frames": true,\n',
+        '    "frame_variant": "I2VA",\n'
+        '    "emits_frame_prompts": true,\n'
+        '    "emits_per_shot_first_frames": false,\n',
+        ("tests/test_api_route_capabilities.py"
+         "::test_frontend_route_capability_fixture_matches_every_backend_row_and_field",),
+        "前端路线夹具手改出与 all_route_capabilities() 不同的字段＝MSW/组件测试跑在"
+        "假描述符上；跨端 parity 守卫必须报红（#455 复审意见 8）",
+    ),
+    Mutation(
+        "route_capabilities_backend_table_drifted_from_frontend_fixture",
+        # 反向一侧：后端表改了却忘记重导夹具，跨端 parity 守卫同样必须报红，
+        # 把「改后端记得跑导出脚本」变成提交前的机检。
+        "src/minimax_h3_prompt/route_capabilities.py",
+        '        mode="base", variant="T2VA", director_mode="", selectable=True,\n'
+        '        post_stage1_flow="base_complete", stage1_mainstream_surface=True,\n',
+        '        mode="base", variant="T2VA", director_mode="", selectable=True,\n'
+        '        post_stage1_flow="base_complete", stage1_mainstream_surface=False,\n',
+        ("tests/test_api_route_capabilities.py"
+         "::test_frontend_route_capability_fixture_matches_every_backend_row_and_field",),
+        "后端能力表改动未同步生成前端夹具＝两端各持一份事实而测试仍绿；跨端 parity"
+        "守卫必须报红（#455 复审意见 8）",
+    ),
 )
 
 
