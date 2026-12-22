@@ -36,6 +36,9 @@ from .routes.media import router as media_router
 from .routes.pipeline_nodes import router as pipeline_nodes_router
 # 参考素材容量四档（#423）：数字只从 ``ref_capacity`` 常量投影，前端零镜像。
 from .routes.ref_capacity import router as ref_capacity_router
+# 路线能力表（#462 / spec #455）：九行 RouteCapability 只读投影，与会话无关，
+# 路径独立于 ``{session_id:path}``；前端路线选择器改消费这一份，不另抄路线常量。
+from .routes.route_capabilities import router as route_capabilities_router
 from .routes.sessions import router as sessions_router
 from .routes.settings import router as settings_router
 from .spa import DEFAULT_DIST, install_spa
@@ -127,6 +130,8 @@ def create_app(
     app.include_router(pipeline_nodes_router)
     # 参考素材容量四档（#423）：只读投影，排在会话路由前只是让「非会话端点」聚在一起。
     app.include_router(ref_capacity_router)
+    # 路线能力表（#462）：只读投影，与画布档/节点清单同一形态，同样不吞斜杠。
+    app.include_router(route_capabilities_router)
     # 设置读写（#390）：路径独立于会话资源（``/settings`` 与 ``/settings/{name}``），
     # ``{session_id:path}`` 在 sessions 路由器内才出现，顺序不影响匹配；
     # 排在 sessions 之前只是让「非会话端点」聚在一起（与 diagnostics 并列）。

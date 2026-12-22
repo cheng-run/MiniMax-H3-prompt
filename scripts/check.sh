@@ -222,6 +222,10 @@ FAST_TESTS=(
   # 节点清单契约（#415 / spec #414 共享章）：链常量→清单覆盖、jobs 发出节点反查、
   # 前端不许手抄标签表三面——都是读源码/端点的秒级守卫，前端手抄表复活这里当场红。
   tests/test_node_manifest.py
+  # 路线能力表只读端点契约（#462 / spec #455 交付切片 3）：响应形状、九行描述符
+  # 字段同形（含旧 L2VA selectable=false）、只读不落盘与契约/生成类型同步——纯
+  # TestClient 秒级守卫（约 1s），漏挂则端点契约漂移退化成全量才跑到（#370 同族）。
+  tests/test_api_route_capabilities.py
   # #437 retro：动作类契约与阶段 1 产物契约的旧断言曾在收尾全量才炸出 4 条
   # （#450 改镜头表审 revise 语义后），两份合计实测约 10 秒，进快档当场红。
   tests/test_api_action_items.py

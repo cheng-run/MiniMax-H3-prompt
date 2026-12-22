@@ -194,6 +194,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/route-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Route Capabilities
+         * @description 九行路线能力表（只读：现取 ``all_route_capabilities()``，不建会话、不落盘）。
+         */
+        get: operations["list_route_capabilities_api_v1_route_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -1304,6 +1324,59 @@ export interface components {
             action: "restored" | "inserted" | "removed";
             /** Field */
             field: string;
+        };
+        /**
+         * RouteCapabilitiesOut
+         * @description 九行路线能力表（``routes`` 顺序即 ``all_route_capabilities()`` 的声明顺序）。
+         */
+        RouteCapabilitiesOut: {
+            /** Routes */
+            routes: components["schemas"]["RouteCapabilityOut"][];
+        };
+        /**
+         * RouteCapabilityOut
+         * @description 一条路线的能力描述符（``route_capabilities.RouteCapability`` 的 JSON 投影）。
+         *
+         *     字段名与描述符逐字同形，覆盖身份／流与阶段／产物与帧三组共 17 字段；
+         *     ``root_frame_redo_frames`` 在描述符里是只读元组，JSON 投影为字符串数组。
+         *     只做形状投影、不做任何默认值或推导——值全部现取自 ``RouteCapability`` 实例，
+         *     确保端点不是第二张表。
+         */
+        RouteCapabilityOut: {
+            /** Director Mode */
+            director_mode: string;
+            /** Emits Asset Prompts */
+            emits_asset_prompts: boolean;
+            /** Emits Frame Prompts */
+            emits_frame_prompts: boolean;
+            /** Emits Per Shot First Frames */
+            emits_per_shot_first_frames: boolean;
+            /** Frame Variant */
+            frame_variant: string;
+            /** Min Refs */
+            min_refs: number;
+            /** Mode */
+            mode: string;
+            /** Post Stage1 Flow */
+            post_stage1_flow: string;
+            /** Requires Opening Still */
+            requires_opening_still: boolean;
+            /** Root Frame Redo Frames */
+            root_frame_redo_frames: string[];
+            /** Segment Prompt Family */
+            segment_prompt_family: string;
+            /** Selectable */
+            selectable: boolean;
+            /** Shot Prompt Frame Variant */
+            shot_prompt_frame_variant: string;
+            /** Stage1 Mainstream Surface */
+            stage1_mainstream_surface: boolean;
+            /** Uses Asset Ledger */
+            uses_asset_ledger: boolean;
+            /** Uses Refs */
+            uses_refs: boolean;
+            /** Variant */
+            variant: string;
         };
         /**
          * SegmentAssetOut
@@ -2515,6 +2588,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RefCapacityOut"];
+                };
+            };
+            /** @description 缺少或无效的工作台访问令牌（problem+json） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Host/Origin 不是本机回环地址（problem+json） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 资源不存在（problem+json） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 请求参数校验失败（problem+json） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description 服务器内部错误（problem+json） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_route_capabilities_api_v1_route_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteCapabilitiesOut"];
                 };
             };
             /** @description 缺少或无效的工作台访问令牌（problem+json） */

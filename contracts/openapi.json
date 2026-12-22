@@ -1292,6 +1292,120 @@
         "title": "RollbackItem",
         "type": "object"
       },
+      "RouteCapabilitiesOut": {
+        "description": "九行路线能力表（``routes`` 顺序即 ``all_route_capabilities()`` 的声明顺序）。",
+        "properties": {
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/RouteCapabilityOut"
+            },
+            "title": "Routes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "routes"
+        ],
+        "title": "RouteCapabilitiesOut",
+        "type": "object"
+      },
+      "RouteCapabilityOut": {
+        "description": "一条路线的能力描述符（``route_capabilities.RouteCapability`` 的 JSON 投影）。\n\n字段名与描述符逐字同形，覆盖身份／流与阶段／产物与帧三组共 17 字段；\n``root_frame_redo_frames`` 在描述符里是只读元组，JSON 投影为字符串数组。\n只做形状投影、不做任何默认值或推导——值全部现取自 ``RouteCapability`` 实例，\n确保端点不是第二张表。",
+        "properties": {
+          "director_mode": {
+            "title": "Director Mode",
+            "type": "string"
+          },
+          "emits_asset_prompts": {
+            "title": "Emits Asset Prompts",
+            "type": "boolean"
+          },
+          "emits_frame_prompts": {
+            "title": "Emits Frame Prompts",
+            "type": "boolean"
+          },
+          "emits_per_shot_first_frames": {
+            "title": "Emits Per Shot First Frames",
+            "type": "boolean"
+          },
+          "frame_variant": {
+            "title": "Frame Variant",
+            "type": "string"
+          },
+          "min_refs": {
+            "title": "Min Refs",
+            "type": "integer"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "post_stage1_flow": {
+            "title": "Post Stage1 Flow",
+            "type": "string"
+          },
+          "requires_opening_still": {
+            "title": "Requires Opening Still",
+            "type": "boolean"
+          },
+          "root_frame_redo_frames": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Root Frame Redo Frames",
+            "type": "array"
+          },
+          "segment_prompt_family": {
+            "title": "Segment Prompt Family",
+            "type": "string"
+          },
+          "selectable": {
+            "title": "Selectable",
+            "type": "boolean"
+          },
+          "shot_prompt_frame_variant": {
+            "title": "Shot Prompt Frame Variant",
+            "type": "string"
+          },
+          "stage1_mainstream_surface": {
+            "title": "Stage1 Mainstream Surface",
+            "type": "boolean"
+          },
+          "uses_asset_ledger": {
+            "title": "Uses Asset Ledger",
+            "type": "boolean"
+          },
+          "uses_refs": {
+            "title": "Uses Refs",
+            "type": "boolean"
+          },
+          "variant": {
+            "title": "Variant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "variant",
+          "director_mode",
+          "selectable",
+          "post_stage1_flow",
+          "stage1_mainstream_surface",
+          "requires_opening_still",
+          "segment_prompt_family",
+          "emits_asset_prompts",
+          "uses_asset_ledger",
+          "frame_variant",
+          "emits_frame_prompts",
+          "emits_per_shot_first_frames",
+          "root_frame_redo_frames",
+          "shot_prompt_frame_variant",
+          "uses_refs",
+          "min_refs"
+        ],
+        "title": "RouteCapabilityOut",
+        "type": "object"
+      },
       "SegmentAssetOut": {
         "description": "本段实际要喂进 ComfyUI 的那几张参考图（D7 §10 / #258）。\n\n``number`` 是**段内重编号**后的 Picture 号（从 1 连续，段词正文里引用的就是它），\n``original_number`` 是整片台账原号（溯源用）。界面**只读**：段内子集由系统算，\n没有任何手改入口——逐段手填等于把闭包算法搬到前端。",
         "properties": {
@@ -3353,6 +3467,78 @@
         "summary": "Get Ref Capacity",
         "tags": [
           "ref-capacity"
+        ]
+      }
+    },
+    "/api/v1/route-capabilities": {
+      "get": {
+        "description": "九行路线能力表（只读：现取 ``all_route_capabilities()``，不建会话、不落盘）。",
+        "operationId": "list_route_capabilities_api_v1_route_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteCapabilitiesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "缺少或无效的工作台访问令牌（problem+json）"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Host/Origin 不是本机回环地址（problem+json）"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "资源不存在（problem+json）"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "请求参数校验失败（problem+json）"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "服务器内部错误（problem+json）"
+          }
+        },
+        "summary": "List Route Capabilities",
+        "tags": [
+          "route-capabilities"
         ]
       }
     },

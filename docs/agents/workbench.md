@@ -18,6 +18,7 @@
 | `api/routes/clarification.py` | `GET /api/v1/clarification-questions`：建会话**之前**按主题现生成起步澄清问题（#338）。路径独立于会话资源——提问发生在会话还没有标识的时候；上限缺省取 `pipeline.max_clarification_rounds`，`<= 0` 直接返回空表且不建模型，生成失败回 502 `clarification_generation_failed` |
 | `api/routes/canvas.py` | `GET /api/v1/canvas-presets`：比例档表、会被问画布的家族、各生图模型的兜底画布与插件网格对齐（#364）。数据全部从 `generation` / `director.pack` 的常量现取，前端渲染选择器与算「实际执行尺寸」都只读这一份，不复制档表；只读、不建会话 |
 | `api/routes/pipeline_nodes.py` | `GET /api/v1/pipeline-nodes`：进度节点清单——代码名、中文标签、所属模式、并行子项与条件跳过判据（#415 / spec #414 共享章）。唯一真源是 `node_manifest.build_node_manifest()`（链上/并行节点从 `graph.pipeline` 链常量现推、图外步取 `api.jobs` 节点常量、标签只住在 `_LABELS`），前端进度条只渲染这份清单，不再手抄标签表；只读、不建会话 |
+| `api/routes/route_capabilities.py` | `GET /api/v1/route-capabilities`：路线能力表只读投影（#462 / spec #455 交付切片 3）。响应 `{"routes":[...]}` 为九行完整 `RouteCapability` 描述符（17 字段与描述符同形，含旧兼容 base L2VA 行及其 `selectable=false`）。唯一真源是 `route_capabilities.all_route_capabilities()`，端点只做投影、不另写规则；只读、不建会话、不落盘、不依赖请求状态 |
 | `api/routes/settings.py` | `GET /api/v1/settings` 与 `PUT /api/v1/settings/{name}`：四份非密钥配置的原文读写、SHA-256 版本保护、排除字段回滚、覆盖前时间戳备份与原子写（#390 / ADR 0044）。白名单与路径解析从同一张 `_SETTINGS_SOURCES` 表派生；校验复用启动口径（`config.validate_agent_semantics` 与三份读取口），不在路由层另抄判据 |
 | `api/routes/assets.py` | 上传素材的收、列与删除（`POST/GET/DELETE /sessions/{id}/assets`）；整只路由器在 `create_app` 里排在 `sessions` 之前，顺序不靠人记 |
 | `api/routes/media.py` | 素材字节读取（`GET/HEAD /media/{asset_id:path}`）；同样排在 `sessions` 之前 |
