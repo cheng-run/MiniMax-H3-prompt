@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import type { ActionItemOut, ArtifactInfo, Asset, JobSummary, SegmentOut } from '@/api/client'
+import type {
+  ActionItemOut,
+  ArtifactInfo,
+  Asset,
+  JobSummary,
+  RouteCapability,
+  SegmentOut,
+} from '@/api/client'
 
 import {
   bridgeFrameName,
@@ -15,9 +22,9 @@ import SegmentCard from './SegmentCard.vue'
 // 「确认分段」按钮（Q4）。段进度用「已通过 x / 总数 y」表达，不用百分比（§4.3）。
 const props = defineProps<{
   sessionId: string
-  // 路线决定段分区的能力（D7 §5.5 / #258；D8 §11 / #265）：ref 与导演台的已通过段
-  // 都能「换一段」（前者只换视频、后者级联作废其后），base 不能。
-  mode: string
+  // 路线能力描述符（#455 复审意见 7）：不再收 mode/directorMode 字符串在组件里
+  // 另抄判据；ref/director 分支、换段能力与 i2v 级联口径全从描述符字段派生。
+  capability: RouteCapability | null
   segments: SegmentOut[]
   assets: Asset[]
   actionItems: ActionItemOut[]
@@ -25,8 +32,6 @@ const props = defineProps<{
   // 导演台的总长落位说明（D8 §6.1 / #262）：目标帧不可达时点名「目标 / 实际 / 差」。
   // 服务端从 director/plan.json 现读派生，base/ref 恒为空表。
   directorNotes?: string[]
-  // 导演台生成模式（#386）：i2v 多段重跑只作废本段，段落文案要按模式区分。
-  directorMode?: string
   // 会话快照里的 job 列表（#398）：段卡按提交时拿到的 job_id 认领改词 job，失败时
   // 原样显示服务端原因。可选——既有 base/ref 用例与调用方不传它。
   jobs?: JobSummary[]
@@ -44,11 +49,8 @@ const currentIndex = computed(() => {
 })
 const emit = defineEmits<{ refresh: [] }>()
 
-const isRef = computed(() => props.mode === 'ref')
-const isDirector = computed(() => props.mode === 'director')
-// 「换一段」的能力判据（D8 §11 / #265）：两条新路线都有，但语义不同构——ref 只换
-// 本段视频，导演台是级联（第 N..末段作废并删缓存）。base 结构性禁止。
-const canResubmit = computed(() => isRef.value || isDirector.value)
+// 「换一段」、ref 意见入口与导演台级联文案的判据都在段卡内直接读能力描述符
+// （#455 复审意见 7）：分区只把描述符原样递下去，不再在本层另算布尔副本。
 // 可选 prop：既有 base/ref 用例不传它；导演台详情总会传（可能为空表）。
 const notes = computed(() => props.directorNotes ?? [])
 
@@ -121,10 +123,7 @@ function startFrameFor(index: number): ArtifactInfo | null {
           :first-frame-prompt-artifact="firstFramePromptFor(segment.index)"
           :tailframe-prompt-artifact="tailframePromptFor(segment.index)"
           :start-frame-artifact="startFrameFor(segment.index)"
-          :can-resubmit="canResubmit"
-          :is-director="isDirector"
-          :is-ref="isRef"
-          :director-mode="directorMode ?? ''"
+          :capability="capability"
           :jobs="jobs ?? []"
           @refresh="emit('refresh')"
         />

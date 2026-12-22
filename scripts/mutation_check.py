@@ -2805,7 +2805,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "director_i2v_rerun_cascades_to_downstream",
         "src/minimax_h3_prompt/api/jobs.py",
         '        follow_downstream = (\n'
-        '            director_mode_capability(brief.director_mode).frame_variant != "I2VA")\n',
+        '            director_mode_capability(brief.director_mode).frame_variant != FRAME_VARIANT_I2VA)\n',
         "        follow_downstream = True  # 变异：i2v 重跑误级联下游\n",
         ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
          "test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment",),
@@ -3847,7 +3847,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # ``_finish_stage2`` 的段循环分叉，HTTP 闭环上该变异无从咬人
         # （#411 三次存活实测，见用例 docstring）。
         "src/minimax_h3_prompt/api/jobs.py",
-        '        return route_capabilities(brief).post_stage1_flow == "ref_asset_segment"\n',
+        '        return route_capabilities(brief).post_stage1_flow == REF_ASSET_SEGMENT_FLOW\n',
         '        return route_capabilities(brief).post_stage1_flow in (\n'
         '            "ref_asset_segment", "base_complete")  # 变异：新主干长片排除失效\n',
         ("tests/test_mainstream_per_shot_408.py"
@@ -4328,7 +4328,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 「素材格与 ref 同格定义」这条守卫必须咬住（#432，复用 #423 格条目）。
         "src/minimax_h3_prompt/node_manifest.py",
         '    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger)\n',
-        '    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger and cap.post_stage1_flow == "ref_asset_segment")  # 变异：素材格摘掉 director（#432 点名）\n',
+        '    modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger and cap.post_stage1_flow == REF_ASSET_SEGMENT_FLOW)  # 变异：素材格摘掉 director（#432 点名）\n',
         ("tests/test_director_r2v_mainstream_432.py"
          "::test_asset_progress_cells_same_definition_for_ref_and_director_r2v",),
         "素材格摘掉 director＝r2v 进度条藏掉素材格——"
@@ -5852,7 +5852,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # AC5 静态守卫只认语法树里的裸 mode/director_mode 比较；这条变异把
         # 硬切分流改回旧写法（行为逐路线等价），确保只有守卫咬得住退化（#457）。
         "src/minimax_h3_prompt/api/jobs.py",
-        '        if director_mode_capability(plan.mode).frame_variant != "I2VA":\n',
+        '        if director_mode_capability(plan.mode).frame_variant != FRAME_VARIANT_I2VA:\n',
         '        if plan.mode != "i2v":  # 变异：重新引入裸模式比较（#457）\n',
         ("tests/test_api_jobs_route_capabilities_457.py"
          "::test_jobs_api_has_no_bare_route_mode_comparisons",),
@@ -5880,7 +5880,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "src/minimax_h3_prompt/brief_parser.py",
         '    return (\n'
         '        route_capabilities(Brief(mode=mode)).post_stage1_flow\n'
-        '        == "ref_asset_segment"\n'
+        '        == REF_ASSET_SEGMENT_FLOW\n'
         '    )\n',
         '    return route_capabilities(Brief(mode=mode)).mode == "ref"'
         '  # 变异：兼容委托写回裸比较（#464）\n',
@@ -5894,7 +5894,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # #459 保留逐文件静态断言的专属变异：断言已改用唯一守卫扫描器，把工作台存储
         # 改回裸 mode 比较（行为对九条合法路线等价）时必须被该断言咬住（#464 复审）。
         "src/minimax_h3_prompt/workbench_store.py",
-        '    if route_capabilities(brief).post_stage1_flow == "director_stage2_pack":\n',
+        '    if route_capabilities(brief).post_stage1_flow == DIRECTOR_STAGE2_FLOW:\n',
         '    if brief.mode == "director":  # 变异：重新引入裸模式比较（#459）\n',
         ("tests/test_route_capability_migration_459.py"
          "::test_workbench_store_route_extraction_has_no_bare_route_mode_comparisons",),

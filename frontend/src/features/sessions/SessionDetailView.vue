@@ -48,7 +48,7 @@ import {
 } from './progress'
 import ProgressBand from './ProgressBand.vue'
 import { isRefSettled } from './refCapacity'
-import { findRouteCapability } from './routeCapabilities'
+import { findRouteCapability, isBaseCompleteFlow, isDirectorStage2Flow } from './routeCapabilities'
 import ReviewTab from './ReviewTab.vue'
 import SegmentsTab from './SegmentsTab.vue'
 import { canDeleteSession, statusLabel, statusTone, stepLabel } from './status'
@@ -154,15 +154,12 @@ const tabs = computed(() => {
   const hasLegacySegments = (detail?.segments?.length ?? 0) > 0
   // 分段分区按描述符的阶段 1 后流判定（#463）：不是 base_complete 的路线都走段循环，
   // 不再在组件里抄一份 mode 名单；旧 base 会话仍按实际段数据给兼容分区。
-  if (
-    capability !== null &&
-    (capability.post_stage1_flow !== 'base_complete' || hasLegacySegments)
-  ) {
+  if (capability !== null && (!isBaseCompleteFlow(capability) || hasLegacySegments)) {
     entries.splice(2, 0, { id: 'segments', label: '分段' })
   }
   // 交付分区（D8 §4.7 / #266）：只有导演台恒有——成片与最终包都由导演台导出、再交回。
   // base/ref 的交付形态是「拼接成片/交付文本」，没有这一格。
-  if (capability?.post_stage1_flow === 'director_stage2_pack') {
+  if (isDirectorStage2Flow(capability)) {
     entries.push({ id: 'delivery', label: '交付' })
   }
   return entries
@@ -365,7 +362,9 @@ const progressView = computed<ProgressView>(() => {
 // 概览事实表的两行派生文案（#367）：值与措辞都由 `facts.ts` 的纯函数给，组件只渲染。
 // 空表（未选画布 / 拿不出声明值）由负责那一行的人自己说清楚——前端不重算尺寸。
 const canvasRow = computed(() => (data.value ? canvasFact(data.value) : null))
-const filmSizeRow = computed(() => (data.value ? filmSizeFact(data.value) : null))
+const filmSizeRow = computed(() =>
+  data.value ? filmSizeFact(data.value, routeCapability.value) : null,
+)
 
 const pendingActionView = computed(() =>
   pendingAction(data.value?.action_items ?? [], data.value?.brief.refs ?? []),
@@ -984,13 +983,12 @@ async function onSessionDeleted(): Promise<void> {
         >
           <SegmentsTab
             :session-id="data.session_id"
-            :mode="data.mode"
+            :capability="routeCapability"
             :segments="data.segments ?? []"
             :assets="data.assets ?? []"
             :action-items="data.action_items ?? []"
             :artifacts="data.artifacts ?? []"
             :director-notes="data.director_notes ?? []"
-            :director-mode="data.brief.director_mode ?? ''"
             :jobs="data.jobs ?? []"
             @refresh="invalidateSnapshot"
           />

@@ -8,10 +8,19 @@ import {
   type ArtifactInfo,
   type Asset,
   type JobSummary,
+  type RouteCapability,
   type SegmentOut,
 } from '@/api/client'
+import { routeCapabilityRows } from '@/test/routeCapabilities'
 import { server } from '@/test/server'
 
+import {
+  FRAME_VARIANT_FL2VA,
+  FRAME_VARIANT_I2VA,
+  ROUTE_FLOW_BASE_COMPLETE,
+  ROUTE_FLOW_REF_ASSET_SEGMENT,
+  findRouteCapability,
+} from './routeCapabilities'
 import SegmentsTab from './SegmentsTab.vue'
 
 // 分段分区（D6-1 只读展示 + D6-4 段视频回交）：段号、时间区间、覆盖镜头、摘要、
@@ -73,6 +82,20 @@ function makeJob(overrides: Partial<JobSummary> = {}): JobSummary {
   }
 }
 
+// 测试用 route/directorMode 只是身份寻址（#455 复审意见 7）：组件收到的是能力描述符，
+// 不再收 mode/directorMode 字符串自行判断；测试 helper 从默认九行夹具解析描述符传入。
+function capabilityFor(route: string, directorMode = ''): RouteCapability {
+  const capability = findRouteCapability(routeCapabilityRows(), {
+    route,
+    variant: 'T2VA',
+    directorMode,
+  })
+  if (capability === null) {
+    throw new Error(`测试夹具缺少路线描述符：${route}/${directorMode}`)
+  }
+  return capability
+}
+
 function mountTab(
   overrides: {
     mode?: string
@@ -82,18 +105,20 @@ function mountTab(
     artifacts?: ArtifactInfo[]
     directorNotes?: string[]
     directorMode?: string
+    capability?: RouteCapability | null
     jobs?: JobSummary[]
   } = {},
 ) {
+  const { mode = 'base', directorMode = '', capability, ...rest } = overrides
   return mount(SegmentsTab, {
     props: {
       sessionId: 'sess-1',
-      mode: 'base',
+      capability: capability !== undefined ? capability : capabilityFor(mode, directorMode),
       segments: [makeSegment()],
       assets: [],
       actionItems: [],
       artifacts: [],
-      ...overrides,
+      ...rest,
     },
   })
 }
@@ -308,6 +333,37 @@ describe('SegmentsTab 换一段（#258）', () => {
     expect(hasReopenButton(wrapper)).toBe(false)
   })
 
+  it('换段准入只看描述符 post_stage1_flow，不认身份字段（#455 复审意见 7）', () => {
+    // 同一行 base 身份把流翻成 ref_asset_segment：按钮与意见入口跟着描述符打开；
+    // 反过来导演台行翻成 base_complete 时两者都收掉——判据住在描述符字段上。
+    const baseTurnedRef = mountTab({
+      capability: {
+        ...capabilityFor('base'),
+        post_stage1_flow: ROUTE_FLOW_REF_ASSET_SEGMENT,
+      },
+      segments: [makeSegment({ status: 'passed' })],
+    })
+    expect(hasReopenButton(baseTurnedRef)).toBe(true)
+    expect(baseTurnedRef.find('[data-feedback]').exists()).toBe(true)
+
+    const directorTurnedBase = mountTab({
+      capability: {
+        ...capabilityFor('director'),
+        post_stage1_flow: ROUTE_FLOW_BASE_COMPLETE,
+      },
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    expect(hasReopenButton(directorTurnedBase)).toBe(false)
+    expect(directorTurnedBase.find('[data-feedback]').exists()).toBe(false)
+
+    // 描述符缺席同样不打开换段（不靠剩余身份字符串猜路线）。
+    const noCapability = mountTab({
+      capability: null,
+      segments: [makeSegment({ status: 'passed' })],
+    })
+    expect(hasReopenButton(noCapability)).toBe(false)
+  })
+
   it('ref 未通过的段不显示「换一段」', () => {
     const wrapper = mountTab({
       mode: 'ref',
@@ -386,6 +442,42 @@ describe('SegmentsTab 换一段（#258）', () => {
     // 文案必须与后端 `affected_segments(follow_downstream=False)` 同口径：只废本段。
     expect(wrapper.text()).toContain('只会作废本段')
     expect(wrapper.text()).not.toContain('正在准备本段按需词')
+  })
+
+  it('导演台级联文案读描述符 frame_variant，不读 director_mode 字面量（#455 复审意见 7）', async () => {
+    server.use(http.post(reopenUrl, () => HttpResponse.json(null)))
+
+    // fl2v 身份 + I2VA 帧变体：描述符说这是 i2v 口径，就必须说「只作废本段」；
+    // 反转（i2v 身份 + FL2VA 帧变体）则回到级联口吻。
+    const i2vByDescriptor = mountTab({
+      capability: {
+        ...capabilityFor('director', 'fl2v'),
+        frame_variant: FRAME_VARIANT_I2VA,
+      },
+      segments: [makeSegment({ status: 'passed', segment_type: 'hard_cut' })],
+    })
+    await i2vByDescriptor
+      .findAll('button')
+      .find((button) => button.text() === '换一段')!
+      .trigger('click')
+    await settle()
+    expect(i2vByDescriptor.text()).toContain('只会作废本段')
+
+    const cascadeByDescriptor = mountTab({
+      capability: {
+        ...capabilityFor('director', 'i2v'),
+        frame_variant: FRAME_VARIANT_FL2VA,
+      },
+      segments: [makeSegment({ status: 'passed', segment_type: 'ending' })],
+    })
+    // 上面 capabilityFor 的 i2v 行在默认夹具里有 I2VA；这里显式翻成 FL2VA。
+    await cascadeByDescriptor
+      .findAll('button')
+      .find((button) => button.text() === '换一段')!
+      .trigger('click')
+    await settle()
+    expect(cascadeByDescriptor.text()).toContain('正在准备本段按需词')
+    expect(cascadeByDescriptor.text()).not.toContain('只会作废本段')
   })
 
   // 意见入口（#398 导演台；#425 ref）：挂在已通过段，空意见走「换一段」、带意见走改词。

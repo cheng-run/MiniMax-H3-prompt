@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from .errors import UserInputError
 from . import route_capabilities as _route_capabilities
 from .route_capabilities import route_capabilities
+from .route_query import DIRECTOR_STAGE2_FLOW, REF_ASSET_SEGMENT_FLOW
 
 # 词汇常量的唯一住户已迁到 route_capabilities（#456）；本模块保留原导入路径作为
 # 同对象别名，既有调用方（向导/检查点/校验器等）无需改 import。不在这里重写字面量，
@@ -145,7 +146,7 @@ def is_ref_mode(mode: str) -> bool:
     """
     return (
         route_capabilities(Brief(mode=mode)).post_stage1_flow
-        == "ref_asset_segment"
+        == REF_ASSET_SEGMENT_FLOW
     )
 
 
@@ -177,7 +178,7 @@ def is_director_mode(mode: str) -> bool:
     """
     return (
         route_capabilities(Brief(mode=mode)).post_stage1_flow
-        == "director_stage2_pack"
+        == DIRECTOR_STAGE2_FLOW
     )
 
 

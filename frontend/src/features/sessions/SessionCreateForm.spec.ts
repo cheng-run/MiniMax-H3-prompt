@@ -8,6 +8,7 @@ import { makeDetail, makeJob } from '@/test/sessionFixtures'
 import { makeRouteCapability, routeCapabilityRows } from '@/test/routeCapabilities'
 import { server } from '@/test/server'
 
+import { ROUTE_FLOW_BASE_COMPLETE } from './routeCapabilities'
 import SessionCreateForm from './SessionCreateForm.vue'
 
 const createUrl = 'http://localhost/api/v1/sessions'
@@ -1179,6 +1180,36 @@ describe('SessionCreateForm 路线能力端点（#463）', () => {
     await wrapper.find('select[name="director_mode"]').setValue('t2v')
     expect(wrapper.text()).toContain('阶段 1 审查通过后先交开场首帧')
     expect(wrapper.text()).not.toContain('文生模式没有开场首帧')
+  })
+
+  it('路线分支读描述符流字段，不按 form.mode 字符串另写判据（#455 复审意见 7）', async () => {
+    // ref 行的流被端点改成 base_complete：选中 ref 后已不再按「多参」口径走，提示句
+    // 与变体下拉的显隐必须随描述符翻转；若组件仍写 form.mode === 'ref'，这里会保持旧样。
+    const refAsBase = routeCapabilityRows().map((row) =>
+      row.mode === 'ref'
+        ? makeRouteCapability({ ...row, post_stage1_flow: ROUTE_FLOW_BASE_COMPLETE })
+        : row,
+    )
+    server.use(http.get(routesUrl, () => HttpResponse.json({ routes: refAsBase })))
+    const { wrapper: refWrapper } = mountRawForm()
+    await settle()
+    await refWrapper.find('input[name="mode"][value="ref"]').setValue()
+    expect(refWrapper.text()).not.toContain('多参会话不选帧变体')
+    expect(refWrapper.find('select[name="variant"]').exists()).toBe(true)
+  })
+
+  it('导演台行流翻成 base_complete 后收起导演台设置与变体隐藏（#455 复审意见 7）', async () => {
+    const directorAsBase = routeCapabilityRows().map((row) =>
+      row.mode === 'director'
+        ? makeRouteCapability({ ...row, post_stage1_flow: ROUTE_FLOW_BASE_COMPLETE })
+        : row,
+    )
+    server.use(http.get(routesUrl, () => HttpResponse.json({ routes: directorAsBase })))
+    const { wrapper } = mountRawForm()
+    await settle()
+    await wrapper.find('input[name="mode"][value="director"]').setValue()
+    expect(wrapper.find('.director-settings').exists()).toBe(false)
+    expect(wrapper.find('select[name="variant"]').exists()).toBe(true)
   })
 
   it('端点加载中不渲染路线选项也不能提交，返回后再展示', async () => {

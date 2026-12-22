@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
+import { routeCapabilityRows } from '@/test/routeCapabilities'
 import { makeDetail } from '@/test/sessionFixtures'
 
 import { canvasFact, filmSizeFact } from './facts'
+import { findRouteCapability } from './routeCapabilities'
 
 // 概览事实表的两行派生文案（#367）。值全部来自服务端（详情响应的
 // `brief.canvas_lines` 与 `film_size`）——这里只断言「拿到什么就说什么」，
@@ -10,6 +12,16 @@ import { canvasFact, filmSizeFact } from './facts'
 
 function detailWith(overrides: Parameters<typeof makeDetail>[0] = {}) {
   return makeDetail(overrides)
+}
+
+// #455 复审意见 7：filmSizeFact 只读能力描述符的流字段；用例 helper 从默认九行夹具
+// 解析描述符，与生产路径（端点下发后 findRouteCapability）同一条寻址。
+function capabilityFor(route: string, directorMode = '') {
+  const capability = findRouteCapability(routeCapabilityRows(), { route, directorMode })
+  if (capability === null) {
+    throw new Error(`测试夹具缺少路线描述符：${route}/${directorMode}`)
+  }
+  return capability
 }
 
 describe('canvasFact 画布行', () => {
@@ -40,7 +52,7 @@ describe('filmSizeFact 成片尺寸行', () => {
       notes: [],
     }
 
-    const row = filmSizeFact(detail)!
+    const row = filmSizeFact(detail, capabilityFor('base'))!
     expect(row.label).toBe('成片尺寸')
     expect(row.value).toContain('480 × 864')
     expect(row.value).toContain('推导的声明值')
@@ -59,7 +71,7 @@ describe('filmSizeFact 成片尺寸行', () => {
       notes: [],
     }
 
-    expect(filmSizeFact(detail)!.note).toBe('')
+    expect(filmSizeFact(detail, capabilityFor('base'))!.note).toBe('')
   })
 
   it('推导注记逐条带上（比例回退、面积夹档不静默）', () => {
@@ -72,14 +84,14 @@ describe('filmSizeFact 成片尺寸行', () => {
       notes: ['画布比例 1:1 无对应比例档，回退最近档 1:1 (Square)'],
     }
 
-    expect(filmSizeFact(detail)!.note).toContain('回退最近档')
+    expect(filmSizeFact(detail, capabilityFor('base'))!.note).toContain('回退最近档')
   })
 
   it('导演台：标签是成片画幅，并说明实际值以节点 width/height 为准', () => {
     const detail = detailWith({ mode: 'director' })
     detail.film_size = { width: 1920, height: 1088, source: 'film_aspect', canvas: null, notes: [] }
 
-    const row = filmSizeFact(detail)!
+    const row = filmSizeFact(detail, capabilityFor('director'))!
     expect(row.label).toBe('成片画幅')
     expect(row.value).toContain('1920 × 1088')
     expect(row.value).toContain('不是实测')
@@ -90,7 +102,7 @@ describe('filmSizeFact 成片尺寸行', () => {
     const detail = detailWith()
     detail.film_size = null
 
-    const row = filmSizeFact(detail)!
+    const row = filmSizeFact(detail, capabilityFor('base'))!
     expect(row.label).toBe('成片尺寸')
     expect(row.value).toContain('推导失败')
   })
@@ -99,7 +111,7 @@ describe('filmSizeFact 成片尺寸行', () => {
     const detail = detailWith({ mode: 'director' })
     detail.film_size = null
 
-    const row = filmSizeFact(detail)!
+    const row = filmSizeFact(detail, capabilityFor('director'))!
     expect(row.label).toBe('成片画幅')
     expect(row.value).toBe('未声明（本会话没有成片画幅答案）')
     expect(row.note).toBe('成片画幅以节点 width/height 为准')
@@ -118,8 +130,28 @@ describe('filmSizeFact 成片尺寸行', () => {
       notes: [],
     }
 
-    const row = filmSizeFact(detail)!
+    const row = filmSizeFact(detail, capabilityFor('ref'))!
     expect(row.label).toBe('成片画幅')
     expect(row.note).toBe('成片画幅以节点 width/height 为准')
+  })
+
+  it('描述符字段决定口径，不用 detail.mode 抄一份路线判据（#455 复审意见 7）', () => {
+    // detail.mode 写 base，但描述符是导演台流：film_size 缺席时按导演台流给「成片画幅」；
+    // 反过来 detail.mode 写 director、描述符是 ref 流时按注入卡口径给「成片尺寸」。
+    // 演示若有人把判据退回读 detail.mode，这两个反例立刻变红。
+    const baseDetail = detailWith({ mode: 'base' })
+    const asDirector = filmSizeFact(baseDetail, capabilityFor('director'))!
+    expect(asDirector.label).toBe('成片画幅')
+    expect(asDirector.value).toBe('未声明（本会话没有成片画幅答案）')
+
+    const directorDetail = detailWith({ mode: 'director' })
+    const asBase = filmSizeFact(directorDetail, capabilityFor('base'))!
+    expect(asBase.label).toBe('成片尺寸')
+    expect(asBase.value).toContain('推导失败')
+  })
+
+  it('描述符缺席时整行不出，不拿 detail.mode 猜路线（#455 复审意见 7）', () => {
+    expect(filmSizeFact(detailWith({ mode: 'director' }), null)).toBeNull()
+    expect(filmSizeFact(detailWith({ mode: 'base' }), null)).toBeNull()
   })
 })

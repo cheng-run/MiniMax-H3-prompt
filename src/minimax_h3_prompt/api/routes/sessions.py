@@ -20,6 +20,13 @@ from pydantic import BaseModel, Field, model_validator
 
 from ...brief_parser import Brief
 from ...route_capabilities import RouteCapability, route_capabilities
+# flow 字面量只在 route_query 从能力表派生一处（#455 复审意见 4）：创建口、
+# 画布分流与 variant 固定口径共享同一组常量，避免改表后逐处漏改。
+from ...route_query import (
+    BASE_COMPLETE_FLOW,
+    DIRECTOR_STAGE2_FLOW,
+    REF_ASSET_SEGMENT_FLOW,
+)
 from ...injection_card import VideoOutputParams
 from ...user_revisions import (
     LAYER_ART,
@@ -210,13 +217,13 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
         raise DirectorModeInvalid(str(exc)) from exc
 
     capability = _route_capability(payload)
-    if capability.post_stage1_flow != "director_stage2_pack":
+    if capability.post_stage1_flow != DIRECTOR_STAGE2_FLOW:
         extra = [name for name in _DIRECTOR_FIELDS
                  if _director_field_is_set(payload, name)]
         if extra:
             raise DirectorParamMissing(
                 f"{mode} 路线不接受导演台参数：{'、'.join(extra)}。")
-        if (capability.post_stage1_flow == "ref_asset_segment"
+        if (capability.post_stage1_flow == REF_ASSET_SEGMENT_FLOW
                 and payload.variant != REF_VARIANT):
             raise HTTPException(
                 422,
@@ -494,9 +501,9 @@ def _canvases_from_payload(payload: SessionCreate) -> dict[str, tuple[int, int]]
     # 再留一份 ``is_ref_mode``/``is_director_mode`` 调用；未知路线已在
     # ``_validate_route_parameters`` 里被拒，兜底行回落 base 分支（返回空表）。
     capability = _route_capability(payload)
-    if capability.post_stage1_flow == "ref_asset_segment":
+    if capability.post_stage1_flow == REF_ASSET_SEGMENT_FLOW:
         return {family: size for family in CANVAS_CHOICE_FAMILIES}
-    if capability.post_stage1_flow == "director_stage2_pack":
+    if capability.post_stage1_flow == DIRECTOR_STAGE2_FLOW:
         from ...director.film_canvas import film_frame_canvases, snap_film_size
         from ...image_config import load_frame_image_model
 
@@ -524,13 +531,13 @@ def _brief_from_payload(payload: SessionCreate) -> Brief:
     # （base_complete / ref_asset_segment / director_stage2_pack），非 base 的两条
     # 正是旧 ``mode in ("ref", "director")`` 覆盖的路线。非法组合由兜底行回落
     # 保守默认，入口已先由 ``_validate_route_parameters`` 拦截。
-    is_director = capability.post_stage1_flow == "director_stage2_pack"
+    is_director = capability.post_stage1_flow == DIRECTOR_STAGE2_FLOW
     return Brief(
         mode=payload.mode,
         # ref 与 director 的 variant 都由服务端固定（见 ``REF_VARIANT``）：ref 不走
         # 帧链（ADR 0011），导演台的 variant 是 T2VA 占位（ADR 0024）。校验已在
         # ``_validate_route_parameters`` 里做过，这里只负责落库口径。
-        variant=(REF_VARIANT if capability.post_stage1_flow != "base_complete"
+        variant=(REF_VARIANT if capability.post_stage1_flow != BASE_COMPLETE_FLOW
                  else payload.variant),
         director_mode=payload.director_mode or "",
         director_node_id=str(payload.director_node_id or "").strip(),

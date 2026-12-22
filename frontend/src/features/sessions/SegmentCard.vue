@@ -13,6 +13,7 @@ import {
   type ArtifactInfo,
   type Asset,
   type JobSummary,
+  type RouteCapability,
   type SegmentOut,
 } from '@/api/client'
 import Button from '@/components/ui/Button.vue'
@@ -21,6 +22,12 @@ import MarkdownBlock from '@/components/ui/MarkdownBlock.vue'
 
 import DirectorPromptBlock from './DirectorPromptBlock.vue'
 import { newIdempotencyKey } from './keys'
+import {
+  capabilityCanResubmitSegments,
+  isDirectorI2vCapability,
+  isDirectorStage2Flow,
+  isRefAssetFlow,
+} from './routeCapabilities'
 import { useClipboardCopy } from './useClipboardCopy'
 
 // 单个执行段的展示（D6 spec §4.2 / §4.3）：段状态、提示词查看/复制、已交视频回看，
@@ -41,25 +48,22 @@ const props = defineProps<{
   // 才传——它还没落盘时不渲染空卡（与按需词、注入卡同一条约定）。属旧链 legacy
   // 产物（spec #437 / #446）：现行段循环不剥尾帧，只有旧会话盘面才有这张图。
   startFrameArtifact?: ArtifactInfo | null
-  // 路线能力（D7 §5.5 / #258；D8 §11 / #265）：ref 与导演台的已通过段都能「换一段」，
-  // base 不开这条边（中间段换掉会断掉下一段的帧锚）。
-  canResubmit: boolean
-  // 是否 ref 路线（#425）：ref 两档同端点——空意见只换视频、带意见只换画面正文。
-  // 意见入口的放行条件住在父组件的 mode 上（组件不按 mode 字符串再分叉一遍）。
-  isRef?: boolean
-  // 导演台换段是**级联**：服务端作废第 N..末段并删缓存，随后起段任务重生成按需词，
-  // 这次没有待办可立刻返回。前端据此给一句「在准备」而不是等一个不存在的待办。
-  isDirector: boolean
-  // 导演台生成模式（#386）：i2v 多段的重跑**只作废本段**，fl2v 仍是级联。文案要
-  // 与后端 `cascade.affected_segments(follow_downstream=...)` 的判据同步，否则界面
-  // 会告诉用户「后面全废了」，而实际后面的通过行还在。
-  directorMode?: string
+  // 路线能力描述符（#455 复审意见 7）：换段准入、ref 意见入口与导演台 i2v 级联
+  // 文案判据全都从描述符字段派生，组件不再对 mode/directorMode 字符串分叉。
+  capability: RouteCapability | null
   // 会话快照里的 job 列表（#398）：带意见改词是后台 job，失败原因只在该 job 的
   // `detail` 里。卡片按提交时拿到的 job_id 认领，失败时原样显示服务端那句。
   jobs?: JobSummary[]
 }>()
 
 const emit = defineEmits<{ refresh: [] }>()
+
+// 换一段能力、ref 意见入口与导演台级联文案（#455 复审意见 7）：判据与后端同一份
+// 描述符字段（流 + 帧变体），不再由父组件递 mode/directorMode 布尔值副本。
+const canResubmit = computed(() => capabilityCanResubmitSegments(props.capability))
+const isRef = computed(() => isRefAssetFlow(props.capability))
+const isDirector = computed(() => isDirectorStage2Flow(props.capability))
+const isDirectorI2v = computed(() => isDirectorI2vCapability(props.capability))
 
 // 状态文案集中一处：未知状态原样显示，不猜一个更好看的词。
 const STATUS_LABELS: Record<string, string> = {
@@ -131,11 +135,11 @@ const preparingHint = computed(() => {
     // 票面字面「正在按你的意见改写本段提示词」原样给用户；后半句让「按意见改写」
     // 这个短语也出现在文案里（AC 明确要求含这四个字），并说明这段时间在干什么。
     // ref 改词不重打包、不级联（#425）：完成后只废本段并挂新视频待办，文案据此分开。
-    return props.isRef
+    return isRef.value
       ? '正在按你的意见改写本段提示词…按意见改写需要几分钟，只换画面正文，完成后只重交本段视频。'
       : '正在按你的意见改写本段提示词…按意见改写需要几分钟，完成后会重新打包并挂出本段视频待办。'
   }
-  return props.directorMode === 'i2v'
+  return isDirectorI2v.value
     ? '正在重出本段按需词…只会作废本段，其余段仍算通过。完成后会挂出本段视频待办。'
     : '正在准备本段按需词…完成后会挂出本段视频待办。'
 })
@@ -165,7 +169,7 @@ async function reopen(): Promise<void> {
     // 导演台空意见也要等段任务重生成按需词（提示「正在准备」）；ref 带意见改词的
     // 后台 job 结束前段保持已通过，也要挂改写提示——两条都是 rewriting 驱动，
     // preparing 只管空意见那条路（#425：ref 意见入口放开后同口径）。
-    preparing.value = props.isDirector || rewriting.value
+    preparing.value = isDirector.value || rewriting.value
     emit('refresh')
   } catch (error) {
     rewriting.value = false

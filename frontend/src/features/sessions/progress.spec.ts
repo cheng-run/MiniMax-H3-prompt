@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import { makeRouteCapability, routeCapabilityRows } from '@/test/routeCapabilities'
 
-import { findRouteCapability } from './routeCapabilities'
+import {
+  ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
+  ROUTE_FLOW_REF_ASSET_SEGMENT,
+  findRouteCapability,
+} from './routeCapabilities'
 import {
   buildProgress,
   formatElapsed,
@@ -446,7 +450,7 @@ describe('buildProgress：步骤判断只读路线能力描述符（#463）', ()
       ...input({ route: 'base', variant: 'T2VA' }),
       capability: makeRouteCapability({
         mode: 'ref',
-        post_stage1_flow: 'ref_asset_segment',
+        post_stage1_flow: ROUTE_FLOW_REF_ASSET_SEGMENT,
         segment_prompt_family: 'ref',
         uses_asset_ledger: true,
       }),
@@ -461,7 +465,7 @@ describe('buildProgress：步骤判断只读路线能力描述符（#463）', ()
       capability: makeRouteCapability({
         mode: 'director',
         director_mode: 't2v',
-        post_stage1_flow: 'director_stage2_pack',
+        post_stage1_flow: ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
         requires_opening_still: true,
       }),
     } as ProgressInput)
@@ -474,7 +478,7 @@ describe('buildProgress：步骤判断只读路线能力描述符（#463）', ()
       capability: makeRouteCapability({
         mode: 'director',
         director_mode: 'fl2v',
-        post_stage1_flow: 'director_stage2_pack',
+        post_stage1_flow: ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
         requires_opening_still: false,
       }),
     } as ProgressInput)
@@ -487,7 +491,7 @@ describe('buildProgress：步骤判断只读路线能力描述符（#463）', ()
       capability: makeRouteCapability({
         mode: 'director',
         director_mode: 't2v',
-        post_stage1_flow: 'director_stage2_pack',
+        post_stage1_flow: ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
         uses_asset_ledger: true,
       }),
     } as ProgressInput)
@@ -498,7 +502,7 @@ describe('buildProgress：步骤判断只读路线能力描述符（#463）', ()
       capability: makeRouteCapability({
         mode: 'director',
         director_mode: 'r2v',
-        post_stage1_flow: 'director_stage2_pack',
+        post_stage1_flow: ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
         uses_asset_ledger: false,
         requires_opening_still: false,
       }),

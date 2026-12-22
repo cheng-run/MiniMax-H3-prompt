@@ -30,6 +30,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from . import route_capabilities
+# 能力表流/帧常量单点派生（#455 复审意见 4）：清单可见性不再逐处手写流与帧变体。
+from .route_query import DIRECTOR_STAGE2_FLOW, FRAME_VARIANT_FL2VA, REF_ASSET_SEGMENT_FLOW
 from .graph.pipeline import (
     _MAIN_STREAM_STAGE1_CHAIN,
     _PARALLEL_GROUPS,
@@ -194,13 +196,13 @@ def _route_modes(predicate) -> tuple[str, ...]:
 def _director_modes(predicate) -> tuple[str, ...]:
     """按导演台路线能力事实收集可见的导演台生成模式（去重，保持能力表顺序）。
 
-    只扫阶段 1 后走导演台流的行（``post_stage1_flow == "director_stage2_pack"``），
+    只扫阶段 1 后走导演台流的行（共享常量 ``DIRECTOR_STAGE2_FLOW``），
     不比较 ``mode`` 字面量；能力表某行事实一改（例如给 t2v 开某项能力），对应节点组
     的 ``director_modes`` 必须跟着变（#461 派生测试钉住）。
     """
     modes: list[str] = []
     for capability in route_capabilities.all_route_capabilities():
-        if (capability.post_stage1_flow == "director_stage2_pack"
+        if (capability.post_stage1_flow == DIRECTOR_STAGE2_FLOW
                 and capability.director_mode and predicate(capability)
                 and capability.director_mode not in modes):
             modes.append(capability.director_mode)
@@ -244,18 +246,18 @@ def build_node_manifest() -> tuple[NodeSpec, ...]:
     modes_chain = _route_modes(lambda cap: cap.selectable)
     modes_mainstream = _route_modes(lambda cap: cap.stage1_mainstream_surface)
     modes_segment = _route_modes(
-        lambda cap: cap.post_stage1_flow == "ref_asset_segment")
+        lambda cap: cap.post_stage1_flow == REF_ASSET_SEGMENT_FLOW)
     modes_ref = _route_modes(lambda cap: not cap.stage1_mainstream_surface)
     modes_asset = _route_modes(lambda cap: cap.uses_asset_ledger)
     modes_director = _route_modes(
-        lambda cap: cap.post_stage1_flow == "director_stage2_pack")
+        lambda cap: cap.post_stage1_flow == DIRECTOR_STAGE2_FLOW)
     # 导演台生成模式细分：资产词 / 素材台账 / 帧词 / 尾帧槽各取能力表相应事实。
     director_modes_assets = _director_modes(lambda cap: cap.emits_asset_prompts)
     director_modes_ledger = _director_modes(lambda cap: cap.uses_asset_ledger)
     director_modes_frames = _director_modes(lambda cap: cap.emits_frame_prompts)
     # 尾帧槽看有效帧变体是 FL2VA（首尾帧）：i2v 的有效帧变体是 I2VA，没有尾帧槽。
     director_modes_tailframe = _director_modes(
-        lambda cap: cap.emits_frame_prompts and cap.frame_variant == "FL2VA")
+        lambda cap: cap.emits_frame_prompts and cap.frame_variant == FRAME_VARIANT_FL2VA)
     # 统一阶段 1 链上、只在某些导演台生成模式出现的节点（其余链节点四模式共用）。
     director_modes_by_code: dict[str, tuple[str, ...]] = {
         "parallel_image_prompts": director_modes_assets,

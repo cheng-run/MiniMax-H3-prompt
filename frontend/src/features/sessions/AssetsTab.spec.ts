@@ -9,7 +9,11 @@ import { server } from '@/test/server'
 import type { ActionItemOut, Asset, RefOut } from '@/api/client'
 
 import AssetsTab from './AssetsTab.vue'
-import { findRouteCapability } from './routeCapabilities'
+import {
+  ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
+  ROUTE_FLOW_REF_ASSET_SEGMENT,
+  findRouteCapability,
+} from './routeCapabilities'
 
 // 素材分区的用例只关心「渲染出什么、点了发什么」；依赖的 API 用 MSW 逐条注入。
 enableAutoUnmount(afterEach)
@@ -881,7 +885,7 @@ describe('AssetsTab 台账判断只读路线能力描述符（#463）', () => {
         assets: [],
         capability: {
           ...capabilityFor('director', 'T2VA', 'r2v'),
-          post_stage1_flow: 'ref_asset_segment',
+          post_stage1_flow: ROUTE_FLOW_REF_ASSET_SEGMENT,
         },
         phase: 'asset_loop',
         status: 'awaiting_human',
@@ -900,7 +904,7 @@ describe('AssetsTab 台账判断只读路线能力描述符（#463）', () => {
         assets: [],
         capability: {
           ...capabilityFor('ref'),
-          post_stage1_flow: 'director_stage2_pack',
+          post_stage1_flow: ROUTE_FLOW_DIRECTOR_STAGE2_PACK,
         },
         phase: 'asset_loop',
         status: 'awaiting_human',

@@ -9,6 +9,7 @@ import type {
 } from '@/api/client'
 
 import type { NodeLabelLookup } from './nodeLabels'
+import { isDirectorStage2Flow, isRefAssetFlow } from './routeCapabilities'
 
 // 概览分区顶部的步骤带（#272）：把「这条路线一共要经过哪些步骤、现在到哪一步」
 // 从快照与流上进度算成一份**纯数据**。没有 DOM、没有定时器、没有全局状态——
@@ -627,8 +628,9 @@ export function buildProgress(input: ProgressInput): ProgressView {
   const capability = input.capability
 
   // 阶段 1 后流直接从描述符的 post_stage1_flow 分派（#463）：不再按 route 名
-  // 写 ref/director/base 三份判断副本；未知枚举值按 base 侧兜底（与后端保守默认同向）。
-  if (capability.post_stage1_flow === 'ref_asset_segment') {
+  // 写 ref/director/base 三份判断副本；流字面量收在 routeCapabilities 单点（#455
+  // 复审意见 4），未知枚举值按 base 侧兜底（与后端保守默认同向）。
+  if (isRefAssetFlow(capability)) {
     const currentKey = refCurrentKey(input, facts)
     const asset = refAssetProgress(input, facts)
     const detailOf = (key: string): string => {
@@ -640,7 +642,7 @@ export function buildProgress(input: ProgressInput): ProgressView {
     return finishView(input, applyStates(REF_STEPS, currentKey, detailOf))
   }
 
-  if (capability.post_stage1_flow === 'director_stage2_pack') {
+  if (isDirectorStage2Flow(capability)) {
     // 开场帧步恒列（#427）：DIRECTOR_STEPS 全列、不按模式过滤掉这一格。需要
     // 真实收图的路线由描述符 requires_opening_still 声明（#463），或快照里还留着
     // 这条待办的旧会话走既有当前步推导；其余这一格显式已跳过，分清「没跑」和「忘跑」。

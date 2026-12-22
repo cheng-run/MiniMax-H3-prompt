@@ -21,6 +21,7 @@ from ..brief_parser import Brief
 from ..route_capabilities import route_capabilities
 from ..route_query import (
     DIRECTOR_STAGE2_FLOW,
+    FRAME_VARIANT_I2VA,
     REF_ASSET_SEGMENT_FLOW,
     descriptor_is_director_t2v,
     is_base_descriptor,
@@ -1333,7 +1334,7 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
     # 只能猜锚行（真实会混出错镜号/无锚行/T2VA 三态），缺后者逐镜词与首帧图各写各的。
     # T2VA 不传首帧词；请求仍不带任何他镜行（邻镜行只进首帧词生成请求）。
     first_frame = (shot_first_frame_prompt(state, shot_number)
-                   if variant == "I2VA" else "")
+                   if variant == FRAME_VARIANT_I2VA else "")
     return (
         f"请为第 {shot_number} 镜写一条自包含的逐镜全量描述提示词。\n"
         + _ctx(

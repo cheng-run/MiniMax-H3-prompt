@@ -17,6 +17,12 @@ import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 
 import { snapCanvasSize } from './canvas'
 import { newIdempotencyKey } from './keys'
+import {
+  findRouteCapability,
+  isBaseCompleteFlow,
+  isDirectorStage2Flow,
+  isRefAssetFlow,
+} from './routeCapabilities'
 
 // 新建会话表单（spec §5）：字段与默认值在这里显式给出——服务端 SessionCreate 的缺省
 // 仍是 duration=4.0 / variant=T2VA，前端必须自己发送 5 / FL2VA，不能依赖服务端缺省。
@@ -83,16 +89,6 @@ const form = reactive({
   canvasHeight: '' as string,
 })
 
-// 比例档与兜底画布来自服务端只读端点（#364）：**不在前端复写比例档表**（spec US19）。
-// 拉取失败时选择器整块不出现——这是加法，不能因为它把表单挡住（提交照常不带 canvas）。
-// `enabled` 绑在路线判据上：base 路线不显示画布，也就不必替它拉一次档表。
-const { data: canvasPresets } = useQuery({
-  queryKey: ['canvas-presets'],
-  queryFn: listCanvasPresets,
-  enabled: computed(() => form.mode !== 'base'),
-  retry: false,
-})
-
 // 路线能力表（#463 / spec #455）：路线选择器与开场首帧提示的唯一来源。失败时不保留
 // 本地常量兜底——隐藏全部路线选项、显示错误与重试、锁住提交，免得用户拿着猜出来
 // 的路线继续建会话。加载期间同样不渲染猜测选项。
@@ -113,6 +109,19 @@ const selectableRoutes = computed<RouteCapability[]>(() =>
   (routeCapabilities.value?.routes ?? []).filter((route) => route.selectable),
 )
 const routesReady = computed(() => routeCapabilities.value !== undefined && !routesFailed.value)
+// 当前选中身份对应的能力描述符（#455 复审意见 7）：下面所有路线分支都读这个描述符
+// 的流/帧字段，不再按 form.mode 字符串另写一份布尔判据。端点未就绪或失败时返回 null，
+// 由模板隐藏选项、显示错误与重试；既不拿本地常量猜，也不沿用旧值继续提交。
+const selectedCapability = computed<RouteCapability | null>(() => {
+  if (!routesReady.value || !routeCapabilities.value) {
+    return null
+  }
+  return findRouteCapability(routeCapabilities.value.routes, {
+    route: form.mode,
+    variant: form.variant,
+    directorMode: form.directorMode,
+  })
+})
 // 三个路线模式单选：按描述符里现行行的出现顺序去重；没有 selectable 行的模式不出现。
 const routeModeOptions = computed(() => {
   const seen = new Set<string>()
@@ -128,7 +137,7 @@ const routeModeOptions = computed(() => {
 })
 const baseVariantOptions = computed(() =>
   selectableRoutes.value
-    .filter((route) => route.mode === 'base')
+    .filter((route) => isBaseCompleteFlow(route))
     .map((route) => ({
       value: route.variant,
       label: BASE_VARIANT_LABELS[route.variant] ?? route.variant,
@@ -136,7 +145,7 @@ const baseVariantOptions = computed(() =>
 )
 const directorModeOptions = computed(() =>
   selectableRoutes.value
-    .filter((route) => route.mode === 'director' && route.director_mode !== '')
+    .filter((route) => isDirectorStage2Flow(route) && route.director_mode !== '')
     .map((route) => ({
       value: route.director_mode,
       label: DIRECTOR_MODE_LABELS[route.director_mode] ?? route.director_mode,
@@ -145,7 +154,7 @@ const directorModeOptions = computed(() =>
 const selectedDirectorCapability = computed(
   () =>
     routeCapabilities.value?.routes.find(
-      (route) => route.mode === 'director' && route.director_mode === form.directorMode,
+      (route) => isDirectorStage2Flow(route) && route.director_mode === form.directorMode,
     ) ?? null,
 )
 const routesErrorText = computed(() =>
@@ -163,13 +172,13 @@ watch(
     if (modes.length > 0 && !modes.includes(form.mode)) {
       form.mode = modes[0] as typeof form.mode
     }
-    if (form.mode === 'base') {
+    if (isBaseCompleteFlow(selectedCapability.value)) {
       const variants = baseVariantOptions.value.map((option) => option.value)
       if (variants.length > 0 && !variants.includes(form.variant)) {
         form.variant = variants.includes(DEFAULT_VARIANT) ? DEFAULT_VARIANT : variants[0]
       }
     }
-    if (form.mode === 'director') {
+    if (isDirectorStage2Flow(selectedCapability.value)) {
       const directorModes = directorModeOptions.value.map((option) => option.value)
       if (form.directorMode !== '' && !directorModes.includes(form.directorMode)) {
         form.directorMode = ''
@@ -180,10 +189,11 @@ watch(
 )
 
 // ref 与 director 都不走帧链（ADR 0011 / 0024）：选它们时变体下拉整格隐藏。
-// director 的 variant 由服务端固定落 T2VA 占位，ref 同理。
-const isRef = computed(() => form.mode === 'ref')
-const isDirector = computed(() => form.mode === 'director')
-const hidesVariant = computed(() => isRef.value || isDirector.value)
+// director 的 variant 由服务端固定落 T2VA 占位，ref 同理。判据读描述符流字段
+// （#455 复审意见 7），不再按 form.mode 字符串另写一份。
+const isRef = computed(() => isRefAssetFlow(selectedCapability.value))
+const isDirector = computed(() => isDirectorStage2Flow(selectedCapability.value))
+const hidesVariant = computed(() => !isBaseCompleteFlow(selectedCapability.value))
 // 创建提示句分叉（#427）：要开场帧的模式先提示交图，文生模式明说这一格已跳过
 // ——两句都从描述符的 `requires_opening_still` 派生（#463），用户选了不需要开场帧
 // 的路线就不该再看到「先交开场首帧」那句会误导去交图的文案。
@@ -201,6 +211,17 @@ const directorStageHint = computed(() => {
 // （CONTEXT「画布」「成片画幅」两节：三者不可在文案里混用）。
 const showsCanvas = computed(() => isRef.value || isDirector.value)
 const canvasHeadline = computed(() => (isDirector.value ? '成片画幅' : '生图画布'))
+
+// 比例档与兜底画布来自服务端只读端点（#364）：**不在前端复写比例档表**（spec US19）。
+// 拉取失败时选择器整块不出现——这是加法，不能因为它把表单挡住（提交照常不带 canvas）。
+// `enabled` 绑在描述符派生的 showsCanvas 上：base 主流面不显示画布，也就不必替它拉
+// 一次档表；判据不按 form.mode 字符串另写一份（#455 复审意见 7）。
+const { data: canvasPresets } = useQuery({
+  queryKey: ['canvas-presets'],
+  queryFn: listCanvasPresets,
+  enabled: computed(() => showsCanvas.value),
+  retry: false,
+})
 
 // 比例档选项：服务端下发的档表原样渲染，末项是「自定义比例」（与 CLI 的菜单同构）。
 const ratioPresets = computed(() => canvasPresets.value?.presets ?? [])

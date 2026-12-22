@@ -1,4 +1,6 @@
-import type { SessionDetail } from '@/api/client'
+import type { RouteCapability, SessionDetail } from '@/api/client'
+
+import { isBaseCompleteFlow, isDirectorStage2Flow, isRefAssetFlow } from './routeCapabilities'
 
 // 概览事实表的两行派生文案（#367 / spec #363 US8–US10）。
 //
@@ -27,14 +29,24 @@ export function canvasFact(detail: SessionDetail): FactRow {
   }
 }
 
-/** 成片尺寸行：推导的声明值，不是实测值（CONTEXT「成片尺寸」「视频输出」）。 */
-export function filmSizeFact(detail: SessionDetail): FactRow | null {
+/** 成片尺寸行：推导的声明值，不是实测值（CONTEXT「成片尺寸」「视频输出」）。
+ *
+ *  路线口径只读能力端点解析出的描述符（#455 复审意见 7）：不再按 detail.mode
+ *  字面量猜路线；描述符缺席时整行不出，由外层显示路线能力错误与重试。
+ */
+export function filmSizeFact(
+  detail: SessionDetail,
+  capability: RouteCapability | null,
+): FactRow | null {
   const film = detail.film_size ?? null
   // 口径由服务端的 `film_size.source` 决定，前端不自己再判一次路线：两份推导
   // （导演台的成片画幅、base/ref 的注入卡视频输出）语义不同，由后端标注哪一份。
-  // 只有 `film_size` 缺席时才退回落 `mode`——那时没有 source 可读，只能按路线说清
+  // 只有 `film_size` 缺席时才按描述符回落——那时没有 source 可读，只能按路线说清
   // 「为什么这一行没有值」。
-  const source = film?.source ?? (detail.mode === 'director' ? 'film_aspect' : 'video_output')
+  if (capability === null) {
+    return null
+  }
+  const source = film?.source ?? (isDirectorStage2Flow(capability) ? 'film_aspect' : 'video_output')
   if (source === 'film_aspect') {
     // 导演台：这一格是**成片画幅**（向导唯一问一次的答案），实际执行值以节点为准
     // （CONTEXT「视频输出」：包 output 与声明值都可能与节点不符）。
@@ -46,7 +58,7 @@ export function filmSizeFact(detail: SessionDetail): FactRow | null {
       note: '成片画幅以节点 width/height 为准',
     }
   }
-  if (detail.mode !== 'base' && detail.mode !== 'ref') {
+  if (!isBaseCompleteFlow(capability) && !isRefAssetFlow(capability)) {
     // 未知路线的 `film_size` 本该为 null；万一后端给了值也不猜口径，整行不出。
     return null
   }

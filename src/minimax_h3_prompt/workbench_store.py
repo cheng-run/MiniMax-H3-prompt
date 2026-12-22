@@ -32,6 +32,8 @@ from . import step_machine
 from .brief_parser import Brief
 from .kinds import KIND_PICTURE, KINDS
 from .route_capabilities import route_capabilities
+# 流字段比较共享常量统一从能力表派生（#455 复审意见 4），不在存储层另抄字面量。
+from .route_query import DIRECTOR_STAGE2_FLOW
 from .image_config import image_model_label
 from .image_routing import ENTRY_KEY as IMAGE_MODEL_KEY
 from .ref_capacity import (
@@ -2331,7 +2333,7 @@ def _derive_film_size(brief: Brief) -> FilmSizeOut | None:
     """``_film_size`` 的本体：两条既有推导函数各取一处，纯函数、无降级。"""
     # #459：导演台路线从能力描述符的分流字段识别（与创建口／假管线同一条口径）；
     # base／ref 及未知组合的兜底行都不是导演台流，保持注入卡口径。
-    if route_capabilities(brief).post_stage1_flow == "director_stage2_pack":
+    if route_capabilities(brief).post_stage1_flow == DIRECTOR_STAGE2_FLOW:
         from .director.film_canvas import film_size_for
 
         film = film_size_for(brief)
@@ -2972,7 +2974,7 @@ class WorkbenchSessionStore:
             director_notes=(
                 _director_notes(directory, session.brief.duration)
                 if route_capabilities(session.brief).post_stage1_flow
-                == "director_stage2_pack" else []),
+                == DIRECTOR_STAGE2_FLOW else []),
         )
         detail._stage_state = dict(session.stage_state)
         detail._asset_ledger = [dict(entry) for entry in session.asset_ledger]
