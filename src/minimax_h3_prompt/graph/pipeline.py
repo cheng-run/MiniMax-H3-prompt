@@ -14,11 +14,11 @@ from langgraph.graph import END, START, StateGraph
 
 from ..agents import build_role_agents
 from ..asset_manifest import duplicate_asset_names
-from ..brief_parser import (
-    FRAME_VARIANTS, Brief, is_ref_mode, route_emits_asset_prompts,
-    route_emits_frame_prompts, route_emits_per_shot_first_frames,
-)
+from ..brief_parser import FRAME_VARIANTS, Brief, is_ref_mode
 from ..clarification import as_block
+# 路线事实唯一住户（#455/#456）：资产词/帧词/逐镜首帧等阶段 1 判断直接从能力描述符取；
+# 只收字符串的纯字符串助手（is_ref_mode）留兼容委托，签名不变（#458）。
+from ..route_capabilities import route_capabilities
 from ..config import Config
 from ..errors import error_code
 from ..film_lock import FilmLockCard, render_card_text
@@ -207,9 +207,9 @@ def _guard_asset_manifests(inner, brief: Brief):
     为什么套在每个并行组外层而不是点名设计师那一组：要判的东西从
     ``ASSET_MANIFEST_FIELDS`` 现推——只有 patch 里出现清单键时才检查，别的组合节点
     不会写这些键，于是「哪一组是设计师」不必另立一份会漂移的清单（同 #173 从常量
-    派生 state 键的理由）。路线判定只住 ``route_emits_asset_prompts`` 一处。
+    派生 state 键的理由）。路线判定只住路线能力描述符的 ``emits_asset_prompts`` 一处（#458）。
     """
-    if not route_emits_asset_prompts(brief):
+    if not route_capabilities(brief).emits_asset_prompts:
         return inner
 
     def node(state):
@@ -345,8 +345,9 @@ def stage1_rerun_plan(layer: str, *, mode: str = "base",
     nodes = tuple(plan_chain[plan_chain.index(spec.resume_from):])
     # 帧词条件节点（#419）：brief 不产帧（T2VA/ref）时帧词标签不进「会被替换」
     # （向用户报告不存在的产物就是说谎，同 ``_REF_ONLY_ARTIFACTS`` 的纪律）。
-    skip_frame_labels = (
-        brief is not None and not route_emits_frame_prompts(brief))
+    # 判据从路线能力描述符取（#458），不再走 brief_parser 的旧包装函数。
+    cap = route_capabilities(brief) if brief is not None else None
+    skip_frame_labels = cap is not None and not cap.emits_frame_prompts
     artifacts = tuple(
         label
         for name in nodes
@@ -358,11 +359,13 @@ def stage1_rerun_plan(layer: str, *, mode: str = "base",
             label for label in artifacts
             if label not in _NODE_ARTIFACTS.get("fl2va_frame_prompts", ()))
     elif brief is not None:
+        # brief 非空时上面已经取过描述符；这里显式收窄类型供类型检查。
+        assert cap is not None
         # 同一帧词节点两条产物面互斥：base I2VA 只产逐镜首帧词（不写根 first-frame-prompt.md），
         # 其余产整片首/尾帧词的路线不产逐镜首帧词。各只报自己真正会替换的那件；
         # brief 缺省的旧调用口径保留全集。
         _frame_labels = _NODE_ARTIFACTS.get("fl2va_frame_prompts", ())
-        _skip = (_frame_labels[0] if route_emits_per_shot_first_frames(brief)
+        _skip = (_frame_labels[0] if cap.emits_per_shot_first_frames
                  else _PER_SHOT_FIRST_FRAME_ARTIFACT)
         artifacts = tuple(label for label in artifacts if label != _skip)
     return Stage1RerunPlan(spec=spec, start=spec.resume_from, nodes=nodes, artifacts=artifacts)

@@ -16,15 +16,9 @@ from ..asset_manifest import (
     name_set_mismatch,
     split_manifest_reply,
 )
-from ..brief_parser import (
-    Brief,
-    brief_uses_refs,
-    director_frame_variant,
-    route_emits_asset_prompts,
-    route_emits_frame_prompts,
-    route_emits_per_shot_first_frames,
-    shot_prompt_frame_variant,
-)
+from ..brief_parser import Brief
+# 路线事实唯一住户（#455/#456）：阶段 1 节点按描述符字段取判断，不再手写裸 mode 比较（#458）。
+from ..route_capabilities import route_capabilities
 from ..config import Config
 from ..generation import (
     IMAGE_FAMILY_LABELS,
@@ -67,10 +61,13 @@ def _ctx(**kw: str) -> str:
 
 
 def _brief_block(brief: Brief) -> str:
+    cap = route_capabilities(brief)
     refs = format_ref_meta(brief.refs) if brief.refs else "（无）"
     return _ctx(
         模式=brief.mode,
-        变体=brief.variant if brief.mode == "base" else "",
+        # 只有 base 直出流送占位变体；合法路线与旧 ``mode == "base"`` 逐字等价，
+        # 非法未知模式回落行也归 base_complete（入口已拦非法模式，不在这里再立第二份口径）。
+        变体=brief.variant if cap.post_stage1_flow == "base_complete" else "",
         时长=f"{brief.duration}s",
         风格=brief.style,
         语言=brief.language,
@@ -78,8 +75,8 @@ def _brief_block(brief: Brief) -> str:
         起步澄清=brief.clarifications,
         # 导演台路线的生成模式（issue #103）：方言分派与段规划都按它走，请求里不给就等于
         # 所有模式拿到同一份口径。base/ref 的 director_mode 恒为空，_ctx 跳过、请求逐字不变。
-        导演台模式=brief.director_mode if brief.is_director else "",
-        参考资产=refs if brief_uses_refs(brief) else "",
+        导演台模式=brief.director_mode if cap.post_stage1_flow == "director_stage2_pack" else "",
+        参考资产=refs if cap.uses_refs else "",
         草稿=brief.draft or "",
     )
 
@@ -98,7 +95,8 @@ def _ref_assets_block(state: PipelineState, brief: Brief) -> str:
     是「（无）」——指称与挂图对不上。多参纪律与角色提示词（prompt_engineer.md）互为
     表里：这里钉**数据侧**（哪些编号、哪些名字、描述取自哪），角色提示词钉写法。
     """
-    if route_emits_asset_prompts(brief):
+    cap = route_capabilities(brief)
+    if cap.emits_asset_prompts:
         refs = ref_asset_registry(state, brief)
         if not refs:
             return ""
@@ -109,8 +107,8 @@ def _ref_assets_block(state: PipelineState, brief: Brief) -> str:
             + format_ref_meta(refs)
         )
     # 帧路线的 refs 是首/尾帧登记（base 的 FL2VA/I2VA 等）：判据与改动前逐字相同，
-    # ``route_emits_asset_prompts`` 对 base 恒为假、对导演台 i2v/fl2v 也为假。
-    if brief_uses_refs(brief) and brief.refs:
+    # 能力描述符对 base 恒不产资产词、对导演台 i2v/fl2v 也为假。
+    if cap.uses_refs and brief.refs:
         return format_ref_meta(brief.refs)
     return ""
 
@@ -165,9 +163,13 @@ def _design_context(state: PipelineState, brief: Brief, layer: str) -> str:
     一次跑三个设计师——不过滤的话一条「汉服改成现代审美」会把背景与道具设计一起改写，
     用户没要求的产物被替换掉。
     """
+    cap = route_capabilities(brief)
     refs = format_ref_meta(brief.refs) if brief.refs else "（无）"
-    if brief_uses_refs(brief) and brief.refs and (
-            brief.is_director and brief.director_mode == "r2v"):
+    # 固定资产名提示只给「导演台流里产资产词」的路线（实为 r2v）：段提示词族为 ref
+    # 且会登记资产词的导演台路线才按语义名取词；非法组合回落时 emits_asset 为假，
+    # 与旧「is_director and director_mode == 'r2v'」判据同口径。
+    if cap.uses_refs and brief.refs and (
+            cap.post_stage1_flow == "director_stage2_pack" and cap.emits_asset_prompts):
         # 仅 CLI/brief 文件入口会给 r2v 传入已有 ``brief.refs``（工作台 r2v 与 ref
         # 同口径零素材起跑，阶段 1 不注入 refs，这里恒不触发）。传入时这些语义名是
         # 素材循环按名取词的唯一键，把命名锁死别让模型加后缀（2026-12-17 实跑：
@@ -183,7 +185,7 @@ def _design_context(state: PipelineState, brief: Brief, layer: str) -> str:
         导演阐述=state.get("director_brief", ""),
         分场剧本=state.get("script", ""),
         风格=brief.style,
-        参考资产=refs if brief_uses_refs(brief) else "",
+        参考资产=refs if cap.uses_refs else "",
     )
 
 
@@ -200,7 +202,7 @@ def _make_design_node(agents: dict, role: str, output_field: str, label: str,
         # 只有产资产图的路线才切分清单（spec #166 D）：首尾帧、导演台 t2v 等路线把设计
         # 融合成关键帧，没有「逐张出母版」这回事——在这里要清单就是让模型产出没人读的块，
         # 缺块还会让整条阶段 1 失败。
-        if manifest_field is None or not route_emits_asset_prompts(brief):
+        if manifest_field is None or not route_capabilities(brief).emits_asset_prompts:
             return {output_field: run_agent(agents[role], msg)}
         msg += _MANIFEST_REQUEST_NOTE
         raw = run_agent(agents[role], msg)
@@ -512,7 +514,7 @@ def _make_image_prompt_node(agents: dict, kind: str, design_field: str, output_f
         # 道具、场景**融合**进一张关键帧，没有「每件资产单独出图」这一步；导演台的
         # t2v/i2v/fl2v 同样没有参考素材。无条件跑就是白付 3 次调用，
         # 锁死清单不合规还会让整条阶段 1 失败。只早退、不改管线拓扑。
-        if not route_emits_asset_prompts(brief):
+        if not route_capabilities(brief).emits_asset_prompts:
             return {}
         names = _manifest_names(state, kind_key)
         if names is not None and not names:
@@ -878,9 +880,9 @@ def _scene_terms_block(brief: Brief) -> str:
 
 def _parse_frame_bundle(raw: str, brief: Brief, frame_model: str, agent) -> dict:
     """把关键帧模型回复解析成合法 bundle dict（主路径与逐镜首帧重出共用一份）。"""
-    # 有效变体从路线能力判据取（issue #103）：导演台的 brief.variant 是 T2VA 占位，
-    # 照读它会按 T2VA 拼「必须保留哪些帧」，i2v/fl2v 的首帧词就被静默丢掉。
-    variant = director_frame_variant(brief)
+    # 有效变体从路线能力描述符取（issue #103/#458）：导演台的 brief.variant 是
+    # T2VA 占位，照读它会按 T2VA 拼「必须保留哪些帧」，i2v/fl2v 的首帧词就被静默丢掉。
+    variant = route_capabilities(brief).frame_variant
     # 「必须保留哪些帧」现拼（复审指出）：变体→帧那份知识住在 `variant_frame_names`，
     # 这里再抄一张表就是同一件事的两处真相——本仓「规则在、接线不在」的温床。
     required = "、".join(variant_frame_names(variant))
@@ -1037,10 +1039,11 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
     def node(state: PipelineState) -> dict:
         brief: Brief = state["brief"]
         # 路线能力判据（issue #103）：base 按变体、导演台按生成模式（i2v/fl2v），
-        # ref 恒不产帧图。判据住 brief_parser 一处，这里不写 mode/variant 的裸比较。
-        if not route_emits_frame_prompts(brief):
+        # ref 恒不产帧图。判据统一从路线能力表描述符取（#458），不写 mode/variant 的裸比较。
+        cap = route_capabilities(brief)
+        if not cap.emits_frame_prompts:
             return {}
-        variant = director_frame_variant(brief)
+        variant = cap.frame_variant
         requirement = {
             # 连续性要求只用于**自检**：这句话曾经被模型当成可写进画面的措辞，
             # 于是首帧词以「同一列经典干线蒸汽机车」开头（2026-10-30 实跑）——
@@ -1066,7 +1069,7 @@ def _make_fl2va_frame_prompt_node(agents: dict) -> Callable:
         # 并行出词，输入带本镜行＋邻镜行（连续性）＋全片锁定卡与导演/美术上下文，
         # 但要求只写本镜 0.00s 开场静帧。没有可切镜头的旧/直调调用仍走旧根包路径
         # （保既有单测与旧会话兼容），真实链上分镜表必有 [Shot N]。
-        if route_emits_per_shot_first_frames(brief):
+        if cap.emits_per_shot_first_frames:
             from ..film_lock import FilmLockCard
             from ..segment_prompts import shot_blocks
 
@@ -1198,7 +1201,7 @@ def _make_art_director_node(agents: dict) -> Callable:
             人物设计=state.get("character_design", ""),
             背景设计=state.get("background_design", ""),
             道具设计=state.get("prop_design", ""),
-            参考资产=refs if brief_uses_refs(brief) else "",
+            参考资产=refs if route_capabilities(brief).uses_refs else "",
         )
         reply = run_agent(agents["art_director"], msg)
         # 全片锁定卡（#404）：四字段合并一处登记。造型锁定与缺陷词表取美术统筹回复末尾
@@ -1319,7 +1322,7 @@ def _per_shot_request(state: PipelineState, brief: Brief, *,
     from ..shot_frame_anchor import shot_first_frame_prompt
 
     card = FilmLockCard.from_state(state)
-    variant = shot_prompt_frame_variant(brief)
+    variant = route_capabilities(brief).shot_prompt_frame_variant
     # 逐镜写词必须显式知道自己这一镜的帧变体与本镜首帧提示词：I2VA 下缺前者模型
     # 只能猜锚行（真实会混出错镜号/无锚行/T2VA 三态），缺后者逐镜词与首帧图各写各的。
     # T2VA 不传首帧词；请求仍不带任何他镜行（邻镜行只进首帧词生成请求）。
@@ -1413,9 +1416,8 @@ def _make_qc_pre_node(agents: dict) -> Callable:
     def node(state: PipelineState) -> dict:
         # ref 不走主干逐镜词与 QC 检查点（#435 统一链收编后补早退）：返回空更新，
         # 进度按跳过处理，保持其分段循环/素材台账路径不被 QC 产物污染。
-        from ..brief_parser import is_ref_mode
-
-        if is_ref_mode(state["brief"].mode):
+        # 判据从能力描述符的阶段 1 后流取（#458），不再读 brief.mode 裸比较。
+        if route_capabilities(state["brief"]).post_stage1_flow == "ref_asset_segment":
             return {}
         from ..qc_gates import evaluate_pre
 
@@ -1435,9 +1437,8 @@ def _make_qc_post_node(agents: dict) -> Callable:
     """
 
     def node(state: PipelineState) -> dict:
-        from ..brief_parser import is_ref_mode
-
-        if is_ref_mode(state["brief"].mode):
+        # ref 早退判据与 QC 其余两门同源：能力描述符的阶段 1 后流（#458）。
+        if route_capabilities(state["brief"]).post_stage1_flow == "ref_asset_segment":
             return {}
         from ..film_lock import FilmLockCard
         from ..qc_gates import entry_shape_inputs, evaluate_post
@@ -1450,14 +1451,20 @@ def _make_qc_post_node(agents: dict) -> Callable:
         # 也正是 #424 判定层入参无人传的缺口形态。
         table_text = str(state.get("shot_table") or "")
         brief = state.get("brief")
+        cap = route_capabilities(brief) if brief is not None else None
         total_s = float(brief.duration) if brief is not None else None
         # 文生事实（#427）：导演台 t2v 主干会话的条目集同为三段式文本、与 base
         # 首帧条目文本同形，分流靠 brief 事实（#435 删开关后不再读 pipeline）。
-        from ..brief_parser import is_director_mode as _is_director
-
+        # 判据取自能力描述符（#458）：可选中、导演台流且不产帧词/资产词、不用参考图
+        # 的现行路线只剩 t2v；未知/非法组合回落 selectable=False，保持保守 False。
         director_t2v = bool(
-            brief is not None and _is_director(brief.mode)
-            and brief.director_mode == "t2v")
+            cap is not None
+            and cap.selectable
+            and cap.post_stage1_flow == "director_stage2_pack"
+            and not cap.emits_frame_prompts
+            and not cap.emits_asset_prompts
+            and not cap.uses_refs
+        )
         shape, duration_s = entry_shape_inputs(
             list(state.get("per_shot_prompts") or []), table_text,
             total_duration_s=total_s, director_t2v=director_t2v)
@@ -1469,7 +1476,7 @@ def _make_qc_post_node(agents: dict) -> Callable:
             semantic_blocking=blocking,
             entry_shape=shape,
             segment_duration_s=duration_s,
-            frame_variant=shot_prompt_frame_variant(brief),
+            frame_variant=(cap.shot_prompt_frame_variant if cap is not None else ""),
         )
         reports = dict(state.get("qc_reports") or {})
         reports[report.gate] = report.to_dict()
@@ -1481,9 +1488,8 @@ def _make_qc_sequence_node(agents: dict) -> Callable:
     """SEQUENCE 门节点（#407）：拼装前序列检查（ADR 0045 三门第三道）。"""
 
     def node(state: PipelineState) -> dict:
-        from ..brief_parser import is_ref_mode
-
-        if is_ref_mode(state["brief"].mode):
+        # ref 早退判据从能力描述符的阶段 1 后流取（#458）。
+        if route_capabilities(state["brief"]).post_stage1_flow == "ref_asset_segment":
             return {}
         from ..qc_gates import evaluate_sequence
 
@@ -1508,11 +1514,11 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
     """
 
     def node(state: PipelineState) -> dict:
-        from ..brief_parser import is_ref_mode
         from ..segment_prompts import shot_blocks
 
         brief: Brief = state["brief"]
-        if is_ref_mode(brief.mode):
+        cap = route_capabilities(brief)
+        if cap.post_stage1_flow == "ref_asset_segment":
             # ref 用分段循环写多参六段式词，不产逐镜全量词（#435）。
             return {}
         table = str(state.get("shot_table") or "")
@@ -1541,7 +1547,7 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
             # 锚行归一化排在锁定注入之后：先由程序锁死官方 I2VA 首行与 T2VA 禁用
             # 口径，锁句只改 integrated_multimodal_description 内部，不会顶掉首行。
             prompt = apply_shot_frame_anchor(
-                prompt, shot_prompt_frame_variant(brief))
+                prompt, cap.shot_prompt_frame_variant)
             return {"number": number, "prompt": prompt}
 
         with ThreadPoolExecutor(max_workers=max(2, len(blocks))) as ex:
@@ -1591,7 +1597,8 @@ def rewrite_one_shot_prompt(agents: dict, state: PipelineState, brief: Brief, *,
         raw, card, route="base", segment_index=shot_number - 1)
     # 返工与首写同走一处锚行归一：漏走会让返工词退回模型自猜锚行、被 POST 门
     # 以 frame_anchor 阻断，而用户看不出是返工出口漏了清洗。
-    prompt = apply_shot_frame_anchor(prompt, shot_prompt_frame_variant(brief))
+    prompt = apply_shot_frame_anchor(
+        prompt, route_capabilities(brief).shot_prompt_frame_variant)
     return {"number": shot_number, "prompt": prompt}
 
 
@@ -1717,7 +1724,7 @@ def _make_reference_consistency_node(agents: dict) -> Callable:
         # 路线能力判据（issue #103）：subject_definitions/retention_analysis 是参考素材的
         # 定义块，住在「会用参考素材」的路线（ref、导演台 r2v）。base 与导演台的
         # t2v/i2v/fl2v 没有它，跳过而不是产一份没人用的定义。
-        if not route_emits_asset_prompts(brief):
+        if not route_capabilities(brief).emits_asset_prompts:
             return {"subject_defs": ""}
         # 登记现算（issue #41）：本节点跑在 parallel_image_prompts 之后，拿得到 N 资产；
         # brief.refs 为空的向导多参路线正是靠它才有 <Picture N> 映射可锁。
