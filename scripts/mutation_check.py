@@ -4510,13 +4510,13 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "director_i2v_swap_segment_tail_slot_accepted",
-        # i2v 会话接受 segment_tail 槽位（模式错配放行）：配对表字面量行把
-        # 尾帧槽放行给 i2v——本票「槽位错配 409」用例当场红。原锚（在
-        # segment_first 支追加放行）存活实测（#429）：该支只在槽位是
-        # segment_first 时执行，segment_tail 请求恒走不到，变异自洽错误。
-        "src/minimax_h3_prompt/api/jobs.py",
-        '                "segment_tail": ("fl2v",),',
-        '                "segment_tail": ("fl2v", "i2v"),  # 变异：尾帧槽放行 i2v（#429 点名）',
+        # i2v 会话接受 segment_tail 槽位（模式错配放行）：扰动真实的槽位准入谓词——
+        # 本票「槽位错配 409」用例当场红。旧锚（jobs.py 的 _slot_modes 配对表）在
+        # #455 迁移后只用于错误文案拼标签、已不参与准入，改它仍全绿（2026-12-22
+        # full 实测存活的第 1 条），故锚改到 route_query 的准入判断本身。
+        "src/minimax_h3_prompt/route_query.py",
+        "        return descriptor.frame_variant == FRAME_VARIANT_FL2VA",
+        "        return True  # 变异：尾帧/终帧槽不看模式帧变体（#429/#455 点名）",
         ("tests/test_director_i2v_image_swap_firstframe_429.py"
          "::test_i2v_swap_rejections",),
         "槽位错配放行＝拿错模式半径套段删词——"
