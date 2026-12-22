@@ -17,6 +17,7 @@
 #   scripts/check.sh lint     # 全量 src 的 ruff（装了才跑）
 #   scripts/check.sh mutate   # 守卫变异检验（不需要额外依赖）
 #   scripts/check.sh mutate --only <name>   # 只跑一条；`--` 可有可无
+#   scripts/check.sh mutate --path <片段>   # 只跑目标文件名下（含该片段）的变异
 #   scripts/check.sh full --only <name>     # 全量，但变异只跑一条（改守卫时最常用）
 #   scripts/check.sh types    # mypy（装了才跑；先只查叶子模块）
 #   scripts/check.sh coverage # 分支覆盖度量（装了才跑；不设门槛）

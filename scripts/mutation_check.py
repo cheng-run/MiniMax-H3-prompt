@@ -9,6 +9,7 @@
 ```bash
 uv run python scripts/mutation_check.py            # 全部
 uv run python scripts/mutation_check.py --only ffmpeg_shell
+uv run python scripts/mutation_check.py --path route_query   # 只跑该目标文件名下的变异（retro 2026-12-22）
 ```
 
 约束：
@@ -6110,11 +6111,37 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="守卫测试的变异检验")
     parser.add_argument("--only", default=None, help="只跑指定的一条（按 name）")
+    parser.add_argument("--path", default=None,
+                        help="只跑目标源码路径含该片段的变异（按 path 子串，如 route_query）；与 --only 同给时取交集")
     args = parser.parse_args(argv)
 
-    selected = [m for m in MUTATIONS if args.only in (None, m.name)]
+    selected = list(MUTATIONS)
+    if args.only is not None:
+        selected = [m for m in selected if m.name == args.only]
+    if args.path is not None:
+        # 按目标文件反查：full 里存活的那条要跑到第 369/476 条才暴露
+        # （2026-12-22 #455 收尾，存活哑变异
+        # director_i2v_swap_segment_tail_slot_accepted 白跑约 12 分钟变异段），
+        # 有了按文件过滤，改哪个模块就能只重跑它名下的变异，不必等全量跑到那条。
+        needle = args.path.replace("\\", "/")
+        selected = [m for m in selected
+                    if needle in m.path.replace("\\", "/")]
     if not selected:
-        print(f"没有名为 {args.only!r} 的变异；可用：{', '.join(m.name for m in MUTATIONS)}")
+        # 与 --only 滤空同口径：参数写错是用法错误（返回 2），不是「守卫存活」（返回 1）。
+        if args.only is not None and not any(m.name == args.only for m in MUTATIONS):
+            print(f"没有名为 {args.only!r} 的变异；可用：{', '.join(m.name for m in MUTATIONS)}")
+        elif args.path is not None and args.only is not None:
+            target = next((m for m in MUTATIONS if m.name == args.only), None)
+            if target is not None:
+                print(f"变异 {args.only!r} 的目标文件是 {target.path!r}，不含 {args.path!r}；"
+                      f"两个过滤取交集为空")
+            else:  # pragma: no cover - 上面已排除 name 不存在的情形
+                print(f"没有同时满足 --only={args.only!r} 与 --path={args.path!r} 的变异")
+        elif args.path is not None:
+            available = ", ".join(sorted({m.path for m in MUTATIONS}))
+            print(f"没有目标文件含 {args.path!r} 的变异；可用路径：{available}")
+        else:  # pragma: no cover - 两个参数都没给时 selected 不会为空
+            print(f"没有名为 {args.only!r} 的变异；可用：{', '.join(m.name for m in MUTATIONS)}")
         return 2
 
     # 锚点失效是**脚本错误**，不是「守卫是摆设」：两者修法不同（更新锚点 vs 加强

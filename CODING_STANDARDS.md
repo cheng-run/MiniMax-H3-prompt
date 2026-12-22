@@ -58,6 +58,8 @@
 | 给向导加新问答别动用例输入表**末尾**（会被上游队列菜单吃掉、把流程挪一步）；在 `fake_prompt` 里只对那道新题作答 | auto memory `wizard-new-step-breaks-old-tests`（#57：2.25s→249s） |
 | 工作树内跑测试先设 `PYTHONPATH=<工作树>\src` 再用主仓 `.venv`，否则测的是主树 | `AGENTS.md`「票据工作流」 |
 | 改 action kind / 路线分派 / 阶段 1 产物契约前，用 Grep 搜全部测试引用（含不在快档的文件）并随票同步断言 | #450 实测：改镜头表审 `revise` 语义后 `tests/test_api_action_items.py`、`tests/test_api_stage1_artifacts.py` 的 4 条旧断言收尾全量才红；两份已入 `FAST_TESTS`（#437 retro 2026-12-19） |
+| **横切公共形状，首票就钉死唯一住户**：一张能力表/常量表/描述符被多条路线或多模块共用时，第一张动它的票就要把形状收进一个模块并让消费者只引用它，别让各票各带一份副本再在收口票统一——副本一旦漂移，复审只能靠人逐处对，且迁移晚做会连带把变异锚点留在旧位置上变成哑变异 | 2026-12-22 spec #455 收尾实测：路线能力表首票（#456）先落了描述符与查询口，后续 #457–#463 各票迁移消费者、复审又补了内部查询适配层（`route_query`）；迁移离开的旧配对表只剩拼错误文案，变异锚点留在那张表上**存活**（`director_i2v_swap_segment_tail_slot_accepted`，full 第 369/476 条才暴露、白跑约 12 分钟变异段） |
+| **经待办决议起了后台任务后，改盘面 / 断言终态前先等会话停稳**：交图、批准这类动作 resolve 待办后，后台收尾还会派生子任务继续写盘；此时手改状态文件会被收尾覆写、拿中间态断言终态会得 `409 action_item_pending`——等到会话回到空闲（无 running 子任务）再动手 | 2026-12-22 #455 收尾实测：`test_film_end_description_does_not_leak_across_sessions` 交图后只等了收尾、没等收尾派生的 `segment` 子任务停稳，手动把三待办改成 `interrupted` 被覆写回 `awaiting_human`，续跑 POST 得 409 `action_item_pending`、`KeyError: job_id`；补两处「交图后等停稳」后 3 跑全绿（main `71012e0`） |
 | 已知的环境性失败一句话带过并点名失败项，不反复归因；已知项不再当新发现陈述 | 全局 `~/.claude/AGENTS.md`「测试基线的报告纪律」 |
 | 前端覆盖率 `include` 必须排除 `*.spec.ts`——测试文件跑一遍就 100% 行，混进去等于拿测试自身凑覆盖 | D1 #205：`vitest.config.ts` exclude `src/**/*.spec.ts` |
 
