@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .route_capabilities import route_capabilities
+
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 # 规划验收闸的时长档**分路线**（ADR 0012）：
 # - 多参（ref）：4–15 整数秒——59- 工作流时长节点实测契约 min=4/max=15
@@ -22,6 +24,28 @@ PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 MIN_SEG_S = 4
 MAX_SEG_S = 15
 BASE_MAX_SEG_S = 10
+
+
+@dataclass
+class _RouteQuery:
+    """规划入口收 mode 字符串（base/ref）；补出能力表查询需要的最小 brief 形状（#460）。
+
+    不 import Brief：分段规划是阶段 1/多参共用的低层模块，不该被 brief 解析依赖拖住；
+    非冻结 dataclass 是为了与 ``_BriefLike`` 的可写协议成员相容（mypy 协议检查）。
+    """
+    mode: str
+    variant: str = "T2VA"
+    director_mode: str = ""
+
+
+def _segment_prompt_family(mode: str) -> str:
+    """把规划入口的 mode 字符串经路线能力表归一成段提示词族（#460）。
+
+    为什么不再写 ``mode == "ref"``：指令文件、时长档、start_state 必填与边界方向
+    四处分叉必须问同一张能力表；否则表一改、这里仍按旧 mode 字面量分流，
+    就是「同一契约两处口径」。
+    """
+    return route_capabilities(_RouteQuery(mode=mode)).segment_prompt_family
 
 # 注入规划请求的「关键帧实际画面」块标题（有读图结果时才出现）
 FRAME_CONTEXT_HEADER = "【关键帧实际画面（用户提交的图片读图结果，**唯一事实源**；与分镜表冲突时以画面为准）】"
@@ -192,8 +216,11 @@ def pack_shots_into_segments(shots, total_s: int, *, min_s: int | None = None,
 
 def _load_instruction(mode: str = "base") -> str:
     """规划指令真源。ref（多参）与 base（首尾帧）各一份：两者的锚定语义不同
-    （多参无桥接帧、起止状态进提示词），塞一个文件里改一处漏半处。"""
-    name = "segment_planner_ref.md" if mode == "ref" else "segment_planner.md"
+    （多参无桥接帧、起止状态进提示词），塞一个文件里改一处漏半处。
+
+    #460：用能力表提示词族选文件，不再直接比较 mode 字面量。"""
+    name = ("segment_planner_ref.md"
+            if _segment_prompt_family(mode) == "ref" else "segment_planner.md")
     path = PROMPTS_DIR / name
     return path.read_text(encoding="utf-8")
 
@@ -234,8 +261,11 @@ def parse_segment_plan(text: str, total_s: int, *, mode: str = "base",
 
     严格化只作用于**新写的**规划（本函数解析模型输出）；已落盘的旧 plan.json
     走 ``SegmentPlan.from_dict``，缺键读成空串，不在此处拒收（issue #95）。
+
+    #460：时长档、start_state 必填与边界方向都从能力表提示词族派生，不再裸比较 mode。
     """
-    limit = MAX_SEG_S if mode == "ref" else BASE_MAX_SEG_S
+    family = _segment_prompt_family(mode)
+    limit = MAX_SEG_S if family == "ref" else BASE_MAX_SEG_S
     data = _extract_json(text)
     if not isinstance(data, dict):
         return None
@@ -267,7 +297,7 @@ def parse_segment_plan(text: str, total_s: int, *, mode: str = "base",
         # 落定」，锚帧语义校验也要拿它判尾帧到没到；空串放过去等于每段自己随意收尾。
         if not end_hook.strip():
             return None
-        if mode == "ref" and not start_state.strip():
+        if family == "ref" and not start_state.strip():
             return None
         plans.append(SegmentPlan(
             index=i,
@@ -284,13 +314,14 @@ def parse_segment_plan(text: str, total_s: int, *, mode: str = "base",
     if shot_cuts is not None:
         # 两条路线的边界规则**方向相反**（#343 / spec #342）：多参要求内部段边界落在
         # 切点上（不均匀硬切）；base 要求避开切点（段间接缝落在镜头内部，桥接帧作为
-        # first_frame 才是上一镜的延续）。各自只在自己的 mode 里判，别串成一条。
-        if mode == "ref":
+        # first_frame 才是上一镜的延续）。各自只在自己的提示词族里判，别串成一条。
+        if family == "ref":
             if not _boundaries_on_cuts(plans, shot_cuts):
                 return None
         # 显式点名 base：将来第三条路线传 ``shot_cuts`` 时不许被静默套上 base 语义
-        # （``elif not …`` 会把所有非 ref 模式都当 base）。
-        elif mode == "base" and not _base_boundaries_off_cuts(plans, shot_cuts):
+        # （``elif not …`` 会把所有非 ref 族都当 base）；family 从能力表来，未知路线兜底
+        # 由表统一决定。
+        elif family == "base" and not _base_boundaries_off_cuts(plans, shot_cuts):
             return None
     return plans
 

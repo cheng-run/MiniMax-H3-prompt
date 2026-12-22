@@ -15,10 +15,9 @@ from .brief_parser import (
     Brief,
     CanvasMap,
     RefItem,
-    director_frame_variant,
     is_ref_mode,
-    route_emits_asset_prompts,
 )
+from .route_capabilities import route_capabilities
 from .image_config import (
     DEFAULT_IMAGE_MODEL,
     LEGACY_IMAGE_MODEL_ALIASES,
@@ -872,10 +871,11 @@ def fl2va_bundle_from_dict(raw: dict[str, Any], brief: Brief) -> FL2VAPromptBund
     # fl2v 的「必须同时有首尾帧」校验也会被静默跳过。
     #
     # 为什么取在这里、而不是让调用方传进来：这条链上有 strip / 帧校验 / 地点校验三个消费者，
-    # 传参版本要求每个调用方各记得传一次——本仓「规则在、接线不在」已经咬过九次，而
-    # ``director_frame_variant`` 对非导演台 brief 与原表达式（``str(variant).upper()``）
-    # 逐字相同，就地取零行为变化、且没有人能漏传。
-    variant = director_frame_variant(brief)
+    # 传参版本要求每个调用方各记得传一次——本仓「规则在、接线不在」已经咬过九次。
+    # #460：从能力表直接取 ``frame_variant``（旧 ``director_frame_variant`` 兼容委托也
+    # 委托同一字段）；对非导演台 brief 与旧 ``str(variant).upper()`` 逐字相同，
+    # 就地取零行为变化、且没有人能漏传。
+    variant = route_capabilities(brief).frame_variant
     # 这一剥是**不变量**：任何调用方都绕不过它。被剥掉的帧名在这里不报告——真实运行
     # 都经过帧节点，告警由它打（见 `strip_foreign_frames`）。
     enriched, _dropped = strip_foreign_frames(dict(raw), variant)
@@ -1238,7 +1238,8 @@ def asset_image_models(
     与 ``image_prompt_variants`` 的「同一份条目」还包括同一条跳过规则：资产键与设计
     正文都空的那类没有产物，也不该在台账上凭空多一个档位。
     """
-    if not route_emits_asset_prompts(brief):
+    # #460：直接读能力表描述符（旧 ``route_emits_asset_prompts`` 兼容委托是同一字段）。
+    if not route_capabilities(brief).emits_asset_prompts:
         return {}
     models: dict[str, str] = {}
     for kind, name, item in _image_prompt_entries(state):
@@ -1253,14 +1254,15 @@ def asset_image_models(
 def asset_prompts_for(brief: Brief, state: Mapping[str, Any]) -> tuple[ImagePromptVariant, ...]:
     """路线感知的资产图提示词取数口（issue #78）：不产资产图的路线恒为空元组。
 
-    四处共享同一路线判据（``brief_parser.route_emits_asset_prompts``，issue #103 从
+    四处共享同一路线判据（#460 起直接读 ``route_capabilities(brief).emits_asset_prompts``；
+    旧 ``brief_parser.route_emits_asset_prompts`` 委托同一字段，issue #103 从
     ``is_ref_mode`` 换成它：导演台的 r2v 也产资产图），但只有三处走本
     取数口：**产物结果构造、素材登记、描述合并**；`render_generation` 拿不到 Brief，
     只拿 ``result.mode`` 用同一判据决定产物集。新增出口不接这条线就会重演 #40
     「首尾帧路线凭空多出多参产物」。``canvases`` 必须透传——多参产物行的尺寸只有这一个
     来源（未传就静默回落 profile 默认表，与用户选定自相矛盾）。
     """
-    if not route_emits_asset_prompts(brief):
+    if not route_capabilities(brief).emits_asset_prompts:
         return ()
     return image_prompt_variants(state, brief.canvases)
 
@@ -1324,7 +1326,7 @@ def ref_asset_registry(state: Mapping[str, Any], brief: Brief) -> list[RefItem]:
         # 不传路线的话，旧 base 会话里残留的同名资产提示词会顶替用户登记的帧描述。
         return _with_merged_descriptions(
             sorted(brief.refs, key=lambda r: r.picture), state, brief)
-    if not route_emits_asset_prompts(brief):
+    if not route_capabilities(brief).emits_asset_prompts:
         return []
     script = str(state.get("script", ""))
 
@@ -1405,7 +1407,7 @@ def _with_merged_descriptions(refs: list[RefItem], state: Mapping[str, Any],
     拿多参残留的资产提示词或读图校对记录改写它，就是把两条路线的指称体系搅在一起。
     ``brief`` **必填**（issue #77 复审 C）：与 ``ref_asset_registry`` 同一条后门。
     """
-    if not route_emits_asset_prompts(brief):
+    if not route_capabilities(brief).emits_asset_prompts:
         return list(refs)
     merged = proofread_descriptions(state)
     variants = asset_prompts_for(brief, state)

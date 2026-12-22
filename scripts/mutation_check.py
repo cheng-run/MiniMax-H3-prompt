@@ -3157,7 +3157,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 被接受，下一段开场就是一次硬换镜头（spec #342 的问题陈述原样复发）。
         # 锚点取整个 elif 分支（含缩进，全仓恰好一次）；if 主体不受影响，语法仍成立。
         "src/minimax_h3_prompt/segment_planner.py",
-        "        elif mode == \"base\" and not _base_boundaries_off_cuts(plans, shot_cuts):\n"
+        "        elif family == \"base\" and not _base_boundaries_off_cuts(plans, shot_cuts):\n"
         "            return None\n",
         "",
         ("tests/test_segment_planner.py::"
@@ -3210,8 +3210,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 被抹平成一条，base 反过来要求边界落在切点上——串线守卫当场红。
         # 锚点只圈 elif 那一行（全仓恰好一次；两条 base 用例一起变红，证明结论确实相反）。
         "src/minimax_h3_prompt/segment_planner.py",
-        "        elif mode == \"base\" and not _base_boundaries_off_cuts(plans, shot_cuts):\n",
-        "        elif mode == \"base\" and not _boundaries_on_cuts(plans, shot_cuts):\n",
+        "        elif family == \"base\" and not _base_boundaries_off_cuts(plans, shot_cuts):\n",
+        "        elif family == \"base\" and not _boundaries_on_cuts(plans, shot_cuts):\n",
         ("tests/test_segment_planner.py::test_base_plan_rejects_internal_boundary_on_shot_cut",
          "tests/test_segment_planner.py::test_base_plan_accepts_internal_boundary_off_shot_cut"),
         "base 判据与多参同向＝落在切点上的规划被放行、避开切点的反而被拒，两条路线"
@@ -3540,10 +3540,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         # 去掉导演台早返回：逐段方言的产物落进 base 分支被补上三节，产物形状当场错位
         # （issue #103 的原形）。
         "src/minimax_h3_prompt/output/assembler.py",
-        '    if mode == "director":\n'
+        '    if family == "director":\n'
         '        notes.append("导演台路线不补段头：交付物是逐段方言（director/prompts.py）")\n'
         '        return prompt, "；".join(notes)\n',
-        '    if mode == "director":\n'
+        '    if family == "director":\n'
         '        notes.append("导演台路线不补段头：交付物是逐段方言（director/prompts.py）")\n',
         ("tests/test_director_prompts.py::"
          "test_assembler_does_not_append_base_sections_for_director",),
