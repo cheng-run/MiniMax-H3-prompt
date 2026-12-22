@@ -3,6 +3,7 @@ import type {
   ArtifactInfo,
   PipelineNode,
   RefOut,
+  RouteCapability,
   SegmentOut,
   SessionDetail,
 } from '@/api/client'
@@ -99,12 +100,10 @@ export interface JobProgressView {
 }
 
 export interface ProgressInput {
-  /** 路线：`base` / `ref` / `director`（与 `SessionDetail.mode` 同源）。 */
-  route: string
-  variant: string
+  /** 当前会话对应的一行路线能力描述符（来自 `GET /api/v1/route-capabilities`，#463）：
+   *  阶段 1 后流、开场静帧、台账与帧词步骤都只读这里的字段，不再用路线名或模式集合猜。 */
+  capability: RouteCapability
   duration: number
-  /** 导演台的生成模式（`brief.director_mode`）：`t2v` / `i2v` / `fl2v` / `r2v`。 */
-  directorMode: string
   status: SessionDetail['status']
   actionItems: ActionItemOut[]
   artifacts: ArtifactInfo[]
@@ -126,16 +125,6 @@ export interface ProgressInput {
 // 长片判据与后端 `step_machine.LONG_FORM_MIN_SECONDS` 同值（>10 秒，D6 §3）。
 // 步骤带只判「要不要列分段三步」，真正的路线判据仍由后端给。
 export const LONG_FORM_SECONDS = 10
-// 帧链变体集合与后端 `brief_parser.FRAME_VARIANTS` 同源（契约允许这三档）。
-// base 的创建界面只开 T2VA/FL2VA，但 I2VA/L2VA 是导演台 i2v/fl2v 的帧变体，
-// 会话读回时会出现在 `brief.variant` 上——判据不能只认 FL2VA。
-export const FRAME_VARIANTS = ['I2VA', 'FL2VA', 'L2VA'] as const
-const FRAME_VARIANT_SET: ReadonlySet<string> = new Set(FRAME_VARIANTS)
-// 导演台里需要开场首帧（i2v 首帧 / fl2v 首尾帧）的模式；t2v/r2v 没有这一格的
-// 真实收图，但步骤带恒列（#427）：文生模式显式「已跳过」，消失会让用户分不清
-// 「本模式不需要」和「忘跑了」。这一份模式集是呈现面（哪一格显示已跳过），
-// 不是选链面——放行哪一格仍只由后端 `is_mainstream_brief` 一份说了算。
-const DIRECTOR_START_FRAME_MODES: ReadonlySet<string> = new Set(['i2v', 'fl2v'])
 // 素材循环只逐件处理 Picture（视频/音频没有 `assets/picture-NN.md`），
 // 与后端 `kinds.KIND_PICTURE` 同值。
 const KIND_PICTURE = 'picture'
@@ -178,10 +167,6 @@ const REF_STEPS: StepDefinition[] = [
   { key: 'segment_loop', label: '分段循环' },
   { key: 'complete', label: '完成' },
 ]
-
-// 导演台里走素材台账、要逐件定稿的模式（r2v）：素材格与 ref 章同一格定义
-// （#432，复用 #423 整档件数口径），只在该模式下出现，不另立第二份格。
-const DIRECTOR_ASSET_MODES: ReadonlySet<string> = new Set(['r2v'])
 
 // 导演台：审查后可能先收开场首帧（r2v 先走素材循环），阶段 2 之后是打包，段循环走完停在交付闸门。
 const DIRECTOR_STEPS: StepDefinition[] = [
@@ -296,7 +281,8 @@ function baseCurrentKey(input: ProgressInput, facts: RouteFacts): string | null 
   }
   const { progressActive, stage, node, stageRank } = facts
   const longForm = input.duration > LONG_FORM_SECONDS
-  const hasFrameStep = FRAME_VARIANT_SET.has(input.variant.toUpperCase())
+  // 帧提交格是否存在由能力表声明（#463）：不在前端再抄一份帧变体集合。
+  const hasFrameStep = input.capability.emits_frame_prompts
   const { totalSegments: total, passedSegments: passed } = facts
 
   if (progressActive && stageRank >= 0) {
@@ -613,8 +599,8 @@ function finishView(input: ProgressInput, steps: ProgressStep[]): ProgressView {
   // 素材整档件数（#423）单独现算：只数台账 Picture 行（已放弃不算），只挂在
   // asset 链那一组格上，不进 nodeTotal/nodeDoneCount 的分母与分子。
   const nodeSteps = buildNodeSteps(input.nodeManifest ?? [], input.snapshotProgress, input.refs, {
-    route: input.route,
-    directorMode: input.directorMode,
+    route: input.capability.mode,
+    directorMode: input.capability.director_mode,
   })
   const nodeTotal = nodeSteps.length
   const nodeDoneCount = nodeSteps.filter((step) => step.state === 'done').length
@@ -638,8 +624,11 @@ function segmentDetail(facts: RouteFacts): string {
 
 export function buildProgress(input: ProgressInput): ProgressView {
   const facts = routeFacts(input)
+  const capability = input.capability
 
-  if (input.route === 'ref') {
+  // 阶段 1 后流直接从描述符的 post_stage1_flow 分派（#463）：不再按 route 名
+  // 写 ref/director/base 三份判断副本；未知枚举值按 base 侧兜底（与后端保守默认同向）。
+  if (capability.post_stage1_flow === 'ref_asset_segment') {
     const currentKey = refCurrentKey(input, facts)
     const asset = refAssetProgress(input, facts)
     const detailOf = (key: string): string => {
@@ -651,20 +640,17 @@ export function buildProgress(input: ProgressInput): ProgressView {
     return finishView(input, applyStates(REF_STEPS, currentKey, detailOf))
   }
 
-  if (input.route === 'director') {
+  if (capability.post_stage1_flow === 'director_stage2_pack') {
     // 开场帧步恒列（#427）：DIRECTOR_STEPS 全列、不按模式过滤掉这一格。需要
-    // 真实收图的模式（i2v/fl2v，或快照里还留着这条待办的旧会话）走既有当前步
-    // 推导；文生模式（t2v/r2v）这一格显式已跳过，分清「没跑」和「忘跑」。
+    // 真实收图的路线由描述符 requires_opening_still 声明（#463），或快照里还留着
+    // 这条待办的旧会话走既有当前步推导；其余这一格显式已跳过，分清「没跑」和「忘跑」。
     const needsStartFrame =
-      DIRECTOR_START_FRAME_MODES.has(input.directorMode.toLowerCase()) ||
-      hasItem(input.actionItems, 'director_start_image')
+      capability.requires_opening_still || hasItem(input.actionItems, 'director_start_image')
     const skippedKeys = needsStartFrame ? new Set<string>() : new Set(['start_frame'])
-    // 素材格只在 r2v 出现（与 ref 章同一格定义，#432）：按契约模式面过滤，
-    // 前端只渲染不自建节点表；开场帧格（#427）恒列不进这份过滤——文生模式
-    // 显式已跳过，素材格才按模式出现，两条恒列口径互不覆盖。
-    const hasAssetLoop =
-      DIRECTOR_ASSET_MODES.has(input.directorMode.toLowerCase()) ||
-      hasItem(input.actionItems, 'asset_image')
+    // 素材格只在走素材台账的导演台路线出现（与 ref 章同一格定义，#432/#463）：
+    // 判据来自描述符 uses_asset_ledger，前端只渲染不自建节点表；开场帧格（#427）
+    // 恒列不进这份过滤——文生模式显式已跳过，素材格才按描述符出现，两条恒列口径互不覆盖。
+    const hasAssetLoop = capability.uses_asset_ledger || hasItem(input.actionItems, 'asset_image')
     const definitions = DIRECTOR_STEPS.filter((step) => step.key !== 'asset_loop' || hasAssetLoop)
     const currentKey = directorCurrentKey(facts, needsStartFrame, hasAssetLoop)
     // 素材格整档件数与 ref 章同口径（台账现算，不进节点计数分母，#423/#432）。
@@ -679,7 +665,7 @@ export function buildProgress(input: ProgressInput): ProgressView {
   }
 
   const longForm = input.duration > LONG_FORM_SECONDS
-  const hasFrameStep = FRAME_VARIANT_SET.has(input.variant.toUpperCase())
+  const hasFrameStep = capability.emits_frame_prompts
   const definitions = (longForm ? BASE_LONG_STEPS : BASE_SHORT_STEPS).filter(
     (step) => step.key !== 'frame' || hasFrameStep,
   )

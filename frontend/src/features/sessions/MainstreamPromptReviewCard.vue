@@ -7,6 +7,7 @@ import {
   resolveActionItem,
   type ActionItemOut,
   type ArtifactInfo,
+  type RouteCapability,
 } from '@/api/client'
 import Button from '@/components/ui/Button.vue'
 import ErrorNotice from '@/components/ui/ErrorNotice.vue'
@@ -14,7 +15,6 @@ import MarkdownBlock from '@/components/ui/MarkdownBlock.vue'
 
 import { newIdempotencyKey } from './keys'
 import { FIRSTFRAME_REVISION_LAYER } from './reviewLayers'
-import rootFrameRedoFramesTable from './rootFrameRedoFrames.json'
 
 // 新主干逐镜词终审卡（#407 / ADR 0045）：逐镜词写完并过 POST/SEQUENCE 门
 // （确定性项）之后的语义终审——人是语义项的最后一道决定，分数与阻断项
@@ -27,38 +27,15 @@ const props = defineProps<{
   // 逐镜词产物（shots/shot-NN.md）：只认 kind=per_shot_prompt，顺序由父组件按
   // 产物名排好；一张没登记时只显示状态行，卡仍留在（approve/revise 入口不消失）。
   artifacts: ArtifactInfo[]
-  // 会话变体与导演台模式（#422 / #452）：由父组件从 ``data.brief`` 传入——卡本身
-  // 不另读会话快照。整片根帧词改词入口的可用帧按**路线**判断：导演台的
-  // ``variant`` 是服务端固定的 T2VA 占位（ADR 0024），照读它会漏掉 i2v/fl2v 的
-  // 根帧词改词提示；base FL2VA/L2VA 则仍按变体判（base I2VA 走逐镜首帧词，无根词）。
-  variant?: string
-  directorMode?: string
+  // 路线能力描述符（#463）：整片根帧词可重出哪几帧由端点下发的
+  // ``root_frame_redo_frames`` 决定，卡本身不再维护导演台/基础路线矩阵，
+  // 也不再按 variant/directorMode 字面量推断（导演台 variant 恒为 T2VA 占位）。
+  capability?: RouteCapability | null
 }>()
 
-type RootFrameRedo = 'first' | 'last'
-
-// 提示矩阵的数据源是 `rootFrameRedoFrames.json`，不是这里手抄的字面量（#437 复审）：
-// 后端 `brief_parser.root_frame_redo_frames` 的路线矩阵由
-// `tests/test_root_frame_prompt_revision_452.py` 跨端 parity 守卫逐项比对，改任一端
-// 都会红。导演台 fl2v=首尾两帧、i2v=仅首帧，t2v/r2v 无根帧词；base 仅 FL2VA（双帧）
-// 与 L2VA（仅尾帧）有根帧词，I2VA/T2VA 与 ref 没有。
-const DIRECTOR_ROOT_FRAMES = rootFrameRedoFramesTable.director as Record<string, RootFrameRedo[]>
-const BASE_ROOT_FRAMES = rootFrameRedoFramesTable.base as Record<string, RootFrameRedo[]>
-
-function rootFrameRedoFrames(
-  variant: string | undefined,
-  directorMode: string | undefined,
-): RootFrameRedo[] {
-  const mode = (directorMode ?? '').trim().toLowerCase()
-  if (mode in DIRECTOR_ROOT_FRAMES) {
-    return DIRECTOR_ROOT_FRAMES[mode]
-  }
-  const normalized = (variant ?? '').trim().toUpperCase()
-  return BASE_ROOT_FRAMES[normalized] ?? []
-}
-
+// 中文提示文案仍留前端；可用帧只认描述符字段，空数组＝本路线无整片根帧可重出。
 const frameRedoHint = computed<string | null>(() => {
-  const frames = rootFrameRedoFrames(props.variant, props.directorMode)
+  const frames = props.capability?.root_frame_redo_frames ?? []
   if (frames.length === 2) {
     return (
       '单帧定向重出：意见写「首帧重出：…」或「尾帧重出：…」时只重那一帧、另一帧原文不动；' +

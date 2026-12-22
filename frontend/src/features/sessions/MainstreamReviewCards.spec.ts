@@ -3,10 +3,12 @@ import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { resetSessionToken, type ActionItemOut, type ArtifactInfo } from '@/api/client'
+import { routeCapabilityRows } from '@/test/routeCapabilities'
 import { server } from '@/test/server'
 
 import MainstreamPromptReviewCard from './MainstreamPromptReviewCard.vue'
 import MainstreamShotReviewCard from './MainstreamShotReviewCard.vue'
+import { findRouteCapability } from './routeCapabilities'
 import { FIRSTFRAME_REVISION_LAYER } from './reviewLayers'
 
 // 新主干两处人工检查点卡（#407 / ADR 0045）：两个新 kind 必须同票有卡——
@@ -62,6 +64,16 @@ async function settle(): Promise<void> {
   await flushPromises()
   await new Promise((resolve) => setTimeout(resolve, 10))
   await flushPromises()
+}
+
+// #463：根帧词重出提示只读端点描述符；夹具按路线身份从测试桩行表取描述符，
+// 不再把旧 variant/directorMode 字面量当组件的第二份口径。
+function capabilityFor(route: string, variant = 'T2VA', directorMode = '') {
+  const capability = findRouteCapability(routeCapabilityRows(), { route, variant, directorMode })
+  if (capability === null) {
+    throw new Error(`测试夹具缺少路线描述符：${route}/${variant}/${directorMode}`)
+  }
+  return capability
 }
 
 function buttonByText<T extends object>(wrapper: VueWrapper<T>, label: string) {
@@ -237,7 +249,7 @@ describe('MainstreamPromptReviewCard', () => {
         sessionId: 'sess-1',
         item: promptItem,
         artifacts: [shotArtifact(1)],
-        variant: 'FL2VA',
+        capability: capabilityFor('base', 'FL2VA'),
       },
     })
     await settle()
@@ -253,7 +265,7 @@ describe('MainstreamPromptReviewCard', () => {
         sessionId: 'sess-1',
         item: promptItem,
         artifacts: [shotArtifact(1)],
-        variant: 'I2VA',
+        capability: capabilityFor('base', 'I2VA'),
       },
     })
     await settle()
@@ -266,42 +278,71 @@ describe('MainstreamPromptReviewCard', () => {
   // variant 判是否显示单帧提示；按路线可用根帧词分流——fl2v 双帧、i2v 仅首帧、
   // base L2VA 仅尾帧、t2v/r2v 与 base I2VA（逐镜首帧词）无整片根帧可重出。
   it('根帧词重出说明按路线可用帧分流（#452）', async () => {
-    const mountCard = async (variant: string, directorMode = '') => {
+    const mountCard = async (capability: ReturnType<typeof capabilityFor>) => {
       const wrapper = mount(MainstreamPromptReviewCard, {
         props: {
           sessionId: 'sess-1',
           item: promptItem,
           artifacts: [shotArtifact(1)],
-          variant,
-          directorMode,
+          capability,
         },
       })
       await settle()
       return wrapper
     }
 
-    const fl2v = await mountCard('T2VA', 'fl2v')
+    const fl2v = await mountCard(capabilityFor('director', 'T2VA', 'fl2v'))
     const fl2vHint = fl2v.find('[data-frame-redo-hint]')
     expect(fl2vHint.exists()).toBe(true)
     expect(fl2vHint.text()).toContain('「首帧重出：…」或「尾帧重出：…」')
     expect(fl2vHint.text()).toContain('另一帧原文不动')
     expect(fl2vHint.text()).toContain('同轮只许一帧')
 
-    const i2v = await mountCard('T2VA', 'i2v')
+    const i2v = await mountCard(capabilityFor('director', 'T2VA', 'i2v'))
     const i2vHint = i2v.find('[data-frame-redo-hint]')
     expect(i2vHint.exists()).toBe(true)
     expect(i2vHint.text()).toContain('首帧重出：')
     expect(i2vHint.text()).toContain('first-frame-prompt.md')
     expect(i2vHint.text()).not.toContain('尾帧重出：')
 
-    const t2v = await mountCard('T2VA', 't2v')
+    const t2v = await mountCard(capabilityFor('director', 'T2VA', 't2v'))
     expect(t2v.find('[data-frame-redo-hint]').exists()).toBe(false)
 
-    const l2va = await mountCard('L2VA')
+    const l2va = await mountCard(capabilityFor('base', 'L2VA'))
     const l2vaHint = l2va.find('[data-frame-redo-hint]')
     expect(l2vaHint.exists()).toBe(true)
     expect(l2vaHint.text()).toContain('尾帧重出：')
     expect(l2vaHint.text()).toContain('last-frame-prompt.md')
     expect(l2vaHint.text()).not.toContain('首帧重出：')
+  })
+
+  it('根帧提示随描述符 root_frame_redo_frames 翻转，不再读旧路线字面量（#463）', async () => {
+    const descriptorDrivenFirst = mount(MainstreamPromptReviewCard, {
+      props: {
+        sessionId: 'sess-1',
+        item: promptItem,
+        artifacts: [shotArtifact(1)],
+        capability: {
+          ...capabilityFor('director', 'T2VA', 't2v'),
+          root_frame_redo_frames: ['first'],
+        },
+      },
+    })
+    await settle()
+    expect(descriptorDrivenFirst.find('[data-frame-redo-hint]').text()).toContain('首帧重出：')
+
+    const descriptorDrivenEmpty = mount(MainstreamPromptReviewCard, {
+      props: {
+        sessionId: 'sess-1',
+        item: promptItem,
+        artifacts: [shotArtifact(1)],
+        capability: {
+          ...capabilityFor('base', 'FL2VA'),
+          root_frame_redo_frames: [],
+        },
+      },
+    })
+    await settle()
+    expect(descriptorDrivenEmpty.find('[data-frame-redo-hint]').exists()).toBe(false)
   })
 })

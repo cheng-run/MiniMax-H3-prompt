@@ -44,6 +44,10 @@ export type ProgressNodeState = components['schemas']['ProgressNodeOut']
 // 参考素材容量四档（#423）：数字只读契约下发的 ``RefCapacityOut``，前端不再镜像
 // 一份字面量——镜像那份改常量时不会跟着变，容量条会显示过期的上限。
 export type RefCapacity = components['schemas']['RefCapacityOut']
+// 路线能力表（#463 / spec #455）：五处消费方都只读端点下发的描述符，不再各自
+// 维护导演台模式清单、开场首帧集合、mode 判断副本或根帧重出 JSON 表。
+export type RouteCapability = components['schemas']['RouteCapabilityOut']
+export type RouteCapabilities = components['schemas']['RouteCapabilitiesOut']
 
 /**
  * 统一 API 错误。组件只处理这一种错误，不各自识别 FastAPI 默认的 ``detail``。
@@ -374,6 +378,20 @@ export async function listPipelineNodes(): Promise<PipelineNodes> {
  */
 export async function listRefCapacity(): Promise<RefCapacity> {
   const { data } = await apiClient.GET('/api/v1/ref-capacity')
+  if (data === undefined) {
+    throw new ApiError(0, null)
+  }
+  return data
+}
+
+/**
+ * 取路线能力表（#463 / spec #455）：九行描述符的唯一来源。
+ *
+ * 只读、与会话无关；路线选择器、进度判断、素材台账判断与根帧重出矩阵都从这里取，
+ * 不保留本地常量兜底——端点失败时由调用方显示错误与重试，而不是猜一份路线表继续。
+ */
+export async function listRouteCapabilities(): Promise<RouteCapabilities> {
+  const { data } = await apiClient.GET('/api/v1/route-capabilities')
   if (data === undefined) {
     throw new ApiError(0, null)
   }

@@ -1,6 +1,8 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 
+import { routeCapabilityRows } from './routeCapabilities'
+
 // 默认放行引导端点：D3-1 起客户端在第一次 API 调用前会取一次启动令牌并缓存，
 // 每个用例都重声明一遍只会把真正想测的请求淹没。
 const tokenHandler = http.get('http://localhost/api/v1/auth/token', () =>
@@ -238,8 +240,14 @@ const minimalRefCapacityHandler = http.get('http://localhost/api/v1/ref-capacity
   HttpResponse.json({ picture: 9, video: 3, audio: 3, files: 12 }),
 )
 
-// MSW 服务器：默认只放行引导端点、空会话列表、健康资源、空澄清问题、最小画布档表
-// 与四份设置配置，其余请求由测试用 server.use(...) 逐条注入。
+// 路线能力表（#463）：新建表单与详情页挂载都会拉一次，默认桩给九行标准表；
+// 要测失败/重试、selectable 驱动或描述符字段改值的用例自己 server.use 覆盖。
+const routeCapabilitiesHandler = http.get('http://localhost/api/v1/route-capabilities', () =>
+  HttpResponse.json({ routes: routeCapabilityRows() }),
+)
+
+// MSW 服务器：默认只放行引导端点、空会话列表、健康资源、空澄清问题、最小画布档表、
+// 四份设置配置与路线能力表，其余请求由测试用 server.use(...) 逐条注入。
 export const server = setupServer(
   tokenHandler,
   emptySessionsHandler,
@@ -249,4 +257,5 @@ export const server = setupServer(
   settingsHandler,
   minimalPipelineNodesHandler,
   minimalRefCapacityHandler,
+  routeCapabilitiesHandler,
 )

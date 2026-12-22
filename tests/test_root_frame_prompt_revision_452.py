@@ -175,50 +175,12 @@ def test_root_frame_redo_frames_matrix(brief, expected):
     assert root_frame_redo_frames(brief) == expected
 
 
-def _frontend_root_frame_redo_matrix() -> dict:
-    """读前端提示矩阵的唯一数据源（#437 复审：组件从这份 JSON 取，不再手抄）。"""
-    path = (Path(__file__).resolve().parents[1]
-            / "frontend/src/features/sessions/rootFrameRedoFrames.json")
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _frontend_root_frame_redo_frames(raw: dict, variant: str, director_mode: str) -> tuple[str, ...]:
-    """按前端 `rootFrameRedoFrames` 的分流规则复算，供跨端 parity 对照。"""
-    mode = (director_mode or "").strip().lower()
-    if mode in raw["director"]:
-        return tuple(raw["director"][mode])
-    normalized = (variant or "").strip().upper()
-    return tuple(raw["base"].get(normalized, ()))
-
-
-def test_frontend_root_frame_redo_matrix_matches_backend():
-    """#437 复审：前端提示矩阵与后端判据必须逐项同值——改任一端都会红。"""
-    raw = _frontend_root_frame_redo_matrix()
-    cases = [
-        ("FL2VA", "", Brief(mode="base", variant="FL2VA")),
-        ("L2VA", "", Brief(mode="base", variant="L2VA")),
-        ("I2VA", "", Brief(mode="base", variant="I2VA")),
-        ("T2VA", "", Brief(mode="base", variant="T2VA")),
-        ("T2VA", "fl2v", Brief(mode="director", variant="T2VA", director_mode="fl2v")),
-        ("T2VA", "i2v", Brief(mode="director", variant="T2VA", director_mode="i2v")),
-        ("T2VA", "t2v", Brief(mode="director", variant="T2VA", director_mode="t2v")),
-        ("T2VA", "r2v", Brief(mode="director", variant="T2VA", director_mode="r2v")),
-        # 导演台未知模式回落按变体判（前端原行为），T2VA 两边同为空。
-        ("T2VA", "other", Brief(mode="director", variant="T2VA", director_mode="other")),
-    ]
-    for variant, director_mode, brief in cases:
-        frontend = _frontend_root_frame_redo_frames(raw, variant, director_mode)
-        backend = root_frame_redo_frames(brief)
-        assert frontend == backend, (
-            f"前端矩阵与后端不一致（variant={variant!r}, director_mode={director_mode!r}）："
-            f"前端 {frontend} ≠ 后端 {backend}"
-        )
-    # 组件必须真的从这份 JSON 取矩阵：若改回内联字面量，parity 断言测的是死文件。
-    vue = (Path(__file__).resolve().parents[1]
-           / "frontend/src/features/sessions/MainstreamPromptReviewCard.vue").read_text(
-               encoding="utf-8")
-    assert "rootFrameRedoFrames.json" in vue
-    assert "return ['first', 'last']" not in vue
+# 原 `test_frontend_root_frame_redo_matrix_matches_backend` 的 parity 断言只针对
+# 前端本地 `rootFrameRedoFrames.json`；#463 已删掉这份第二口径，前端改为直接消费
+# `GET /api/v1/route-capabilities` 的 `root_frame_redo_frames` 描述符，故连同两个
+# 只服务于读 JSON 的辅助函数一并移除（后端矩阵行为断言 `test_root_frame_redo_frames_matrix`
+# 与下文真实路径保持不变）。前端的描述符分流由
+# `src/features/sessions/MainstreamReviewCards.spec.ts` 的用例直接证明。
 
 
 # ---------------------------------------------------------------------------

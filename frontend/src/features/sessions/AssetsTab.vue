@@ -11,6 +11,7 @@ import {
   type ActionItemOut,
   type Asset,
   type RefOut,
+  type RouteCapability,
 } from '@/api/client'
 import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 
@@ -32,8 +33,8 @@ const props = withDefaults(
   defineProps<{
     sessionId: string
     assets: Asset[]
-    mode?: string
-    directorMode?: string
+    /** 路线能力描述符（#463）：台账/换图/替换的门由端点下发的字段决定，不再按路线字面量猜。 */
+    capability?: RouteCapability | null
     refs?: RefOut[]
     status?: string
     /** ref 的三态（#283）：父组件按「清单已派生 + 台账还有没有未定稿件」算好传入。 */
@@ -48,8 +49,7 @@ const props = withDefaults(
     capacity?: RefCapacity
   }>(),
   {
-    mode: 'base',
-    directorMode: '',
+    capability: null,
     refs: () => [],
     status: 'created',
     phase: '',
@@ -61,10 +61,11 @@ const props = withDefaults(
 
 const emit = defineEmits<{ refresh: []; gotoReview: [] }>()
 
-const isRef = computed(() => props.mode === 'ref')
-const usesLedger = computed(
-  () => isRef.value || (props.mode === 'director' && props.directorMode === 'r2v'),
-)
+// 是否走素材循环（「换一张图」只给这种路线）；只认端点描述符的阶段 1 后续流。
+const isRef = computed(() => props.capability?.post_stage1_flow === 'ref_asset_segment')
+// 是否走素材台账（#463）：ref 与 r2v 都带 uses_asset_ledger=true，由描述符一处说清，
+// 不再在组件里数路线与导演台模式的组合。
+const usesLedger = computed(() => props.capability?.uses_asset_ledger === true)
 // 起跑锁（D7 §4.3 / #282 位置锁）：走台账的会话离开 created 后不能再增删参考素材。
 const locked = computed(() => usesLedger.value && props.status !== 'created')
 
@@ -336,8 +337,8 @@ async function onReopen(assetId: string): Promise<void> {
  *  拒，页面不摆一个必然失败的键。定稿状态取台账行（``passed``），与后端准一句。 */
 function canReplace(item: RowView): boolean {
   return (
-    props.mode === 'director' &&
-    props.directorMode === 'r2v' &&
+    props.capability?.post_stage1_flow === 'director_stage2_pack' &&
+    props.capability?.uses_asset_ledger === true &&
     item.kind === 'picture' &&
     item.status === 'passed' &&
     Boolean(item.asset_id)

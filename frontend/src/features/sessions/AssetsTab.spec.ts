@@ -4,10 +4,12 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { resetSessionToken, uploadSessionAsset } from '@/api/client'
+import { routeCapabilityRows } from '@/test/routeCapabilities'
 import { server } from '@/test/server'
 import type { ActionItemOut, Asset, RefOut } from '@/api/client'
 
 import AssetsTab from './AssetsTab.vue'
+import { findRouteCapability } from './routeCapabilities'
 
 // 素材分区的用例只关心「渲染出什么、点了发什么」；依赖的 API 用 MSW 逐条注入。
 enableAutoUnmount(afterEach)
@@ -50,6 +52,16 @@ async function settle(): Promise<void> {
 
 // 容量四档来自契约（#423）：夹具给定下发数，组件只渲染、不镜像字面量。
 const CAPACITY = { picture: 9, video: 3, audio: 3, files: 12 }
+
+// #463：素材台账与替换入口只看端点下发的路线能力描述符；这里用测试桩行表按
+// 路线身份取回描述符，避免再把 mode/directorMode 字面量塞进组件当第二份口径。
+function capabilityFor(route: string, variant = 'T2VA', directorMode = '') {
+  const capability = findRouteCapability(routeCapabilityRows(), { route, variant, directorMode })
+  if (capability === null) {
+    throw new Error(`测试夹具缺少路线描述符：${route}/${variant}/${directorMode}`)
+  }
+  return capability
+}
 
 beforeEach(() => resetSessionToken())
 
@@ -159,7 +171,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'created',
         phase: 'created',
         assets: [],
@@ -187,7 +199,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'awaiting_human',
         phase: 'asset_loop',
         currentNumber: 3,
@@ -226,7 +238,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'awaiting_human',
         phase: 'asset_loop',
         currentNumber: 1,
@@ -246,7 +258,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'running',
         phase: 'asset_loop',
         assets: [],
@@ -268,7 +280,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'awaiting_human',
         phase: 'asset_loop',
         currentNumber: 3,
@@ -292,7 +304,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'awaiting_human',
         phase: 'asset_loop',
         assets: [],
@@ -315,7 +327,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'running',
         phase: 'after',
         capacity: CAPACITY,
@@ -348,7 +360,7 @@ describe('AssetsTab ref 三态（#283）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'running',
         phase: 'after',
         assets: [],
@@ -375,7 +387,7 @@ describe('AssetsTab 生图档位（#292）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'awaiting_human',
         phase: 'asset_loop',
         assets: [],
@@ -396,7 +408,7 @@ describe('AssetsTab 生图档位（#292）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'awaiting_human',
         phase: 'after',
         assets: [],
@@ -424,7 +436,7 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'running',
         phase: 'after',
         capacity: CAPACITY,
@@ -453,7 +465,7 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'running',
         phase: 'after',
         capacity: CAPACITY,
@@ -472,7 +484,7 @@ describe('AssetsTab ref 容量条（#283 AC4）', () => {
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         status: 'running',
         phase: 'after',
         assets: [],
@@ -489,8 +501,7 @@ describe('AssetsTab 导演台 r2v：与 ref 同口径的派生台账（2026-12-1
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
+        capability: capabilityFor('director', 'T2VA', 'r2v'),
         status: 'created',
         phase: 'created',
         capacity: CAPACITY,
@@ -512,8 +523,7 @@ describe('AssetsTab 导演台 r2v：与 ref 同口径的派生台账（2026-12-1
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
+        capability: capabilityFor('director', 'T2VA', 'r2v'),
         status: 'awaiting_human',
         phase: 'asset_loop',
         currentNumber: 1,
@@ -542,8 +552,7 @@ describe('AssetsTab 导演台 r2v：与 ref 同口径的派生台账（2026-12-1
     const wrapper = mount(AssetsTab, {
       props: {
         sessionId: 'sess-1',
-        mode: 'director',
-        directorMode: 'r2v',
+        capability: capabilityFor('director', 'T2VA', 'r2v'),
         status: 'running',
         phase: 'after',
         capacity: CAPACITY,
@@ -562,8 +571,7 @@ describe('AssetsTab 导演台 r2v：与 ref 同口径的派生台账（2026-12-1
       const wrapper = mount(AssetsTab, {
         props: {
           sessionId: 'sess-1',
-          mode: 'director',
-          directorMode,
+          capability: capabilityFor('director', 'T2VA', directorMode),
           status: 'created',
           assets: [makeAsset({ name: '镜头.png' })],
           refs: [],
@@ -647,7 +655,7 @@ describe('AssetsTab 换一张图（#279 US11 / #282）', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         phase: 'asset_loop',
         refs: [
           derivedRef(1, '橘猫', { asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' }),
@@ -674,7 +682,7 @@ describe('AssetsTab 换一张图（#279 US11 / #282）', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         phase: 'after',
         refs: [derivedRef(1, '橘猫', { asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' })],
       },
@@ -712,7 +720,7 @@ describe('AssetsTab 换一张图（#279 US11 / #282）', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         phase: 'asset_loop',
         refs: [derivedRef(1, '橘猫', { asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' })],
       },
@@ -739,8 +747,7 @@ describe('AssetsTab 素材替换（#434）', () => {
     return {
       sessionId: 'sess-1',
       assets: [] as Asset[],
-      mode: 'director',
-      directorMode: 'r2v',
+      capability: capabilityFor('director', 'T2VA', 'r2v'),
       status: 'awaiting_human',
       refs: [
         makeRef({ name: '橘猫', number: 1, asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' }),
@@ -826,13 +833,86 @@ describe('AssetsTab 素材替换（#434）', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'director',
-        directorMode: 't2v',
+        capability: capabilityFor('director', 'T2VA', 't2v'),
         status: 'awaiting_human',
         refs: [makeRef({ asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' })],
       },
     })
     expect(wrapper.findAll('button').some((button) => button.text() === '替换素材')).toBe(false)
+  })
+})
+
+describe('AssetsTab 台账判断只读路线能力描述符（#463）', () => {
+  it('uses_asset_ledger 翻转决定是否渲染派生台账与上传框', async () => {
+    const withoutLedger = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        assets: [],
+        capability: { ...capabilityFor('ref'), uses_asset_ledger: false },
+        phase: 'asset_loop',
+        capacity: CAPACITY,
+        refs: [derivedRef(1, '橘猫')],
+      },
+    })
+    await settle()
+    // 描述符关掉台账后，组件不得再凭「ref 路线名」按老常量猜回台账形态。
+    expect(withoutLedger.find('[aria-label="参考素材容量"]').exists()).toBe(false)
+    expect(withoutLedger.find('input[type="file"]').exists()).toBe(true)
+
+    const withLedger = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        assets: [],
+        capability: { ...capabilityFor('director', 'T2VA', 't2v'), uses_asset_ledger: true },
+        phase: 'asset_loop',
+        capacity: CAPACITY,
+        refs: [derivedRef(1, '橘猫')],
+      },
+    })
+    await settle()
+    expect(withLedger.find('[aria-label="参考素材容量"]').exists()).toBe(true)
+    expect(withLedger.find('input[type="file"]').exists()).toBe(false)
+  })
+
+  it('换图与替换入口分别随 post_stage1_flow 翻转，不再看 route/directorMode 字面量', async () => {
+    const reopen = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        assets: [],
+        capability: {
+          ...capabilityFor('director', 'T2VA', 'r2v'),
+          post_stage1_flow: 'ref_asset_segment',
+        },
+        phase: 'asset_loop',
+        status: 'awaiting_human',
+        capacity: CAPACITY,
+        refs: [derivedRef(1, '橘猫', { asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' })],
+      },
+    })
+    await settle()
+    const reopenButtons = reopen.findAll('button').filter((button) => button.text() === '换一张图')
+    expect(reopenButtons).toHaveLength(1)
+    expect(reopen.findAll('button').some((button) => button.text() === '替换素材')).toBe(false)
+
+    const replace = mount(AssetsTab, {
+      props: {
+        sessionId: 'sess-1',
+        assets: [],
+        capability: {
+          ...capabilityFor('ref'),
+          post_stage1_flow: 'director_stage2_pack',
+        },
+        phase: 'asset_loop',
+        status: 'awaiting_human',
+        capacity: CAPACITY,
+        refs: [derivedRef(1, '橘猫', { asset_id: 'sess-1/aaaaaaaaaaaaaaaa', status: 'passed' })],
+      },
+    })
+    await settle()
+    expect(replace.findAll('button').some((button) => button.text() === '换一张图')).toBe(false)
+    expect(replace.findAll('button').filter((button) => button.text() === '替换素材')).toHaveLength(
+      1,
+    )
   })
 })
 
@@ -860,7 +940,7 @@ describe('AssetsTab 已决议素材卡的回执', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         phase: 'asset_loop',
         refs: [derivedRef(1, '橘猫', { status: 'passed' }), derivedRef(2, '台灯')],
         actionItems: [
@@ -884,7 +964,7 @@ describe('AssetsTab 已决议素材卡的回执', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         phase: 'asset_loop',
         refs: [derivedRef(1, '橘猫')],
         actionItems: [
@@ -904,7 +984,7 @@ describe('AssetsTab 已决议素材卡的回执', () => {
       props: {
         sessionId: 'sess-1',
         assets: [],
-        mode: 'ref',
+        capability: capabilityFor('ref'),
         phase: 'asset_loop',
         refs: [
           derivedRef(1, '橘猫', { status: 'passed' }),

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { makeRouteCapability, routeCapabilityRows } from '@/test/routeCapabilities'
+
+import { findRouteCapability } from './routeCapabilities'
 import {
   buildProgress,
   formatElapsed,
@@ -103,12 +106,27 @@ const nodeLabels: NodeLabelLookup = (node) => {
   return node
 }
 
-function input(overrides: Partial<ProgressInput> = {}): ProgressInput {
+type InputOverrides = Partial<ProgressInput> & {
+  /** 旧夹具写法保留 route/variant/directorMode 三个寻址字段；由默认九行表挑出描述符。 */
+  route?: string
+  variant?: string
+  directorMode?: string
+  routeCapabilities?: ReturnType<typeof routeCapabilityRows>
+}
+
+function input(overrides: InputOverrides = {}): ProgressInput {
+  const {
+    route = 'base',
+    variant = 'T2VA',
+    directorMode = '',
+    routeCapabilities = routeCapabilityRows(),
+    capability,
+    ...rest
+  } = overrides
   return {
-    route: 'base',
-    variant: 'T2VA',
+    capability:
+      capability ?? findRouteCapability(routeCapabilities, { route, variant, directorMode })!,
     duration: 5,
-    directorMode: '',
     status: 'awaiting_human',
     actionItems: [],
     artifacts: [],
@@ -117,7 +135,7 @@ function input(overrides: Partial<ProgressInput> = {}): ProgressInput {
     progress: null,
     nodeLabels,
     now: start,
-    ...overrides,
+    ...rest,
   }
 }
 
@@ -405,6 +423,87 @@ describe('buildProgress：帧链变体集合', () => {
   it('T2VA 不列帧提交', () => {
     const view = buildProgress(input({ variant: 'T2VA', actionItems: actions('stage1_review') }))
     expect(view.steps.map((step) => step.label)).not.toContain('帧提交')
+  })
+})
+
+describe('buildProgress：步骤判断只读路线能力描述符（#463）', () => {
+  it('base 帧提交格由 emits_frame_prompts 决定，不看 variant 字面量', () => {
+    const showsFrame = buildProgress({
+      ...input({ variant: 'T2VA', actionItems: actions('frame_submission') }),
+      capability: makeRouteCapability({ variant: 'T2VA', emits_frame_prompts: true }),
+    } as ProgressInput)
+    expect(showsFrame.steps.map((step) => step.label)).toContain('帧提交')
+
+    const hidesFrame = buildProgress({
+      ...input({ variant: 'FL2VA', actionItems: actions('frame_submission') }),
+      capability: makeRouteCapability({ variant: 'FL2VA', emits_frame_prompts: false }),
+    } as ProgressInput)
+    expect(hidesFrame.steps.map((step) => step.label)).not.toContain('帧提交')
+  })
+
+  it('阶段 1 后流程由 post_stage1_flow 决定，不用路线名分支', () => {
+    const view = buildProgress({
+      ...input({ route: 'base', variant: 'T2VA' }),
+      capability: makeRouteCapability({
+        mode: 'ref',
+        post_stage1_flow: 'ref_asset_segment',
+        segment_prompt_family: 'ref',
+        uses_asset_ledger: true,
+      }),
+    } as ProgressInput)
+    expect(view.steps.map((step) => step.key)).toContain('asset_loop')
+    expect(view.steps.map((step) => step.key)).not.toContain('frame')
+  })
+
+  it('开场帧是否跳过由 requires_opening_still 决定，不看 director_mode 集合', () => {
+    const t2vNeedsStill = buildProgress({
+      ...input({ route: 'director', directorMode: 't2v', actionItems: actions('stage1_review') }),
+      capability: makeRouteCapability({
+        mode: 'director',
+        director_mode: 't2v',
+        post_stage1_flow: 'director_stage2_pack',
+        requires_opening_still: true,
+      }),
+    } as ProgressInput)
+    expect(t2vNeedsStill.steps.find((step) => step.key === 'start_frame')?.state).not.toBe(
+      'skipped',
+    )
+
+    const fl2vNoStill = buildProgress({
+      ...input({ route: 'director', directorMode: 'fl2v', actionItems: actions('stage1_review') }),
+      capability: makeRouteCapability({
+        mode: 'director',
+        director_mode: 'fl2v',
+        post_stage1_flow: 'director_stage2_pack',
+        requires_opening_still: false,
+      }),
+    } as ProgressInput)
+    expect(fl2vNoStill.steps.find((step) => step.key === 'start_frame')?.state).toBe('skipped')
+  })
+
+  it('导演台素材格由 uses_asset_ledger 决定，不看 director_mode 字面量', () => {
+    const t2vWithLedger = buildProgress({
+      ...input({ route: 'director', directorMode: 't2v', actionItems: actions('stage1_review') }),
+      capability: makeRouteCapability({
+        mode: 'director',
+        director_mode: 't2v',
+        post_stage1_flow: 'director_stage2_pack',
+        uses_asset_ledger: true,
+      }),
+    } as ProgressInput)
+    expect(t2vWithLedger.steps.map((step) => step.key)).toContain('asset_loop')
+
+    const r2vWithoutLedger = buildProgress({
+      ...input({ route: 'director', directorMode: 'r2v', actionItems: actions('stage1_review') }),
+      capability: makeRouteCapability({
+        mode: 'director',
+        director_mode: 'r2v',
+        post_stage1_flow: 'director_stage2_pack',
+        uses_asset_ledger: false,
+        requires_opening_still: false,
+      }),
+    } as ProgressInput)
+    expect(r2vWithoutLedger.steps.map((step) => step.key)).not.toContain('asset_loop')
   })
 })
 

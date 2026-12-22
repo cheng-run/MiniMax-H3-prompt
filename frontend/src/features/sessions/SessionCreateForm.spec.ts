@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSessionToken } from '@/api/client'
 import { mountWithPlugins } from '@/test/mount'
 import { makeDetail, makeJob } from '@/test/sessionFixtures'
+import { makeRouteCapability, routeCapabilityRows } from '@/test/routeCapabilities'
 import { server } from '@/test/server'
 
 import SessionCreateForm from './SessionCreateForm.vue'
@@ -12,6 +13,7 @@ import SessionCreateForm from './SessionCreateForm.vue'
 const createUrl = 'http://localhost/api/v1/sessions'
 const jobsUrl = 'http://localhost/api/v1/sessions/sess-1/jobs'
 const presetsUrl = 'http://localhost/api/v1/canvas-presets'
+const routesUrl = 'http://localhost/api/v1/route-capabilities'
 
 // MSW + 组件状态跨几个微任务与一次宏任务，统一 flush（沿用 DiagnosticsView.spec）。
 async function settle() {
@@ -24,12 +26,25 @@ function submitButton(wrapper: VueWrapper) {
   return wrapper.find('button[type="submit"]')
 }
 
+// 路线能力表改为挂载后异步拉取（#463）：既有用例先等路由与端点就绪再找控件。
+// 需要卡住端点响应来测加载/失败的用例直接用 mountWithPlugins 自己控制节奏。
+async function mountLoadedForm() {
+  const mounted = mountWithPlugins(SessionCreateForm, { withRouter: true })
+  await mounted.router!.isReady()
+  await settle()
+  return mounted
+}
+
+function mountRawForm() {
+  return mountWithPlugins(SessionCreateForm, { withRouter: true })
+}
+
 // 每次用例都从「没取过令牌」开始，避免模块缓存掩盖引导端点的调用次数。
 beforeEach(() => resetSessionToken())
 
 describe('SessionCreateForm 表单字段与默认值', () => {
-  it('默认值符合 spec §5：时长 5、变体 FL2VA、风格 Cinematic、语言 Chinese', () => {
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+  it('默认值符合 spec §5：时长 5、变体 FL2VA、风格 Cinematic、语言 Chinese', async () => {
+    const { wrapper } = await mountLoadedForm()
 
     expect((wrapper.find('input[name="duration"]').element as HTMLInputElement).value).toBe('5')
     expect((wrapper.find('select[name="variant"]').element as HTMLSelectElement).value).toBe(
@@ -43,8 +58,8 @@ describe('SessionCreateForm 表单字段与默认值', () => {
     )
   })
 
-  it('补充说明与草稿在高级折叠区；base 路线不出现画布控件（#366 翻转为按路线判断）', () => {
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+  it('补充说明与草稿在高级折叠区；base 路线不出现画布控件（#366 翻转为按路线判断）', async () => {
+    const { wrapper } = await mountLoadedForm()
 
     const details = wrapper.find('details')
     expect(details.exists()).toBe(true)
@@ -71,7 +86,7 @@ describe('SessionCreateForm 校验', () => {
       }),
     )
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
 
     await wrapper.find('form').trigger('submit')
@@ -90,7 +105,7 @@ describe('SessionCreateForm 校验', () => {
       }),
     )
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     server.use(http.post(jobsUrl, () => HttpResponse.json(makeJob(), { status: 202 })))
 
@@ -141,7 +156,7 @@ describe('SessionCreateForm 路线选择', () => {
     )
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     expect(
       (wrapper.find('input[name="mode"][value="base"]').element as HTMLInputElement).checked,
@@ -179,7 +194,7 @@ describe('SessionCreateForm 创建即起跑', () => {
       }),
     )
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('form').trigger('submit')
@@ -219,7 +234,7 @@ describe('SessionCreateForm 创建即起跑', () => {
       ),
     )
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('form').trigger('submit')
@@ -243,7 +258,7 @@ describe('SessionCreateForm 创建即起跑', () => {
       http.post(jobsUrl, () => HttpResponse.json(makeJob(), { status: 202 })),
     )
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
@@ -284,7 +299,7 @@ describe('SessionCreateForm 创建即起跑', () => {
       http.post(jobsUrl, () => HttpResponse.json(makeJob(), { status: 202 })),
     )
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -317,7 +332,7 @@ describe('SessionCreateForm 导演台路线（D8-1）', () => {
   }
 
   it('默认不出现导演台字段；选 director 后隐藏变体并问齐模式与三个打包参数', async () => {
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
 
     expect(wrapper.find('[name="director_mode"]').exists()).toBe(false)
     expect(wrapper.find('[name="director_node_id"]').exists()).toBe(false)
@@ -337,7 +352,7 @@ describe('SessionCreateForm 导演台路线（D8-1）', () => {
 
   it('提交 mode=director 与固定 T2VA，只带选中的导演台参数', async () => {
     const created = captureCreate()
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜街口的追逐')
     await wrapper.find('input[name="mode"][value="director"]').setValue()
@@ -367,7 +382,7 @@ describe('SessionCreateForm 导演台路线（D8-1）', () => {
         return HttpResponse.json(makeDetail(), { status: 201 })
       }),
     )
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="director"]').setValue()
 
@@ -420,9 +435,9 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
     return () => body
   }
 
-  function mountRef() {
+  async function mountRef() {
     server.use(http.get(presetsUrl, () => HttpResponse.json(presets)))
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     return { wrapper, router }
   }
 
@@ -444,7 +459,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('base 不显示画布控件；ref 显示生图画布三步选择与影响面说明', async () => {
     const calls = countPresetRequests()
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await settle()
 
     expect(wrapper.find('[data-field="canvas"]').exists()).toBe(false)
@@ -467,7 +482,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('ref 一路选到具体尺寸，提交体带 canvas', async () => {
     const created = stubCreate()
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
     await settle()
@@ -482,7 +497,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
   })
 
   it('director 显示成片画幅口径，选 1920×1080 当场说破实际执行 1920×1088', async () => {
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('input[name="mode"][value="director"]').setValue()
     await settle()
 
@@ -497,7 +512,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('director 不选画布时提示「交付时会停」，但照样允许创建（#363 复审 B2）', async () => {
     const created = stubCreate()
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="director"]').setValue()
     await wrapper.find('select[name="director_mode"]').setValue('r2v')
@@ -522,7 +537,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
   })
 
   it('ref 不选画布时不出现「交付会停」那条提示（那是导演台的口径）', async () => {
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
     await settle()
 
@@ -532,7 +547,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('比例档与尺寸档都提供自定义入口，手填宽高后提交', async () => {
     const created = stubCreate()
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
     await settle()
@@ -552,7 +567,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('尺寸档的自定义入口：选比例后也能手填宽高', async () => {
     const created = stubCreate()
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
     await settle()
@@ -572,7 +587,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('切换路线不带走上一路的画布答案：两种口径不是同一件事', async () => {
     const created = stubCreate()
-    const { wrapper } = mountRef()
+    const { wrapper } = await mountRef()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
     await settle()
@@ -597,7 +612,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
 
   it('不选画布时提交体不带 canvas，创建照常成功', async () => {
     const created = stubCreate()
-    const { wrapper, router } = mountRef()
+    const { wrapper, router } = await mountRef()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
@@ -627,7 +642,7 @@ describe('SessionCreateForm 画布选择器（#366）', () => {
       ),
     )
     const created = stubCreate()
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('input[name="mode"][value="ref"]').setValue()
     await settle()
@@ -705,7 +720,7 @@ describe('SessionCreateForm 起步澄清', () => {
     let body: Record<string, unknown> | null = null
     const calls = stubFlow({ created: (payload) => (body = payload) })
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
@@ -743,7 +758,7 @@ describe('SessionCreateForm 起步澄清', () => {
     let body: Record<string, unknown> | null = null
     const calls = stubFlow({ created: (payload) => (body = payload) })
 
-    const { wrapper, router } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper, router } = await mountLoadedForm()
     await router!.isReady()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
@@ -765,7 +780,7 @@ describe('SessionCreateForm 起步澄清', () => {
     let body: Record<string, unknown> | null = null
     const calls = stubFlow({ questionsStatus: 502, created: (payload) => (body = payload) })
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -790,7 +805,7 @@ describe('SessionCreateForm 起步澄清', () => {
     // 第一次 502（降级失败态），第二次成功：序列只描述前两次，之后沿用最后一个。
     const calls = stubFlow({ questionsStatus: [502, 200] })
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -814,7 +829,7 @@ describe('SessionCreateForm 起步澄清', () => {
   it('点重试再次失败时仍停在失败态，提示仍在且按钮可再点', async () => {
     const calls = stubFlow({ questionsStatus: 502 })
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -857,7 +872,7 @@ describe('SessionCreateForm 起步澄清', () => {
       http.post(jobsUrl, () => HttpResponse.json(makeJob(), { status: 202 })),
     )
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -884,7 +899,7 @@ describe('SessionCreateForm 起步澄清', () => {
     let body: Record<string, unknown> | null = null
     const calls = stubFlow({ questionsStatus: [502, 200], created: (payload) => (body = payload) })
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -932,7 +947,7 @@ describe('SessionCreateForm 起步澄清', () => {
       http.post(jobsUrl, () => HttpResponse.json(makeJob(), { status: 202 })),
     )
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -954,7 +969,7 @@ describe('SessionCreateForm 起步澄清', () => {
   it('补充说明已填内容时答问答对先被拦下，不发创建请求', async () => {
     const calls = stubFlow()
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('textarea[name="clarifications"]').setValue('窗必须在人物右边')
 
@@ -973,7 +988,7 @@ describe('SessionCreateForm 起步澄清', () => {
   it('面板展开时点主按钮「创建并开始」也先被本地拦下（拦截在唯一提交口）', async () => {
     const calls = stubFlow()
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
     await wrapper.find('textarea[name="clarifications"]').setValue('窗必须在人物右边')
 
@@ -997,7 +1012,7 @@ describe('SessionCreateForm 起步澄清', () => {
     let body: Record<string, unknown> | null = null
     const calls = stubFlow({ questions: [], created: (payload) => (body = payload) })
 
-    const { wrapper } = mountWithPlugins(SessionCreateForm, { withRouter: true })
+    const { wrapper } = await mountLoadedForm()
     await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
 
     await wrapper.find('form').trigger('submit')
@@ -1007,5 +1022,195 @@ describe('SessionCreateForm 起步澄清', () => {
     expect(calls.create).toBe(1)
     expect(wrapper.find('[data-panel="clarification"]').exists()).toBe(false)
     expect(body).not.toHaveProperty('clarification_pairs')
+  })
+})
+
+// 路线能力端点（#463 / spec #455）：路线选项、开场首帧提示都只读端点下发的描述符。
+// 端点失败时不保留本地常量兜底——显示错误与重试、不渲染猜测选项、不允许继续提交。
+describe('SessionCreateForm 路线能力端点（#463）', () => {
+  function failedRoutesResponse(status = 503) {
+    return HttpResponse.json(
+      {
+        type: 'about:blank',
+        title: '路线能力表读取失败',
+        status,
+        detail: '路线能力服务暂时不可用',
+        instance: '/api/v1/route-capabilities',
+        code: 'route_capabilities_unavailable',
+      },
+      { status, headers: { 'Content-Type': 'application/problem+json' } },
+    )
+  }
+
+  it('端点失败时显示错误与重试，不渲染猜测的路线选项也不能提交', async () => {
+    let createCalls = 0
+    server.use(
+      http.get(routesUrl, () => failedRoutesResponse()),
+      http.post(createUrl, () => {
+        createCalls += 1
+        return HttpResponse.json(makeDetail(), { status: 201 })
+      }),
+    )
+
+    const { wrapper } = mountRawForm()
+    await settle()
+
+    const alert = wrapper.find('[role="alert"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('路线能力服务暂时不可用')
+    expect(wrapper.find('[data-action="routes-retry"]').exists()).toBe(true)
+    // 失败态没有猜测出来的路线单选、变体下拉或导演台模式下拉。
+    expect(wrapper.findAll('input[name="mode"]')).toHaveLength(0)
+    expect(wrapper.find('select[name="variant"]').exists()).toBe(false)
+    expect(wrapper.find('select[name="director_mode"]').exists()).toBe(false)
+    expect(submitButton(wrapper).attributes('disabled')).toBeDefined()
+
+    await wrapper.find('textarea[name="plot"]').setValue('雨夜旧信')
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(createCalls).toBe(0)
+  })
+
+  it('点重试重新拉取端点，成功后按描述符渲染八条现行路线', async () => {
+    let calls = 0
+    server.use(
+      http.get(routesUrl, () => {
+        calls += 1
+        if (calls === 1) {
+          return failedRoutesResponse()
+        }
+        return HttpResponse.json({ routes: routeCapabilityRows() })
+      }),
+    )
+
+    const { wrapper } = mountRawForm()
+    await settle()
+    expect(calls).toBe(1)
+    expect(wrapper.find('[data-action="routes-retry"]').exists()).toBe(true)
+
+    await wrapper.find('[data-action="routes-retry"]').trigger('click')
+    await settle()
+
+    expect(calls).toBe(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    // 三个路线模式单选来自 selectable 描述符。
+    const modeValues = wrapper
+      .findAll('input[name="mode"]')
+      .map((input) => (input.element as HTMLInputElement).value)
+    expect(modeValues).toEqual(['base', 'ref', 'director'])
+    // base 变体三条现行路线；旧兼容 L2VA 因 selectable=false 不出现。
+    const baseVariants = wrapper
+      .findAll('select[name="variant"] option')
+      .map((option) => option.attributes('value'))
+    expect(baseVariants).toEqual(['T2VA', 'I2VA', 'FL2VA'])
+    expect(baseVariants).not.toContain('L2VA')
+
+    await wrapper.find('input[name="mode"][value="director"]').setValue()
+    const directorModes = wrapper
+      .findAll('select[name="director_mode"] option')
+      .map((option) => option.attributes('value'))
+      .filter((value) => value !== '')
+    expect(directorModes).toEqual(['t2v', 'i2v', 'fl2v', 'r2v'])
+    expect(submitButton(wrapper).attributes('disabled')).toBeUndefined()
+  })
+
+  it('路线选项只由描述符 selectable 决定：翻动 selectable 就增删选项，不按路线名硬编码', async () => {
+    const rows = routeCapabilityRows().map((row) => {
+      if (row.mode === 'base' && row.variant === 'L2VA') {
+        return makeRouteCapability({ ...row, selectable: true })
+      }
+      if (row.mode === 'base' && row.variant === 'FL2VA') {
+        return makeRouteCapability({ ...row, selectable: false })
+      }
+      if (row.mode === 'ref') {
+        return makeRouteCapability({ ...row, selectable: false })
+      }
+      if (row.mode === 'director' && row.director_mode === 'r2v') {
+        return makeRouteCapability({ ...row, selectable: false })
+      }
+      return row
+    })
+    server.use(http.get(routesUrl, () => HttpResponse.json({ routes: rows })))
+
+    const { wrapper } = mountRawForm()
+    await settle()
+
+    const modeValues = wrapper
+      .findAll('input[name="mode"]')
+      .map((input) => (input.element as HTMLInputElement).value)
+    expect(modeValues).toEqual(['base', 'director'])
+    const baseVariants = wrapper
+      .findAll('select[name="variant"] option')
+      .map((option) => option.attributes('value'))
+    expect(baseVariants).toEqual(['T2VA', 'I2VA', 'L2VA'])
+    expect(baseVariants).not.toContain('FL2VA')
+
+    await wrapper.find('input[name="mode"][value="director"]').setValue()
+    const directorModes = wrapper
+      .findAll('select[name="director_mode"] option')
+      .map((option) => option.attributes('value'))
+      .filter((value) => value !== '')
+    expect(directorModes).toEqual(['t2v', 'i2v', 'fl2v'])
+    expect(directorModes).not.toContain('r2v')
+  })
+
+  it('开场首帧提示句读描述符 requires_opening_still，不是按模式名写死', async () => {
+    // 故意把两个模式的字段翻转：i2v=false、t2v=true。若前端还按 i2v/fl2v 名字判断，
+    // 这两句提示就会反过来，用例当场红。
+    const rows = routeCapabilityRows().map((row) => {
+      if (row.mode === 'director' && row.director_mode === 'i2v') {
+        return makeRouteCapability({ ...row, requires_opening_still: false })
+      }
+      if (row.mode === 'director' && row.director_mode === 't2v') {
+        return makeRouteCapability({ ...row, requires_opening_still: true })
+      }
+      return row
+    })
+    server.use(http.get(routesUrl, () => HttpResponse.json({ routes: rows })))
+
+    const { wrapper } = mountRawForm()
+    await settle()
+    await wrapper.find('input[name="mode"][value="director"]').setValue()
+
+    await wrapper.find('select[name="director_mode"]').setValue('i2v')
+    expect(wrapper.text()).toContain('文生模式没有开场首帧')
+    expect(wrapper.text()).not.toContain('阶段 1 审查通过后先交开场首帧')
+
+    await wrapper.find('select[name="director_mode"]').setValue('t2v')
+    expect(wrapper.text()).toContain('阶段 1 审查通过后先交开场首帧')
+    expect(wrapper.text()).not.toContain('文生模式没有开场首帧')
+  })
+
+  it('端点加载中不渲染路线选项也不能提交，返回后再展示', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let createCalls = 0
+    server.use(
+      http.get(routesUrl, async () => {
+        await gate
+        return HttpResponse.json({ routes: routeCapabilityRows() })
+      }),
+      http.post(createUrl, () => {
+        createCalls += 1
+        return HttpResponse.json(makeDetail(), { status: 201 })
+      }),
+    )
+
+    const { wrapper } = mountRawForm()
+    await flushPromises()
+
+    expect(wrapper.find('[data-notice="routes-loading"]').exists()).toBe(true)
+    expect(wrapper.findAll('input[name="mode"]')).toHaveLength(0)
+    expect(wrapper.find('select[name="variant"]').exists()).toBe(false)
+    expect(submitButton(wrapper).attributes('disabled')).toBeDefined()
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(createCalls).toBe(0)
+
+    release()
+    await settle()
+    expect(wrapper.find('[data-notice="routes-loading"]').exists()).toBe(false)
+    expect(wrapper.findAll('input[name="mode"]')).toHaveLength(3)
+    expect(wrapper.find('select[name="variant"]').exists()).toBe(true)
   })
 })

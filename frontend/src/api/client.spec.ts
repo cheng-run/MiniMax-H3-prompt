@@ -11,6 +11,7 @@ import {
   getHealth,
   getSession,
   listClarificationQuestions,
+  listRouteCapabilities,
   listSessions,
   resetSessionToken,
   reopenSessionAsset,
@@ -455,5 +456,76 @@ describe('api client 会话删除', () => {
     expect(err).toBeInstanceOf(ApiError)
     expect(err.status).toBe(409)
     expect(err.problem?.detail).toBe('会话有任务在跑，暂时不能删除')
+  })
+})
+
+// 路线能力表（#463 / spec #455）：前端五处消费方都靠这份只读描述符取值。
+// 这里钉住请求路径、令牌注入与错误透出，组件不自己拼 URL 或复制路线表。
+describe('api client 路线能力表', () => {
+  const capabilitiesUrl = 'http://localhost/api/v1/route-capabilities'
+
+  it('GET 命中只读端点并带启动令牌，响应原样返回九行描述符', async () => {
+    let seen: string | null = null
+    let method = ''
+    server.use(
+      http.get(capabilitiesUrl, ({ request }) => {
+        seen = request.headers.get('x-workbench-token')
+        method = request.method
+        return HttpResponse.json({
+          routes: [
+            {
+              mode: 'base',
+              variant: 'T2VA',
+              director_mode: '',
+              selectable: true,
+              post_stage1_flow: 'base_complete',
+              stage1_mainstream_surface: true,
+              requires_opening_still: false,
+              segment_prompt_family: 'base',
+              emits_asset_prompts: false,
+              uses_asset_ledger: false,
+              frame_variant: 'T2VA',
+              emits_frame_prompts: false,
+              emits_per_shot_first_frames: false,
+              root_frame_redo_frames: [],
+              shot_prompt_frame_variant: 'T2VA',
+              uses_refs: false,
+              min_refs: 0,
+            },
+          ],
+        })
+      }),
+    )
+
+    const body = await listRouteCapabilities()
+
+    expect(method).toBe('GET')
+    expect(seen).toBe('test-session-token')
+    expect(body.routes).toHaveLength(1)
+    expect(body.routes[0].post_stage1_flow).toBe('base_complete')
+  })
+
+  it('服务端失败时抛 ApiError，问题详情可读', async () => {
+    server.use(
+      http.get(capabilitiesUrl, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: '路线能力表读取失败',
+            status: 503,
+            detail: '服务暂时不可用',
+            instance: '/api/v1/route-capabilities',
+            code: 'route_capabilities_unavailable',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+
+    const err = (await listRouteCapabilities().catch((e: unknown) => e)) as ApiError
+
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.status).toBe(503)
+    expect(err.problem?.detail).toBe('服务暂时不可用')
   })
 })

@@ -10,6 +10,7 @@ import {
   getSession,
   listPipelineNodes,
   listRefCapacity,
+  listRouteCapabilities,
   startSessionJob,
   type ActionItemOut,
   type ArtifactInfo,
@@ -47,6 +48,7 @@ import {
 } from './progress'
 import ProgressBand from './ProgressBand.vue'
 import { isRefSettled } from './refCapacity'
+import { findRouteCapability } from './routeCapabilities'
 import ReviewTab from './ReviewTab.vue'
 import SegmentsTab from './SegmentsTab.vue'
 import { canDeleteSession, statusLabel, statusTone, stepLabel } from './status'
@@ -91,6 +93,48 @@ const { data: refCapacity } = useQuery({
   queryFn: listRefCapacity,
 })
 
+// 路线能力描述符（#463 / spec #455）：步骤带、分区、素材台账与根帧重出矩阵都只读
+// GET /api/v1/route-capabilities 下发的当前行。失败时显示错误与重试，不拿本地常量
+// 猜一条路线继续渲染或提交。
+const {
+  data: routeCapabilities,
+  error: routeCapabilitiesError,
+  isPending: routeCapabilitiesPending,
+  isFetching: routeCapabilitiesFetching,
+  refetch: refetchRouteCapabilities,
+} = useQuery({
+  queryKey: ['route-capabilities'],
+  queryFn: listRouteCapabilities,
+  retry: false,
+})
+const routeCapability = computed(() => {
+  const detail = data.value
+  if (!detail || !routeCapabilities.value) {
+    return null
+  }
+  return findRouteCapability(routeCapabilities.value.routes, {
+    route: detail.mode,
+    variant: detail.brief.variant,
+    directorMode: detail.brief.director_mode ?? '',
+  })
+})
+const routeCapabilitiesUnavailable = computed(
+  () =>
+    routeCapabilitiesError.value !== null ||
+    (routeCapabilities.value !== undefined && routeCapability.value === null),
+)
+const routeCapabilityErrorText = computed(() =>
+  routeCapabilitiesError.value
+    ? errorMessageOf(routeCapabilitiesError.value, '路线能力加载失败，请重试。')
+    : '当前会话没有匹配的路线能力描述符，请重试。',
+)
+async function retryRouteCapabilities(): Promise<void> {
+  if (routeCapabilitiesFetching.value) {
+    return
+  }
+  await refetchRouteCapabilities()
+}
+
 const BASE_TABS: { id: WorkbenchTab; label: string }[] = [
   { id: 'overview', label: '概览与进度' },
   { id: 'review', label: '审查与待办' },
@@ -106,14 +150,19 @@ const BASE_TABS: { id: WorkbenchTab; label: string }[] = [
 const tabs = computed(() => {
   const entries = [...BASE_TABS]
   const detail = data.value
-  const mode = detail?.mode
+  const capability = routeCapability.value
   const hasLegacySegments = (detail?.segments?.length ?? 0) > 0
-  if (mode === 'director' || mode === 'ref' || hasLegacySegments) {
+  // 分段分区按描述符的阶段 1 后流判定（#463）：不是 base_complete 的路线都走段循环，
+  // 不再在组件里抄一份 mode 名单；旧 base 会话仍按实际段数据给兼容分区。
+  if (
+    capability !== null &&
+    (capability.post_stage1_flow !== 'base_complete' || hasLegacySegments)
+  ) {
     entries.splice(2, 0, { id: 'segments', label: '分段' })
   }
   // 交付分区（D8 §4.7 / #266）：只有导演台恒有——成片与最终包都由导演台导出、再交回。
   // base/ref 的交付形态是「拼接成片/交付文本」，没有这一格。
-  if (mode === 'director') {
+  if (capability?.post_stage1_flow === 'director_stage2_pack') {
     entries.push({ id: 'delivery', label: '交付' })
   }
   return entries
@@ -278,7 +327,8 @@ const streamProgress = computed<JobProgressView | null>(() => {
 
 const progressView = computed<ProgressView>(() => {
   const detail = data.value
-  if (!detail) {
+  const capability = routeCapability.value
+  if (!detail || !capability) {
     return {
       steps: [],
       nodeLabel: null,
@@ -288,10 +338,8 @@ const progressView = computed<ProgressView>(() => {
     }
   }
   return buildProgress({
-    route: detail.mode,
-    variant: detail.brief.variant,
+    capability,
     duration: detail.brief.duration,
-    directorMode: detail.brief.director_mode ?? '',
     status: detail.status,
     actionItems: detail.action_items ?? [],
     artifacts: detail.artifacts ?? [],
@@ -683,302 +731,326 @@ async function onSessionDeleted(): Promise<void> {
            元素——切到分段/产物/审查等任一非概览分区都仍可见。取消按钮有副作用，
            仍留在概览分区（见下）。 -->
       <div class="progress-region">
-        <ProgressBand
-          v-if="progressView.steps.length"
-          :view="progressView"
-          :on-retry-from="retryFromNode"
-          :on-review-checkpoint="reviewCheckpoint"
-        />
-        <!-- 有可去的分区时是按钮，点了就切过去；未知待办没有入口，退回只读一行
+        <ErrorNotice
+          v-if="routeCapabilitiesUnavailable"
+          :message="routeCapabilityErrorText"
+          data-notice="routes-error"
+        >
+          <Button
+            variant="secondary"
+            data-action="routes-retry"
+            :disabled="routeCapabilitiesFetching"
+            @click="retryRouteCapabilities"
+          >
+            {{ routeCapabilitiesFetching ? '正在重试…' : '重试' }}
+          </Button>
+        </ErrorNotice>
+        <p
+          v-else-if="routeCapabilitiesPending"
+          role="status"
+          class="muted"
+          data-notice="routes-loading"
+        >
+          正在加载路线能力…
+        </p>
+        <template v-else>
+          <ProgressBand
+            v-if="progressView.steps.length"
+            :view="progressView"
+            :on-retry-from="retryFromNode"
+            :on-review-checkpoint="reviewCheckpoint"
+          />
+          <!-- 有可去的分区时是按钮，点了就切过去；未知待办没有入口，退回只读一行
              （不能渲染一个点了没反应的按钮）。整行仍是 live region：新待办出现时
              读屏要听到完整一句，只播报前缀等于没说清在等什么。 -->
-        <p v-if="pendingActionView" role="status" class="pending-hint">
-          等待你操作：<button
-            v-if="pendingTarget"
-            type="button"
-            class="pending-hint__goto"
-            @click="gotoPending"
-          >
-            {{ pendingActionView.text }}
-          </button>
-          <template v-else>{{ pendingActionView.text }}</template>
-        </p>
-      </div>
-
-      <div class="tabs" role="tablist" aria-label="工作台分区">
-        <button
-          v-for="tab in tabs"
-          :id="`workbench-tab-${tab.id}`"
-          :key="tab.id"
-          type="button"
-          role="tab"
-          class="tab"
-          :class="{ 'tab--active': ui.workbenchTab === tab.id }"
-          :aria-selected="ui.workbenchTab === tab.id"
-          :aria-controls="`workbench-panel-${tab.id}`"
-          :tabindex="ui.workbenchTab === tab.id ? 0 : -1"
-          :data-count="tabPendingCount(tab.id) || undefined"
-          :aria-label="
-            tabPendingCount(tab.id)
-              ? `${tab.label}，${tabPendingCount(tab.id)} 项等待操作`
-              : undefined
-          "
-          @click="selectTab(tab.id)"
-          @keydown="onTabKeydown"
-        >
-          {{ tab.label }}
-        </button>
-      </div>
-
-      <!-- 概览与进度 -->
-      <section
-        v-if="ui.workbenchTab === 'overview'"
-        id="workbench-panel-overview"
-        role="tabpanel"
-        aria-labelledby="workbench-tab-overview"
-        class="panel"
-      >
-        <ErrorNotice v-if="runError" :message="runError" />
-
-        <p v-if="connection === 'reconnecting'" role="status" class="muted">
-          实时连接中断，正在重连…
-        </p>
-
-        <div v-if="status === 'running'" class="run-controls">
-          <p role="status" class="run-node">
-            正在执行：<strong
-              ><template v-if="runningStep">{{ runningStep }} · </template
-              >{{ runningNode ?? '等待进度…' }}</strong
+          <p v-if="pendingActionView" role="status" class="pending-hint">
+            等待你操作：<button
+              v-if="pendingTarget"
+              type="button"
+              class="pending-hint__goto"
+              @click="gotoPending"
             >
+              {{ pendingActionView.text }}
+            </button>
+            <template v-else>{{ pendingActionView.text }}</template>
           </p>
-          <p v-if="cancelRequested" class="muted">已请求取消，当前步骤结束后停止。</p>
-          <Button v-else-if="canCancel" variant="secondary" :disabled="busy" @click="cancelRun">
-            {{ busy ? '正在请求取消…' : '取消' }}
-          </Button>
+        </template>
+      </div>
+
+      <template v-if="routeCapability && !routeCapabilitiesUnavailable">
+        <div class="tabs" role="tablist" aria-label="工作台分区">
+          <button
+            v-for="tab in tabs"
+            :id="`workbench-tab-${tab.id}`"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            class="tab"
+            :class="{ 'tab--active': ui.workbenchTab === tab.id }"
+            :aria-selected="ui.workbenchTab === tab.id"
+            :aria-controls="`workbench-panel-${tab.id}`"
+            :tabindex="ui.workbenchTab === tab.id ? 0 : -1"
+            :data-count="tabPendingCount(tab.id) || undefined"
+            :aria-label="
+              tabPendingCount(tab.id)
+                ? `${tab.label}，${tabPendingCount(tab.id)} 项等待操作`
+                : undefined
+            "
+            @click="selectTab(tab.id)"
+            @keydown="onTabKeydown"
+          >
+            {{ tab.label }}
+          </button>
         </div>
 
-        <p v-else-if="isCreated" class="run-controls">
-          <Button :disabled="busy" @click="runJob">{{ busy ? '正在开始…' : '开始' }}</Button>
-        </p>
+        <!-- 概览与进度 -->
+        <section
+          v-if="ui.workbenchTab === 'overview'"
+          id="workbench-panel-overview"
+          role="tabpanel"
+          aria-labelledby="workbench-tab-overview"
+          class="panel"
+        >
+          <ErrorNotice v-if="runError" :message="runError" />
 
-        <p v-else-if="canRetry" class="run-controls">
-          <Button :disabled="busy" @click="runJob">{{ busy ? '正在重试…' : '重试' }}</Button>
-        </p>
+          <p v-if="connection === 'reconnecting'" role="status" class="muted">
+            实时连接中断，正在重连…
+          </p>
 
-        <!-- 停下来的诊断：为什么停、重试会从哪接着跑。以前只有一句「失败」徽标与
+          <div v-if="status === 'running'" class="run-controls">
+            <p role="status" class="run-node">
+              正在执行：<strong
+                ><template v-if="runningStep">{{ runningStep }} · </template
+                >{{ runningNode ?? '等待进度…' }}</strong
+              >
+            </p>
+            <p v-if="cancelRequested" class="muted">已请求取消，当前步骤结束后停止。</p>
+            <Button v-else-if="canCancel" variant="secondary" :disabled="busy" @click="cancelRun">
+              {{ busy ? '正在请求取消…' : '取消' }}
+            </Button>
+          </div>
+
+          <p v-else-if="isCreated" class="run-controls">
+            <Button :disabled="busy" @click="runJob">{{ busy ? '正在开始…' : '开始' }}</Button>
+          </p>
+
+          <p v-else-if="canRetry" class="run-controls">
+            <Button :disabled="busy" @click="runJob">{{ busy ? '正在重试…' : '重试' }}</Button>
+          </p>
+
+          <!-- 停下来的诊断：为什么停、重试会从哪接着跑。以前只有一句「失败」徽标与
              一个重试按钮，用户既不知道为什么，也不知道重试会不会白跑一遍。 -->
-        <div v-if="canRetry" class="stop-report" data-stop-report>
-          <p v-if="stopReason" class="stop-reason">{{ stopReason }}</p>
-          <p v-if="retryOutcome" class="stop-outcome">{{ retryOutcome }}</p>
-        </div>
+          <div v-if="canRetry" class="stop-report" data-stop-report>
+            <p v-if="stopReason" class="stop-reason">{{ stopReason }}</p>
+            <p v-if="retryOutcome" class="stop-outcome">{{ retryOutcome }}</p>
+          </div>
 
-        <dl class="facts">
-          <dt>剧情</dt>
-          <dd>{{ data.plot }}</dd>
-          <dt>模式</dt>
-          <dd>{{ data.brief.mode }}</dd>
-          <dt>变体</dt>
-          <dd>{{ data.brief.variant }}</dd>
-          <dt>时长</dt>
-          <dd>{{ data.brief.duration }} 秒</dd>
-          <dt>风格</dt>
-          <dd>{{ data.brief.style }}</dd>
-          <dt>语言</dt>
-          <dd>{{ data.brief.language }}</dd>
-          <!-- 画布与成片尺寸（#367）：值来自服务端；下一行是「会跑多大」的声明值，
+          <dl class="facts">
+            <dt>剧情</dt>
+            <dd>{{ data.plot }}</dd>
+            <dt>模式</dt>
+            <dd>{{ data.brief.mode }}</dd>
+            <dt>变体</dt>
+            <dd>{{ data.brief.variant }}</dd>
+            <dt>时长</dt>
+            <dd>{{ data.brief.duration }} 秒</dd>
+            <dt>风格</dt>
+            <dd>{{ data.brief.style }}</dd>
+            <dt>语言</dt>
+            <dd>{{ data.brief.language }}</dd>
+            <!-- 画布与成片尺寸（#367）：值来自服务端；下一行是「会跑多大」的声明值，
                不是实测值，文案里已标明（CONTEXT「成片画幅」「视频输出」）。 -->
-          <template v-if="canvasRow">
-            <dt>{{ canvasRow.label }}</dt>
-            <dd>{{ canvasRow.value }}</dd>
-          </template>
-          <template v-if="filmSizeRow">
-            <dt>{{ filmSizeRow.label }}</dt>
-            <dd>
-              {{ filmSizeRow.value
-              }}<span v-if="filmSizeRow.note" class="fact-note"> · {{ filmSizeRow.note }}</span>
-            </dd>
-          </template>
-          <template v-if="data.brief.clarifications">
-            <dt>补充说明</dt>
-            <dd>{{ data.brief.clarifications }}</dd>
-          </template>
-          <template v-if="data.brief.draft">
-            <dt>草稿</dt>
-            <dd>{{ data.brief.draft }}</dd>
-          </template>
-        </dl>
-      </section>
+            <template v-if="canvasRow">
+              <dt>{{ canvasRow.label }}</dt>
+              <dd>{{ canvasRow.value }}</dd>
+            </template>
+            <template v-if="filmSizeRow">
+              <dt>{{ filmSizeRow.label }}</dt>
+              <dd>
+                {{ filmSizeRow.value
+                }}<span v-if="filmSizeRow.note" class="fact-note"> · {{ filmSizeRow.note }}</span>
+              </dd>
+            </template>
+            <template v-if="data.brief.clarifications">
+              <dt>补充说明</dt>
+              <dd>{{ data.brief.clarifications }}</dd>
+            </template>
+            <template v-if="data.brief.draft">
+              <dt>草稿</dt>
+              <dd>{{ data.brief.draft }}</dd>
+            </template>
+          </dl>
+        </section>
 
-      <!-- 审查与待办：审查卡（#232）与帧提交卡（#233）共用本分区 -->
-      <section
-        v-else-if="ui.workbenchTab === 'review'"
-        id="workbench-panel-review"
-        role="tabpanel"
-        aria-labelledby="workbench-tab-review"
-        class="panel"
-      >
-        <AssetExtraCard
-          v-if="pendingAssetExtraItem"
-          :session-id="data.session_id"
-          :item="pendingAssetExtraItem"
-          :refs="data.brief.refs ?? []"
-          @submitted="invalidateSnapshot"
-          @uploaded="invalidateSnapshot"
-        />
-        <AssetImageCard
-          v-if="pendingAssetItem"
-          :session-id="data.session_id"
-          :item="pendingAssetItem"
-          :refs="data.brief.refs ?? []"
-          :artifacts="data.artifacts ?? []"
-          @submitted="invalidateSnapshot"
-        />
-        <FrameSubmissionCard
-          v-if="pendingFrameItem"
-          :session-id="data.session_id"
-          :item="pendingFrameItem"
-          :assets="data.assets ?? []"
-          :artifacts="data.artifacts ?? []"
-          @submitted="invalidateSnapshot"
-        />
-        <!-- 交帧的尺寸回执（#368）：帧提交卡提交后卡片消失，而尺寸提示写在已决议
+        <!-- 审查与待办：审查卡（#232）与帧提交卡（#233）共用本分区 -->
+        <section
+          v-else-if="ui.workbenchTab === 'review'"
+          id="workbench-panel-review"
+          role="tabpanel"
+          aria-labelledby="workbench-tab-review"
+          class="panel"
+        >
+          <AssetExtraCard
+            v-if="pendingAssetExtraItem"
+            :session-id="data.session_id"
+            :item="pendingAssetExtraItem"
+            :refs="data.brief.refs ?? []"
+            @submitted="invalidateSnapshot"
+            @uploaded="invalidateSnapshot"
+          />
+          <AssetImageCard
+            v-if="pendingAssetItem"
+            :session-id="data.session_id"
+            :item="pendingAssetItem"
+            :refs="data.brief.refs ?? []"
+            :artifacts="data.artifacts ?? []"
+            @submitted="invalidateSnapshot"
+          />
+          <FrameSubmissionCard
+            v-if="pendingFrameItem"
+            :session-id="data.session_id"
+            :item="pendingFrameItem"
+            :assets="data.assets ?? []"
+            :artifacts="data.artifacts ?? []"
+            @submitted="invalidateSnapshot"
+          />
+          <!-- 交帧的尺寸回执（#368）：帧提交卡提交后卡片消失，而尺寸提示写在已决议
              待办的 reason 上——这里给它一个提交后仍可见的落点（与段卡片的语义提示
              同形）。只认 frame_submission，其余 kind 的 reason 有各自的落点。 -->
-        <FrameSubmissionReceipt :action-items="data.action_items ?? []" />
-        <DirectorStartImageCard
-          v-if="pendingDirectorStartItem"
-          :session-id="data.session_id"
-          :item="pendingDirectorStartItem"
-          :assets="data.assets ?? []"
-          @uploaded="invalidateSnapshot"
-          @submitted="invalidateSnapshot"
-        />
-        <DirectorSegmentImageCard
-          v-for="item in pendingDirectorSegmentImageItems"
-          :key="item.item_id"
-          :session-id="data.session_id"
-          :item="item"
-          :assets="data.assets ?? []"
-          @uploaded="invalidateSnapshot"
-          @submitted="invalidateSnapshot"
-        />
-        <MainstreamShotReviewCard
-          v-if="pendingMainstreamShotReview"
-          :session-id="data.session_id"
-          :item="pendingMainstreamShotReview"
-          :artifact="mainstreamShotTableArtifact"
-          @resolved="invalidateSnapshot()"
-        />
-        <MainstreamPromptReviewCard
-          v-if="pendingMainstreamPromptReview"
-          :session-id="data.session_id"
-          :item="pendingMainstreamPromptReview"
-          :artifacts="perShotPromptArtifacts"
-          :variant="data.brief.variant"
-          :director-mode="data.brief.director_mode ?? ''"
-          @resolved="invalidateSnapshot()"
-        />
-        <DirectorFirstframeReviewCard
-          v-for="item in pendingDirectorFirstframeReviews"
-          :key="item.item_id"
-          :session-id="data.session_id"
-          :item="item"
-          :artifact="firstframePromptArtifactFor(item.segment_index)"
-          @resolved="invalidateSnapshot()"
-        />
-        <DirectorTailframeReviewCard
-          v-for="item in pendingDirectorTailframeReviews"
-          :key="item.item_id"
-          :session-id="data.session_id"
-          :item="item"
-          :artifact="tailframePromptArtifactFor(item.segment_index)"
-          @resolved="invalidateSnapshot()"
-        />
-        <ReviewTab
-          :session-id="sessionId"
-          :action-items="data.action_items ?? []"
-          :artifacts="data.artifacts ?? []"
-          @resolved="invalidateSnapshot()"
-        />
-      </section>
+          <FrameSubmissionReceipt :action-items="data.action_items ?? []" />
+          <DirectorStartImageCard
+            v-if="pendingDirectorStartItem"
+            :session-id="data.session_id"
+            :item="pendingDirectorStartItem"
+            :assets="data.assets ?? []"
+            @uploaded="invalidateSnapshot"
+            @submitted="invalidateSnapshot"
+          />
+          <DirectorSegmentImageCard
+            v-for="item in pendingDirectorSegmentImageItems"
+            :key="item.item_id"
+            :session-id="data.session_id"
+            :item="item"
+            :assets="data.assets ?? []"
+            @uploaded="invalidateSnapshot"
+            @submitted="invalidateSnapshot"
+          />
+          <MainstreamShotReviewCard
+            v-if="pendingMainstreamShotReview"
+            :session-id="data.session_id"
+            :item="pendingMainstreamShotReview"
+            :artifact="mainstreamShotTableArtifact"
+            @resolved="invalidateSnapshot()"
+          />
+          <MainstreamPromptReviewCard
+            v-if="pendingMainstreamPromptReview"
+            :session-id="data.session_id"
+            :item="pendingMainstreamPromptReview"
+            :artifacts="perShotPromptArtifacts"
+            :capability="routeCapability"
+            @resolved="invalidateSnapshot()"
+          />
+          <DirectorFirstframeReviewCard
+            v-for="item in pendingDirectorFirstframeReviews"
+            :key="item.item_id"
+            :session-id="data.session_id"
+            :item="item"
+            :artifact="firstframePromptArtifactFor(item.segment_index)"
+            @resolved="invalidateSnapshot()"
+          />
+          <DirectorTailframeReviewCard
+            v-for="item in pendingDirectorTailframeReviews"
+            :key="item.item_id"
+            :session-id="data.session_id"
+            :item="item"
+            :artifact="tailframePromptArtifactFor(item.segment_index)"
+            @resolved="invalidateSnapshot()"
+          />
+          <ReviewTab
+            :session-id="sessionId"
+            :action-items="data.action_items ?? []"
+            :artifacts="data.artifacts ?? []"
+            @resolved="invalidateSnapshot()"
+          />
+        </section>
 
-      <!-- 分段（D6-1 只读规划 / D6-4 段视频回交 / D7 ref 段循环 / 旧会话 base 兼容表）：按路线或旧段数据出现 -->
-      <section
-        v-else-if="ui.workbenchTab === 'segments'"
-        id="workbench-panel-segments"
-        role="tabpanel"
-        aria-labelledby="workbench-tab-segments"
-        class="panel"
-      >
-        <SegmentsTab
-          :session-id="data.session_id"
-          :mode="data.mode"
-          :segments="data.segments ?? []"
-          :assets="data.assets ?? []"
-          :action-items="data.action_items ?? []"
-          :artifacts="data.artifacts ?? []"
-          :director-notes="data.director_notes ?? []"
-          :director-mode="data.brief.director_mode ?? ''"
-          :jobs="data.jobs ?? []"
-          @refresh="invalidateSnapshot"
-        />
-      </section>
+        <!-- 分段（D6-1 只读规划 / D6-4 段视频回交 / D7 ref 段循环 / 旧会话 base 兼容表）：按路线或旧段数据出现 -->
+        <section
+          v-else-if="ui.workbenchTab === 'segments'"
+          id="workbench-panel-segments"
+          role="tabpanel"
+          aria-labelledby="workbench-tab-segments"
+          class="panel"
+        >
+          <SegmentsTab
+            :session-id="data.session_id"
+            :mode="data.mode"
+            :segments="data.segments ?? []"
+            :assets="data.assets ?? []"
+            :action-items="data.action_items ?? []"
+            :artifacts="data.artifacts ?? []"
+            :director-notes="data.director_notes ?? []"
+            :director-mode="data.brief.director_mode ?? ''"
+            :jobs="data.jobs ?? []"
+            @refresh="invalidateSnapshot"
+          />
+        </section>
 
-      <!-- 素材（完整交互归 #233） -->
-      <section
-        v-else-if="ui.workbenchTab === 'assets'"
-        id="workbench-panel-assets"
-        role="tabpanel"
-        aria-labelledby="workbench-tab-assets"
-        class="panel"
-      >
-        <AssetsTab
-          :session-id="data.session_id"
-          :assets="data.assets ?? []"
-          :mode="data.mode"
-          :director-mode="data.brief.director_mode ?? ''"
-          :refs="data.brief.refs ?? []"
-          :status="data.status"
-          :phase="assetPhase"
-          :capacity="refCapacity"
-          :current-number="pendingAssetNumber"
-          :current-reason="pendingAssetItem?.reason ?? ''"
-          :action-items="data.action_items ?? []"
-          @refresh="invalidateSnapshot"
-          @goto-review="selectTab('review')"
-        />
-      </section>
+        <!-- 素材（完整交互归 #233） -->
+        <section
+          v-else-if="ui.workbenchTab === 'assets'"
+          id="workbench-panel-assets"
+          role="tabpanel"
+          aria-labelledby="workbench-tab-assets"
+          class="panel"
+        >
+          <AssetsTab
+            :session-id="data.session_id"
+            :assets="data.assets ?? []"
+            :capability="routeCapability"
+            :refs="data.brief.refs ?? []"
+            :status="data.status"
+            :phase="assetPhase"
+            :capacity="refCapacity"
+            :current-number="pendingAssetNumber"
+            :current-reason="pendingAssetItem?.reason ?? ''"
+            :action-items="data.action_items ?? []"
+            @refresh="invalidateSnapshot"
+            @goto-review="selectTab('review')"
+          />
+        </section>
 
-      <!-- 产物（D4-7）：中间产物与交付文本可看/复制/下载；媒体通用播放 -->
-      <section
-        v-else-if="ui.workbenchTab === 'artifacts'"
-        id="workbench-panel-artifacts"
-        role="tabpanel"
-        aria-labelledby="workbench-tab-artifacts"
-        class="panel"
-      >
-        <ArtifactsTab :session-id="data.session_id" :artifacts="data.artifacts ?? []" />
-      </section>
+        <!-- 产物（D4-7）：中间产物与交付文本可看/复制/下载；媒体通用播放 -->
+        <section
+          v-else-if="ui.workbenchTab === 'artifacts'"
+          id="workbench-panel-artifacts"
+          role="tabpanel"
+          aria-labelledby="workbench-tab-artifacts"
+          class="panel"
+        >
+          <ArtifactsTab :session-id="data.session_id" :artifacts="data.artifacts ?? []" />
+        </section>
 
-      <!-- 交付（D8 §4.7 / #266）：非导演台会话没有这一格，走不到这里；用 v-else
+        <!-- 交付（D8 §4.7 / #266）：非导演台会话没有这一格，走不到这里；用 v-else
            兜住「分区值来自持久化 UI 状态、但新会话不是导演台」的边界。 -->
-      <section
-        v-else
-        id="workbench-panel-delivery"
-        role="tabpanel"
-        aria-labelledby="workbench-tab-delivery"
-        class="panel"
-      >
-        <DeliveryTab
-          :session-id="data.session_id"
-          :status="data.status"
-          :segments="data.segments ?? []"
-          :action-items="data.action_items ?? []"
-          :artifacts="data.artifacts ?? []"
-          :jobs="data.jobs ?? []"
-          @refresh="invalidateSnapshot"
-        />
-      </section>
+        <section
+          v-else
+          id="workbench-panel-delivery"
+          role="tabpanel"
+          aria-labelledby="workbench-tab-delivery"
+          class="panel"
+        >
+          <DeliveryTab
+            :session-id="data.session_id"
+            :status="data.status"
+            :segments="data.segments ?? []"
+            :action-items="data.action_items ?? []"
+            :artifacts="data.artifacts ?? []"
+            :jobs="data.jobs ?? []"
+            @refresh="invalidateSnapshot"
+          />
+        </section>
+      </template>
     </template>
   </section>
 </template>

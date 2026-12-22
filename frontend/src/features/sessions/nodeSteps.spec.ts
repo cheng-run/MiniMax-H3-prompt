@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { PipelineNode } from '@/api/client'
+import { makeRouteCapability } from '@/test/routeCapabilities'
 
 import ProgressBand from './ProgressBand.vue'
 import {
@@ -114,10 +115,8 @@ describe('buildNodeSteps：逐节点六态按清单与快照现推（#417）', (
 describe('buildProgress：逐节点字段按过滤后的清单格现算（#417 / #437 retro）', () => {
   it('nodeTotal/nodeDoneCount 数过滤后清单里的格子与其中 done 格', () => {
     const view = buildProgress({
-      route: 'base',
-      variant: 'T2VA',
+      capability: makeRouteCapability(),
       duration: 5,
-      directorMode: '',
       status: 'failed',
       actionItems: [],
       artifacts: [],

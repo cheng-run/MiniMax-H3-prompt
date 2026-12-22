@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { resetSessionToken } from '@/api/client'
 import { mountWithPlugins } from '@/test/mount'
+import { routeCapabilityRows } from '@/test/routeCapabilities'
 import { makeDetail, makeJob } from '@/test/sessionFixtures'
 import { server } from '@/test/server'
 
@@ -1160,8 +1161,8 @@ describe('SessionDetailView 步骤带（#273：ref / 导演台）', () => {
 
     const band = wrapper.find('ol[aria-label="步骤进度"]')
     // 翻面依据 #427：开场帧格恒列，t2v 不再隐藏这一格，而是显式标 skipped——
-    // 消失会让用户分不清「本模式不需要」和「忘跑」（口径见 progress.ts 的
-    // DIRECTOR_START_FRAME_MODES / skippedKeys）。
+    // 消失会让用户分不清「本模式不需要」和「忘跑」（口径见 progress.ts 按描述符
+    // requires_opening_still 与 skippedKeys 的分派，#463 已把模式集合迁到端点）。
     expect(band.text()).toContain('开场帧')
     expect(wrapper.find('[data-step="start_frame"]').attributes('data-state')).toBe('skipped')
     expect(wrapper.find('[data-step="review"]').attributes('data-state')).toBe('current')
@@ -2035,5 +2036,97 @@ describe('SessionDetailView 会话删除', () => {
     expect(wrapper.text()).toContain('会话有任务在跑，暂时不能删除')
     expect(wrapper.find('h1').text()).toContain('雨夜旧信')
     expect(router!.currentRoute.value.fullPath).toBe('/sessions/sess-1')
+  })
+})
+
+describe('SessionDetailView 路线能力端点（#463）', () => {
+  const routesUrl = 'http://localhost/api/v1/route-capabilities'
+
+  it('端点失败显示错误与重试，不渲染猜测的分区；重试成功后恢复', async () => {
+    let fail = true
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(
+          makeDetail({
+            status: 'awaiting_human',
+            action_items: [
+              {
+                item_id: 'item-review',
+                kind: 'stage1_review',
+                status: 'pending',
+                created_at: '2026-11-11T00:00:00Z',
+                resolved_at: '',
+                reason: '',
+              },
+            ],
+          }),
+        ),
+      ),
+      http.get(routesUrl, () => {
+        if (fail) {
+          return HttpResponse.json(
+            {
+              type: 'about:blank',
+              title: '路线能力暂不可用',
+              status: 503,
+              detail: '路线能力暂时不可用',
+              instance: routesUrl,
+            },
+            { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+          )
+        }
+        return HttpResponse.json({ routes: routeCapabilityRows() })
+      }),
+    )
+    const { wrapper } = await mountDetail(makeStreamFetch())
+
+    const error = wrapper.find('[data-notice="routes-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('路线能力暂时不可用')
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(0)
+    expect(wrapper.find('[aria-label="步骤带"]').exists()).toBe(false)
+
+    fail = false
+    await wrapper.find('[data-action="routes-retry"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-notice="routes-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[role="tab"]').length).toBeGreaterThan(0)
+    expect(wrapper.find('[aria-label="步骤带"]').exists()).toBe(true)
+  })
+
+  it('步骤带的帧提交格由端点描述符字段驱动', async () => {
+    server.use(
+      http.get(detailUrl, () =>
+        HttpResponse.json(
+          makeDetail({
+            status: 'awaiting_human',
+            action_items: [
+              {
+                item_id: 'item-frame',
+                kind: 'frame_submission',
+                status: 'pending',
+                created_at: '2026-11-11T00:00:00Z',
+                resolved_at: '',
+                reason: '',
+              },
+            ],
+          }),
+        ),
+      ),
+      http.get(routesUrl, () =>
+        HttpResponse.json({
+          routes: routeCapabilityRows().map((route) =>
+            route.mode === 'base' && route.variant === 'FL2VA'
+              ? { ...route, emits_frame_prompts: false }
+              : route,
+          ),
+        }),
+      ),
+    )
+    const { wrapper } = await mountDetail(makeStreamFetch())
+
+    expect(wrapper.find('[aria-label="步骤带"]').exists()).toBe(true)
+    expect(wrapper.find('[data-step="frame"]').exists()).toBe(false)
   })
 })

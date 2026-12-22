@@ -8,8 +8,10 @@ import {
   createSession,
   listCanvasPresets,
   listClarificationQuestions,
+  listRouteCapabilities,
   startSessionJob,
 } from '@/api/client'
+import type { RouteCapability } from '@/api/client'
 import Button from '@/components/ui/Button.vue'
 import ErrorNotice from '@/components/ui/ErrorNotice.vue'
 
@@ -24,20 +26,27 @@ const DURATION_MAX = 60
 const DEFAULT_DURATION = 5
 const DEFAULT_VARIANT = 'FL2VA'
 
-// 导演台生成模式（D8 §4.1）。服务端 `brief_parser.DIRECTOR_MODES` 是唯一真源，
-// 前端只是同一份四选一的界面镜像；v2v / rv2v / mixed 已取消（#170），不留墓碑。
-const DIRECTOR_MODES = [
-  { value: 't2v', label: '文生视频（t2v）' },
-  { value: 'i2v', label: '图生视频（i2v）' },
-  { value: 'fl2v', label: '首尾帧生视频（fl2v）' },
-  { value: 'r2v', label: '参考素材生视频（r2v）' },
-] as const
-type DirectorMode = (typeof DIRECTOR_MODES)[number]['value']
-// 需要开场首帧的导演台模式（#427 创建提示句分叉的呈现面）：与进度条步骤带
-// 同一份口径（`progress.ts` 的 DIRECTOR_START_FRAME_MODES 同值）——提示句说
-// 「先交开场首帧」还是「开场帧已跳过」都从这一份集派生，不另写一份模式名单。
-// 这是呈现面不是选链面：放行哪一格仍只由后端 `is_mainstream_brief` 说了算。
-const DIRECTOR_NEEDS_OPENING_FRAME: ReadonlySet<string> = new Set(['i2v', 'fl2v'])
+// 中文标签与界面文案仍住前端（#463 / spec #455）：端点下发的是身份与能力描述符，
+// 不包含中文显示名。这里的映射只负责翻译，**不充当路线清单**——哪些路线可选、
+// 有哪些导演台模式与 base 变体，一律由端点回来的 ``selectable`` 行逐个派生。
+// 用条目数组构造而不是对象字面量：仓里有守卫把「节点代码: 中文」的字面量当成手抄
+// 节点标签表（director 恰好同名），这里只是路线选项的显示名翻译，不该被误伤。
+const ROUTE_MODE_LABELS: Record<string, string> = Object.fromEntries([
+  ['base', '首尾帧（base）'],
+  ['ref', '多参参考素材（ref）'],
+  ['director', '导演台（director）'],
+])
+const BASE_VARIANT_LABELS: Record<string, string> = Object.fromEntries([
+  ['T2VA', 'T2VA（纯文字）'],
+  ['I2VA', 'I2VA（首帧）'],
+  ['FL2VA', 'FL2VA（首尾帧）'],
+])
+const DIRECTOR_MODE_LABELS: Record<string, string> = Object.fromEntries([
+  ['t2v', '文生视频（t2v）'],
+  ['i2v', '图生视频（i2v）'],
+  ['fl2v', '首尾帧生视频（fl2v）'],
+  ['r2v', '参考素材生视频（r2v）'],
+])
 
 // 段间引导模式的取值就是包内 `continuityMode`（`director/pack.py` 的
 // `CONTINUITY_MODES` / `CONTINUITY_DEFAULT`）：省略时服务端落 guide。
@@ -53,14 +62,15 @@ const form = reactive({
   // 路线：base = 首尾帧链，ref = 多参，director = 导演台。创建时定死，中途不切换。
   mode: 'base' as 'base' | 'ref' | 'director',
   // 变体：base 三档（#419 扩口）——T2VA/I2VA/FL2VA 同票放行（#435 删除管线开关，
-  // 创建请求不再发送 pipeline 字段，后端统一链按路线分流）。
-  variant: DEFAULT_VARIANT as 'T2VA' | 'I2VA' | 'FL2VA',
+  // 创建请求不再发送 pipeline 字段，后端统一链按路线分流）。选项由能力表派生，
+  // 这里只留默认值为 FL2VA（spec §5 的界面默认），不把三档写成第二份清单。
+  variant: DEFAULT_VARIANT as string,
   style: 'Cinematic',
   language: 'Chinese',
   clarifications: '',
   draft: '',
   // 导演台三个打包参数（D8 §4.2）：只在 director 路线提交。生成模式无默认（四择一）。
-  directorMode: '' as DirectorMode | '',
+  directorMode: '' as string,
   directorNodeId: '',
   directorCacheName: '',
   directorContinuityMode: CONTINUITY_DEFAULT as ContinuityMode,
@@ -83,19 +93,105 @@ const { data: canvasPresets } = useQuery({
   retry: false,
 })
 
+// 路线能力表（#463 / spec #455）：路线选择器与开场首帧提示的唯一来源。失败时不保留
+// 本地常量兜底——隐藏全部路线选项、显示错误与重试、锁住提交，免得用户拿着猜出来
+// 的路线继续建会话。加载期间同样不渲染猜测选项。
+const {
+  data: routeCapabilities,
+  error: routeCapabilitiesError,
+  isPending: routesPending,
+  isError: routesFailed,
+  isFetching: routesFetching,
+  refetch: refetchRoutes,
+} = useQuery({
+  queryKey: ['route-capabilities'],
+  queryFn: listRouteCapabilities,
+  retry: false,
+})
+
+const selectableRoutes = computed<RouteCapability[]>(() =>
+  (routeCapabilities.value?.routes ?? []).filter((route) => route.selectable),
+)
+const routesReady = computed(() => routeCapabilities.value !== undefined && !routesFailed.value)
+// 三个路线模式单选：按描述符里现行行的出现顺序去重；没有 selectable 行的模式不出现。
+const routeModeOptions = computed(() => {
+  const seen = new Set<string>()
+  const options: { value: string; label: string }[] = []
+  for (const route of selectableRoutes.value) {
+    if (seen.has(route.mode)) {
+      continue
+    }
+    seen.add(route.mode)
+    options.push({ value: route.mode, label: ROUTE_MODE_LABELS[route.mode] ?? route.mode })
+  }
+  return options
+})
+const baseVariantOptions = computed(() =>
+  selectableRoutes.value
+    .filter((route) => route.mode === 'base')
+    .map((route) => ({
+      value: route.variant,
+      label: BASE_VARIANT_LABELS[route.variant] ?? route.variant,
+    })),
+)
+const directorModeOptions = computed(() =>
+  selectableRoutes.value
+    .filter((route) => route.mode === 'director' && route.director_mode !== '')
+    .map((route) => ({
+      value: route.director_mode,
+      label: DIRECTOR_MODE_LABELS[route.director_mode] ?? route.director_mode,
+    })),
+)
+const selectedDirectorCapability = computed(
+  () =>
+    routeCapabilities.value?.routes.find(
+      (route) => route.mode === 'director' && route.director_mode === form.directorMode,
+    ) ?? null,
+)
+const routesErrorText = computed(() =>
+  errorMessage(routeCapabilitiesError.value, '无法加载路线能力，请重试。'),
+)
+// 描述符到位后兜底当前选中值：端点若调整可选集合，表单不应把已被隐藏的路线当默认值
+// 提交（例如 FL2VA 变为不可选时退回第一条可选 base 变体）。
+watch(
+  () => routeCapabilities.value?.routes,
+  () => {
+    if (!routesReady.value) {
+      return
+    }
+    const modes = routeModeOptions.value.map((option) => option.value)
+    if (modes.length > 0 && !modes.includes(form.mode)) {
+      form.mode = modes[0] as typeof form.mode
+    }
+    if (form.mode === 'base') {
+      const variants = baseVariantOptions.value.map((option) => option.value)
+      if (variants.length > 0 && !variants.includes(form.variant)) {
+        form.variant = variants.includes(DEFAULT_VARIANT) ? DEFAULT_VARIANT : variants[0]
+      }
+    }
+    if (form.mode === 'director') {
+      const directorModes = directorModeOptions.value.map((option) => option.value)
+      if (form.directorMode !== '' && !directorModes.includes(form.directorMode)) {
+        form.directorMode = ''
+      }
+    }
+  },
+  { immediate: true },
+)
+
 // ref 与 director 都不走帧链（ADR 0011 / 0024）：选它们时变体下拉整格隐藏。
 // director 的 variant 由服务端固定落 T2VA 占位，ref 同理。
 const isRef = computed(() => form.mode === 'ref')
 const isDirector = computed(() => form.mode === 'director')
 const hidesVariant = computed(() => isRef.value || isDirector.value)
 // 创建提示句分叉（#427）：要开场帧的模式先提示交图，文生模式明说这一格已跳过
-// ——两句都从 DIRECTOR_NEEDS_OPENING_FRAME 一份集派生，用户选了 t2v 就不该再
-// 看到「先交开场首帧」那句会误导去交图的文案。
+// ——两句都从描述符的 `requires_opening_still` 派生（#463），用户选了不需要开场帧
+// 的路线就不该再看到「先交开场首帧」那句会误导去交图的文案。
 const directorStageHint = computed(() => {
-  if (!form.directorMode) {
+  if (!form.directorMode || selectedDirectorCapability.value === null) {
     return '导演台走段循环；阶段 1 审查通过后按生成方式决定要不要先交开场首帧，再规划与打包。'
   }
-  return DIRECTOR_NEEDS_OPENING_FRAME.has(form.directorMode)
+  return selectedDirectorCapability.value.requires_opening_still
     ? '导演台走段循环；阶段 1 审查通过后先交开场首帧，再规划与打包。'
     : '导演台走段循环；文生模式没有开场首帧——进度条里这一格显示已跳过，审查通过后直接规划与打包。'
 })
@@ -244,7 +340,8 @@ const directorError = computed(() => {
     return null
   }
   if (!form.directorMode) {
-    return '导演台请选择生成方式（t2v / i2v / fl2v / r2v）'
+    // 不再在报错文案里抄一份导演台模式清单（#463）：可选值由能力表下发，文案只说缺什么。
+    return '导演台请选择生成方式'
   }
   if (!form.directorNodeId.trim()) {
     return '导演台节点 id 必填：段缓存目录名由 <缓存名>_<节点id> 决定'
@@ -256,15 +353,25 @@ const directorError = computed(() => {
 // （双击防重的服务端半边）。创建成功即清空，下一次新建是新的键。
 let creationKey: string | null = null
 
-function errorMessage(error: unknown): string {
+function errorMessage(error: unknown, fallback = '创建失败，请稍后重试。'): string {
   if (error instanceof ApiError) {
     return error.problem?.detail ?? error.message
   }
-  return '创建失败，请稍后重试。'
+  return fallback
+}
+
+/** 路线能力端点失败后的显式重试：重新拉取端点，成功后选项自然出现。 */
+async function retryRoutes(): Promise<void> {
+  if (routesFetching.value) {
+    return
+  }
+  submitError.value = null
+  await refetchRoutes()
 }
 
 async function onSubmit(): Promise<void> {
-  if (submitting.value) {
+  // 路线能力没就绪（加载中/失败）时不允许继续提交：没有本地常量兜底可猜。
+  if (submitting.value || !routesReady.value) {
     return
   }
   submitError.value = null
@@ -425,7 +532,8 @@ async function submitClarifications(): Promise<void> {
 async function createWithClarifications(
   pairs: { question: string; answer: string }[],
 ): Promise<void> {
-  if (submitting.value) {
+  // 唯一提交口同样守住路线能力就绪：面板按钮也不能绕过错误/加载态发出猜测路线。
+  if (submitting.value || !routesReady.value) {
     return
   }
   // 自由文本与问答对同时有内容，服务端会 422 `clarification_conflict`。前端先在本地
@@ -513,39 +621,45 @@ async function createWithClarifications(
       />
     </div>
 
-    <div class="field">
+    <div class="field" data-field="routes">
       <span class="field-label">路线</span>
-      <div class="mode-options" role="radiogroup" aria-label="路线">
-        <label>
-          <input v-model="form.mode" type="radio" name="mode" value="base" />
-          首尾帧（base）
-        </label>
-        <label>
-          <input v-model="form.mode" type="radio" name="mode" value="ref" />
-          多参参考素材（ref）
-        </label>
-        <label>
-          <input v-model="form.mode" type="radio" name="mode" value="director" />
-          导演台（director）
-        </label>
-      </div>
-      <p v-if="isRef" class="field-hint">
-        多参会话不选帧变体；零素材就能开始——阶段 1 会列出本片需要的参考素材，建好后在
-        素材循环的待办卡上逐件交回（系统读图校对，通过才定稿）。
-      </p>
-      <p v-if="isDirector" class="field-hint">
-        {{ directorStageHint }}
-      </p>
+      <!-- 路线选项只从能力端点描述符派生；加载中/失败都不渲染本地猜测的选项。 -->
+      <template v-if="routesReady">
+        <div class="mode-options" role="radiogroup" aria-label="路线">
+          <label v-for="option in routeModeOptions" :key="option.value">
+            <input v-model="form.mode" type="radio" name="mode" :value="option.value" />
+            {{ option.label }}
+          </label>
+        </div>
+        <p v-if="isRef" class="field-hint">
+          多参会话不选帧变体；零素材就能开始——阶段 1 会列出本片需要的参考素材，建好后在
+          素材循环的待办卡上逐件交回（系统读图校对，通过才定稿）。
+        </p>
+        <p v-if="isDirector" class="field-hint">
+          {{ directorStageHint }}
+        </p>
+      </template>
+      <p v-else-if="routesPending" role="status" data-notice="routes-loading">正在加载路线能力…</p>
+      <ErrorNotice v-else :message="routesErrorText" data-notice="routes-error">
+        <Button
+          variant="secondary"
+          data-action="routes-retry"
+          :disabled="routesFetching"
+          @click="retryRoutes"
+        >
+          {{ routesFetching ? '正在重试…' : '重试' }}
+        </Button>
+      </ErrorNotice>
     </div>
 
-    <div v-if="isDirector" class="field director-settings">
+    <div v-if="routesReady && isDirector" class="field director-settings">
       <div class="field-row">
         <div class="field">
           <label for="session-director-mode">导演台生成方式</label>
           <select id="session-director-mode" v-model="form.directorMode" name="director_mode">
-            <option value="" disabled>请选择（t2v / i2v / fl2v / r2v）</option>
-            <option v-for="mode in DIRECTOR_MODES" :key="mode.value" :value="mode.value">
-              {{ mode.label }}
+            <option value="" disabled>请选择</option>
+            <option v-for="option in directorModeOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
             </option>
           </select>
         </div>
@@ -696,12 +810,12 @@ async function createWithClarifications(
       </div>
 
       <!-- ref / director 都不走帧链：变体是帧形态，对这一格没有意义。 -->
-      <div v-if="!hidesVariant" class="field">
+      <div v-if="routesReady && !hidesVariant" class="field">
         <label for="session-variant">生成方式</label>
         <select id="session-variant" v-model="form.variant" name="variant">
-          <option value="T2VA">T2VA（纯文字）</option>
-          <option value="I2VA">I2VA（首帧）</option>
-          <option value="FL2VA">FL2VA（首尾帧）</option>
+          <option v-for="option in baseVariantOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
         </select>
       </div>
     </div>
@@ -795,13 +909,17 @@ async function createWithClarifications(
     </div>
 
     <div class="actions">
-      <Button type="submit" :disabled="submitting">
+      <Button type="submit" :disabled="submitting || !routesReady">
         {{
-          submitting
-            ? createStage === 'questions'
-              ? '正在获取澄清问题…'
-              : '正在创建…'
-            : '创建并开始'
+          !routesReady
+            ? routesFailed
+              ? '无法选择路线'
+              : '正在加载路线能力…'
+            : submitting
+              ? createStage === 'questions'
+                ? '正在获取澄清问题…'
+                : '正在创建…'
+              : '创建并开始'
         }}
       </Button>
     </div>

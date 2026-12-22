@@ -1561,69 +1561,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "frontend_progress_band_inside_overview",
         "frontend/src/features/sessions/SessionDetailView.vue",
-        '''      <div class="progress-region">
-        <ProgressBand
-          v-if="progressView.steps.length"
-          :view="progressView"
-          :on-retry-from="retryFromNode"
-          :on-review-checkpoint="reviewCheckpoint"
-        />
-        <!-- 有可去的分区时是按钮，点了就切过去；未知待办没有入口，退回只读一行
-             （不能渲染一个点了没反应的按钮）。整行仍是 live region：新待办出现时
-             读屏要听到完整一句，只播报前缀等于没说清在等什么。 -->
-        <p v-if="pendingActionView" role="status" class="pending-hint">
-          等待你操作：<button
-            v-if="pendingTarget"
-            type="button"
-            class="pending-hint__goto"
-            @click="gotoPending"
-          >
-            {{ pendingActionView.text }}
-          </button>
-          <template v-else>{{ pendingActionView.text }}</template>
-        </p>
-      </div>
-
-      <div class="tabs" role="tablist" aria-label="工作台分区">
-        <button
-          v-for="tab in tabs"
-          :id="`workbench-tab-${tab.id}`"
-          :key="tab.id"
-          type="button"
-          role="tab"
-          class="tab"''',
-        '''      <div class="progress-region">
-        <!-- 有可去的分区时是按钮，点了就切过去；未知待办没有入口，退回只读一行
-             （不能渲染一个点了没反应的按钮）。整行仍是 live region：新待办出现时
-             读屏要听到完整一句，只播报前缀等于没说清在等什么。 -->
-        <p v-if="pendingActionView" role="status" class="pending-hint">
-          等待你操作：<button
-            v-if="pendingTarget"
-            type="button"
-            class="pending-hint__goto"
-            @click="gotoPending"
-          >
-            {{ pendingActionView.text }}
-          </button>
-          <template v-else>{{ pendingActionView.text }}</template>
-        </p>
-      </div>
-
-      <div class="tabs" role="tablist" aria-label="工作台分区">
-        <button
-          v-for="tab in tabs"
-          :id="`workbench-tab-${tab.id}`"
-          :key="tab.id"
-          type="button"
-          role="tab"
-          class="tab"
-
-        <ProgressBand
-          v-if="progressView.steps.length"
-          :view="progressView"
-          :on-retry-from="retryFromNode"
-          :on-review-checkpoint="reviewCheckpoint"
-        />''',
+        # #463 给进度区加了加载/失败分支，整段文本不再是稳定锚点；直接钉住
+        # 「步骤带在所有分区都渲染」这条条件，省得每次改外层模板都要重抄一大段。
+        '''            v-if="progressView.steps.length"''',
+        '''            v-if="ui.workbenchTab === 'overview' && progressView.steps.length"''',
         ("src/features/sessions/SessionDetailView.spec.ts"
          "::切到任一分区，步骤带仍然渲染且当前步骤正确",),
         "步骤带移回概览 panel 内部＝切到分段/产物/审查就看不到当前进度"
@@ -5043,18 +4984,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         "「单帧变体只认自己那一帧语义」这条守卫必须咬住（#452）",
     ),
     Mutation(
-        "frontend_root_frame_redo_matrix_drifts",
-        # 前端提示矩阵删掉尾帧：与后端 brief_parser.root_frame_redo_frames 分叉，
-        # fl2v 终审卡丢尾帧重出入口提示——跨端 parity 守卫必须咬住（#437 复审）。
-        "frontend/src/features/sessions/rootFrameRedoFrames.json",
-        '    "fl2v": ["first", "last"],',
-        '    "fl2v": ["first"],',
-        ("tests/test_root_frame_prompt_revision_452.py"
-         "::test_frontend_root_frame_redo_matrix_matches_backend",),
-        "前端矩阵漏掉尾帧＝导演台 fl2v 永远看不到尾帧重出提示，前后端各说各话——"
-        "「跨端矩阵同值」守卫必须咬住（#437 复审）",
-    ),
-    Mutation(
         "frontend_tailframe_revision_layer_story",
         # 段尾帧词修订层写死成故事层：服务端只收 ``layer=frame``，提交会被判非法——
         # 尾帧词卡载荷用例当场红（#452）。
@@ -5068,16 +4997,16 @@ MUTATIONS: tuple[Mutation, ...] = (
         runner="vitest",
     ),
     Mutation(
-        "frontend_frame_redo_hint_ignores_director_mode",
-        # 终审卡忽略导演台模式：导演台 brief.variant 恒为 T2VA 占位，两个导演台分支
-        # 全失效、i2v/fl2v 不显示根帧词重出提示——路线分流用例当场红（#452）。
+        "frontend_frame_redo_hint_ignores_capability_frames",
+        # 终审卡忽略端点描述符里的可用帧：根帧重出提示整条失效，即使描述符下发
+        # 首尾两帧也不显示——路线分流用例当场红（#452/#463）。
         "frontend/src/features/sessions/MainstreamPromptReviewCard.vue",
-        "  const mode = (directorMode ?? '').trim().toLowerCase()",
-        "  const mode = ''  // 变异：忽略导演台模式（#452）",
+        "  const frames = props.capability?.root_frame_redo_frames ?? []",
+        "  const frames: string[] = []  // 变异：无视描述符可用帧（#463）",
         ("src/features/sessions/MainstreamReviewCards.spec.ts"
          "::根帧词重出说明按路线可用帧分流（#452）",),
-        "终审卡不认导演台模式＝导演台 i2v/fl2v 看不到根帧词重出入口说明——"
-        "「根帧词重出提示按路线可用帧分流」这条守卫必须咬住（#452）",
+        "终审卡不看描述符可用帧＝导演台 i2v/fl2v 看不到根帧词重出入口说明——"
+        "「根帧词重出提示按路线可用帧分流」这条守卫必须咬住（#452/#463）",
         runner="vitest",
     ),
     Mutation(
