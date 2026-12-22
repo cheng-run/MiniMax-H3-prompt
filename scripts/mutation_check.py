@@ -2805,7 +2805,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         "director_i2v_rerun_cascades_to_downstream",
         "src/minimax_h3_prompt/api/jobs.py",
         '        follow_downstream = (\n'
-        '            _director_mode_capability(brief.director_mode).frame_variant != "I2VA")\n',
+        '            director_mode_capability(brief.director_mode).frame_variant != "I2VA")\n',
         "        follow_downstream = True  # 变异：i2v 重跑误级联下游\n",
         ("tests/test_api_fake_pipeline_director_i2v_multi.py::"
          "test_fake_i2v_multi_firstframe_gate_images_pack_and_rerun_only_this_segment",),
@@ -5840,7 +5840,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         # AC5 静态守卫只认语法树里的裸 mode/director_mode 比较；这条变异把
         # 硬切分流改回旧写法（行为逐路线等价），确保只有守卫咬得住退化（#457）。
         "src/minimax_h3_prompt/api/jobs.py",
-        '        if _director_mode_capability(plan.mode).frame_variant != "I2VA":\n',
+        '        if director_mode_capability(plan.mode).frame_variant != "I2VA":\n',
         '        if plan.mode != "i2v":  # 变异：重新引入裸模式比较（#457）\n',
         ("tests/test_api_jobs_route_capabilities_457.py"
          "::test_jobs_api_has_no_bare_route_mode_comparisons",),

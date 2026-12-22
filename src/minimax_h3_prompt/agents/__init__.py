@@ -24,6 +24,7 @@ from ..brief_parser import Brief, RefItem
 from ..config import config
 # 路线事实唯一住户（#455/#456）：参考资产工具按能力描述符 uses_refs 装配（#458）。
 from ..route_capabilities import route_capabilities
+from ..route_query import uses_reference_tools
 from ..observability import record_agent_call, reporter
 from ..tools.h3_validator import (
     ALIGN_TEMPLATES,
@@ -218,13 +219,12 @@ def load_role_prompt(role: str, *, image_model: str | None = None) -> str:
 def _make_tools(refs: list[RefItem], mode: str, duration: float, variant: str, role: str) -> list:
     tools: list = []
     ref_meta = to_tuple(refs)
-    # 纯字符串装配口（签名不变，无 director_mode）：现拼只读 Brief 查能力表，
-    # uses_refs 对合法路线等价于旧「mode == 'ref' 或 variant 是帧变体」；导演台
-    # 经此口传入的 (director, T2VA) 占位事实仍为 False，r2v 的资产登记走节点侧
-    # 能力表，不靠这里放宽（#458 行为等价约束）。
+    # 纯字符串装配口（签名不变，无 director_mode）：现拼只读 Brief 查能力表；
+    # 旧判据是「ref 或帧变体元组」——director + I2VA/FL2VA 经此口仍应装工具，
+    # 而合法路线是否装仍由描述符 uses_refs 决定（#464 复审恢复基线矩阵等价）。
     cap = route_capabilities(Brief(mode=mode, variant=variant))
 
-    if role in REF_TOOL_ROLES and cap.uses_refs and refs:
+    if role in REF_TOOL_ROLES and uses_reference_tools(cap, variant) and refs:
 
         @tool
         def list_reference_assets() -> str:

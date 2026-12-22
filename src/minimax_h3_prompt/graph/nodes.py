@@ -19,6 +19,12 @@ from ..asset_manifest import (
 from ..brief_parser import Brief
 # 路线事实唯一住户（#455/#456）：阶段 1 节点按描述符字段取判断，不再手写裸 mode 比较（#458）。
 from ..route_capabilities import route_capabilities
+from ..route_query import (
+    DIRECTOR_STAGE2_FLOW,
+    REF_ASSET_SEGMENT_FLOW,
+    descriptor_is_director_t2v,
+    is_base_descriptor,
+)
 from ..config import Config
 from ..generation import (
     IMAGE_FAMILY_LABELS,
@@ -65,9 +71,9 @@ def _brief_block(brief: Brief) -> str:
     refs = format_ref_meta(brief.refs) if brief.refs else "（无）"
     return _ctx(
         模式=brief.mode,
-        # 只有 base 直出流送占位变体；合法路线与旧 ``mode == "base"`` 逐字等价，
-        # 非法未知模式回落行也归 base_complete（入口已拦非法模式，不在这里再立第二份口径）。
-        变体=brief.variant if cap.post_stage1_flow == "base_complete" else "",
+        # 只有精确 base 路线送占位变体（#459 复审恢复旧 ``mode == "base"``）：
+        # 未知/非法模式回落行虽也归 base_complete 流，旧判据并不给变体槽。
+        变体=brief.variant if is_base_descriptor(cap) else "",
         时长=f"{brief.duration}s",
         风格=brief.style,
         语言=brief.language,
@@ -75,7 +81,7 @@ def _brief_block(brief: Brief) -> str:
         起步澄清=brief.clarifications,
         # 导演台路线的生成模式（issue #103）：方言分派与段规划都按它走，请求里不给就等于
         # 所有模式拿到同一份口径。base/ref 的 director_mode 恒为空，_ctx 跳过、请求逐字不变。
-        导演台模式=brief.director_mode if cap.post_stage1_flow == "director_stage2_pack" else "",
+        导演台模式=brief.director_mode if cap.post_stage1_flow == DIRECTOR_STAGE2_FLOW else "",
         参考资产=refs if cap.uses_refs else "",
         草稿=brief.draft or "",
     )
@@ -169,7 +175,7 @@ def _design_context(state: PipelineState, brief: Brief, layer: str) -> str:
     # 且会登记资产词的导演台路线才按语义名取词；非法组合回落时 emits_asset 为假，
     # 与旧「is_director and director_mode == 'r2v'」判据同口径。
     if cap.uses_refs and brief.refs and (
-            cap.post_stage1_flow == "director_stage2_pack" and cap.emits_asset_prompts):
+            cap.post_stage1_flow == DIRECTOR_STAGE2_FLOW and cap.emits_asset_prompts):
         # 仅 CLI/brief 文件入口会给 r2v 传入已有 ``brief.refs``（工作台 r2v 与 ref
         # 同口径零素材起跑，阶段 1 不注入 refs，这里恒不触发）。传入时这些语义名是
         # 素材循环按名取词的唯一键，把命名锁死别让模型加后缀（2026-12-17 实跑：
@@ -1417,7 +1423,7 @@ def _make_qc_pre_node(agents: dict) -> Callable:
         # ref 不走主干逐镜词与 QC 检查点（#435 统一链收编后补早退）：返回空更新，
         # 进度按跳过处理，保持其分段循环/素材台账路径不被 QC 产物污染。
         # 判据从能力描述符的阶段 1 后流取（#458），不再读 brief.mode 裸比较。
-        if route_capabilities(state["brief"]).post_stage1_flow == "ref_asset_segment":
+        if route_capabilities(state["brief"]).post_stage1_flow == REF_ASSET_SEGMENT_FLOW:
             return {}
         from ..qc_gates import evaluate_pre
 
@@ -1438,7 +1444,7 @@ def _make_qc_post_node(agents: dict) -> Callable:
 
     def node(state: PipelineState) -> dict:
         # ref 早退判据与 QC 其余两门同源：能力描述符的阶段 1 后流（#458）。
-        if route_capabilities(state["brief"]).post_stage1_flow == "ref_asset_segment":
+        if route_capabilities(state["brief"]).post_stage1_flow == REF_ASSET_SEGMENT_FLOW:
             return {}
         from ..film_lock import FilmLockCard
         from ..qc_gates import entry_shape_inputs, evaluate_post
@@ -1455,15 +1461,11 @@ def _make_qc_post_node(agents: dict) -> Callable:
         total_s = float(brief.duration) if brief is not None else None
         # 文生事实（#427）：导演台 t2v 主干会话的条目集同为三段式文本、与 base
         # 首帧条目文本同形，分流靠 brief 事实（#435 删开关后不再读 pipeline）。
-        # 判据取自能力描述符（#458）：可选中、导演台流且不产帧词/资产词、不用参考图
-        # 的现行路线只剩 t2v；未知/非法组合回落 selectable=False，保持保守 False。
+        # #459 复审：旧节点判据是「导演台流 + 严格 t2v」，不把非法 variant 的回落
+        # selectable 当成分流条件；描述符仍通过节点模块查询以保留来源扰动面。
         director_t2v = bool(
-            cap is not None
-            and cap.selectable
-            and cap.post_stage1_flow == "director_stage2_pack"
-            and not cap.emits_frame_prompts
-            and not cap.emits_asset_prompts
-            and not cap.uses_refs
+            brief is not None and cap is not None
+            and descriptor_is_director_t2v(cap)
         )
         shape, duration_s = entry_shape_inputs(
             list(state.get("per_shot_prompts") or []), table_text,
@@ -1489,7 +1491,7 @@ def _make_qc_sequence_node(agents: dict) -> Callable:
 
     def node(state: PipelineState) -> dict:
         # ref 早退判据从能力描述符的阶段 1 后流取（#458）。
-        if route_capabilities(state["brief"]).post_stage1_flow == "ref_asset_segment":
+        if route_capabilities(state["brief"]).post_stage1_flow == REF_ASSET_SEGMENT_FLOW:
             return {}
         from ..qc_gates import evaluate_sequence
 
@@ -1518,7 +1520,7 @@ def _make_per_shot_prompts_node(agents: dict) -> Callable:
 
         brief: Brief = state["brief"]
         cap = route_capabilities(brief)
-        if cap.post_stage1_flow == "ref_asset_segment":
+        if cap.post_stage1_flow == REF_ASSET_SEGMENT_FLOW:
             # ref 用分段循环写多参六段式词，不产逐镜全量词（#435）。
             return {}
         table = str(state.get("shot_table") or "")

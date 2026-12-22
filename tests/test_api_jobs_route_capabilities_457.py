@@ -36,6 +36,31 @@ CASES = (
 _IDS = [row[0] for row in CASES]
 
 
+_DIRECTOR_T2V_CASES = (
+    ("director-t2v", Brief(mode="director", director_mode="t2v"), True),
+    ("director-nonstandard-variant-t2v",
+     Brief(mode="director", variant="FL2VA", director_mode="t2v"), True),
+    ("base-stray-t2v", Brief(mode="base", variant="T2VA", director_mode="t2v"), True),
+    ("unknown-stray-t2v", Brief(mode="mystery", variant="T2VA", director_mode="t2v"), True),
+    ("ref-stray-t2v", Brief(mode="ref", variant="T2VA", director_mode="t2v"), False),
+    ("director-i2v", Brief(mode="director", director_mode="i2v"), False),
+    ("director-uppercase-t2v",
+     Brief(mode="director", director_mode="T2V"), False),
+    ("director-missing-mode",
+     SimpleNamespace(mode="director", variant="T2VA"), False),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "brief", "expected"), _DIRECTOR_T2V_CASES,
+    ids=[row[0] for row in _DIRECTOR_T2V_CASES])
+def test_jobs_director_t2v_gate_matches_legacy_matrix(label, brief, expected):
+    """任务编排的 t2v 闸与旧公式同值：主流面看 brief.mode，模式串仍严格小写 t2v。"""
+    from minimax_h3_prompt.api import jobs
+
+    assert jobs._is_director_t2v(brief) is expected
+
+
 @pytest.mark.parametrize(("name", "brief", "expected"), CASES, ids=_IDS)
 def test_segment_loop_decision_matches_route_matrix(name, brief, expected):
     """只有 ref 路线进阶段 2 后的段循环；其余八条路线恒不进。"""

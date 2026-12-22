@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import route_mode_guard as guard  # noqa: E402
 
+from minimax_h3_prompt.brief_parser import Brief  # noqa: E402
+
 SRC = ROOT / "src" / "minimax_h3_prompt"
 
 
@@ -274,6 +276,127 @@ def test_fake_pipeline_stage1_state_matches_route_shapes(
         assert "fl2va_prompt_bundle" not in state
 
 
+def test_brief_block_exact_base_and_director_routes_match_legacy() -> None:
+    """请求块按旧精确 mode 口径：未知路线与大小写拼错 fail closed、不向模型报路线事实。
+
+    迁移首版曾按 ``post_stage1_flow == "base_complete"`` 填变体，未知模式和
+    大写 REF 的兜底流也恰好是 base_complete，会把变体误送进请求（#464 复审）。
+    """
+    from minimax_h3_prompt.brief_parser import Brief
+    from minimax_h3_prompt.graph.nodes import _brief_block
+
+    base_l2va = _brief_block(Brief(mode="base", variant="L2VA"))
+    assert "【变体】\nL2VA" in base_l2va
+    for brief in (
+        Brief(mode="mystery", variant="FL2VA", director_mode="t2v"),
+        Brief(mode="REF", variant="I2VA"),
+    ):
+        text = _brief_block(brief)
+        assert "【变体】" not in text
+        assert "【导演台模式】" not in text
+    director = _brief_block(
+        Brief(mode="director", variant="FL2VA", director_mode="t2v"))
+    assert "【导演台模式】\nt2v" in director
+    assert "【变体】" not in director
+
+
+def test_director_helpers_match_legacy_on_illegal_combinations(tmp_path, monkeypatch) -> None:
+    """续跑上下文与参考工具在非法组合上继续按旧口径：看真实 brief，而非合成 mode。"""
+    from types import SimpleNamespace
+
+    from minimax_h3_prompt import agents as agents_module
+    from minimax_h3_prompt.api import jobs
+    from minimax_h3_prompt.brief_parser import Brief, RefItem
+    from minimax_h3_prompt.ui import wizard_director
+
+    refs = [RefItem(picture=1, name="红裙女孩", description="红裙")]
+    for mode, variant, expected in (
+        ("director", "I2VA", True),
+        ("director", "FL2VA", True),
+        ("base", "i2va", False),
+        ("DIRECTOR", "T2VA", False),
+    ):
+        names = {tool.name for tool in agents_module._make_tools(
+            refs, mode, 5.0, variant, "qa")}
+        assert ("list_reference_assets" in names) is expected, (mode, variant)
+
+    seen: list[str] = []
+
+    def fake_facts(directory, mode):
+        seen.append(mode)
+        return wizard_director.DirectorStillFacts(
+            ok=True, film_end=True, film_end_description="尾帧描述",
+            start_frame=True, start_frame_description="首帧描述")
+
+    monkeypatch.setattr(wizard_director, "prepare_director_still_facts", fake_facts)
+    runner = SimpleNamespace(
+        fake_pipeline=False,
+        _director_ref_context=lambda *args, **kwargs: ((), None))
+    # 旧判据 is_mainstream_brief(session.brief) 看的是 brief 自身的 mode；
+    # ref 会话即便收到 t2v 模式参数也不得走主流支（当前合成 director brief 会误走）。
+    session = SimpleNamespace(
+        stage_state={},
+        brief=Brief(mode="ref", variant="T2VA", director_mode="t2v"))
+    context = jobs.JobRunner._director_resume_context(
+        runner, tmp_path, session, "t2v", "[Shot 1] ...")
+    assert seen == ["t2v"]
+    assert (context.film_end_description, context.start_frame_description) == (
+        "尾帧描述", "首帧描述")
+
+
+@pytest.mark.parametrize(
+    ("brief", "slot", "expected_exception"),
+    [
+        (Brief(mode="director", variant="FL2VA", director_mode="i2v"),
+         "opening", "FrameInvalid"),
+        (Brief(mode="director", variant="I2VA", director_mode="fl2v"),
+         "opening", "FrameInvalid"),
+        (Brief(mode="base", variant="T2VA", director_mode="i2v"),
+         "opening", "ImageSwapUnsupported"),
+        (Brief(mode="director", variant="FL2VA", director_mode="t2v"),
+         "opening", "ImageSwapUnsupported"),
+        (Brief(mode="director", variant="T2VA", director_mode="i2v"),
+         "segment_tail", "ImageSwapUnsupported"),
+    ],
+    ids=[
+        "director-fl2va-i2v-opening-allowed",
+        "director-i2va-fl2v-opening-allowed",
+        "base-stray-i2v-rejected",
+        "director-t2v-opening-rejected",
+        "i2v-tail-slot-rejected",
+    ],
+)
+def test_image_swap_admission_matches_legacy_matrix(
+    tmp_path, monkeypatch, brief, slot, expected_exception,
+) -> None:
+    """换图准入只看真实路线+模式字符串，不被非法 variant 的兜底描述符误拒放行。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    from minimax_h3_prompt.api import jobs
+    from minimax_h3_prompt.director import planning
+
+    directory = tmp_path / "swap"
+    directory.mkdir(exist_ok=True)
+
+    def missing_plan(_path):
+        raise OSError("no plan yet")
+
+    # 非法组合未必过的了会话读回校验；这里直接给闸门注入 loaded 夹具，只测准入。
+    monkeypatch.setattr(
+        jobs, "load_session",
+        lambda _directory: SimpleNamespace(status=None, brief=brief))
+    # 通过准入的两例应走到读段表（随后因缺 plan 报 FrameInvalid），证明首闸确已放行。
+    monkeypatch.setattr(planning, "read_plan_json", missing_plan)
+    runner = object.__new__(jobs.JobRunner)
+    runner._locks = {}
+    runner.store = SimpleNamespace(session_directory=lambda _sid: directory)
+    expected_cls = getattr(jobs, expected_exception)
+    with pytest.raises(expected_cls):
+        asyncio.run(runner.replace_director_image(
+            "session-1", slot=slot, asset_id="asset-1"))
+
+
 _T2V_FLAG_CASES = (
     ("base-t2va", "base", "T2VA", "", False),
     ("base-i2va", "base", "I2VA", "", False),
@@ -283,10 +406,15 @@ _T2V_FLAG_CASES = (
     ("director-i2v", "director", "T2VA", "i2v", False),
     ("director-fl2v", "director", "T2VA", "fl2v", False),
     ("director-r2v", "director", "T2VA", "r2v", False),
-    # 非法组合（路线值 director 但导演台模式不合法）走兜底行，保守按非 t2v。
     ("director-unknown-mode", "director", "T2VA", "v2v", False),
-    # 非法组合（base 夹带 director_mode=t2v）同样保守按非 t2v（仍走主流面 QC）。
-    ("base-stray-director-mode", "base", "T2VA", "t2v", False),
+    # #464 复审等价修正：旧桩判据只看「是否主流面 + director_mode 精确 t2v」，
+    # base 夹带 t2v 与未知路线夹带 t2v 都曾落 True（#456 首版行为严格等价约束）。
+    ("base-stray-director-mode", "base", "T2VA", "t2v", True),
+    ("director-nonstandard-variant-t2v", "director", "FL2VA", "t2v", True),
+    ("unknown-route-stray-t2v", "mystery", "T2VA", "t2v", True),
+    ("uppercase-ref-stray-t2v", "REF", "T2VA", "t2v", True),
+    # 大小写拼错的导演台模式不走表内 t2v 行，旧严格字符串也不等。
+    ("director-uppercase-t2v", "director", "T2VA", "T2V", False),
 )
 
 

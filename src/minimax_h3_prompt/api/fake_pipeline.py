@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 from ..kinds import ASSET_KIND_FIELDS, ASSET_MANIFEST_FIELDS
 from ..route_capabilities import route_capabilities
+from ..route_query import legacy_director_t2v_gate
 
 # 开关名是启动日志里要被点名的那一个，调用方从常量取，不重抄字符串。
 FAKE_PIPELINE_ENV = "MINIMAX_FAKE_PIPELINE"
@@ -579,15 +580,10 @@ def stage1_state(
         card = FilmLockCard.from_dict((previous or {}).get("film_lock"))
         # 形状入参同真实图节点一条派生口（#420）：桩只替「谁写词」，接线面与
         # 真实路径同源——桩自写一份 mode 派生就是第二份口径。
-        # 文生事实从能力描述符派生（#427 / #459）：只有表内可选的导演台 t2v 才是
-        # 无帧、无参考的导演台路线；未知/非法组合的兜底行 selectable=False，保守按
-        # 非 t2v，不因夹带的 director_mode 字符串误开 t2v 段形状。
-        _director_t2v = bool(
-            capability.selectable
-            and capability.stage1_mainstream_surface
-            and capability.post_stage1_flow == "director_stage2_pack"
-            and not capability.emits_frame_prompts
-            and not capability.uses_refs)
+        # 文生事实恢复 #427 旧公式（#459 复审）：非 ref 主流面 + director_mode 严格
+        # t2v；判据只在共享 route_query 一处，不把非法组合的回落行误按 selectable
+        # 收紧成 False。仍有来源面（描述符 stage1_mainstream_surface）可被扰动翻转。
+        _director_t2v = legacy_director_t2v_gate(brief)
         shape, duration_s = entry_shape_inputs(
             prompts, table_text, total_duration_s=float(brief.duration),
             director_t2v=_director_t2v)

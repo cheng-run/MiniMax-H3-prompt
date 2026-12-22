@@ -366,22 +366,30 @@ def test_qc_and_per_shot_nodes_route_gates_follow_descriptor(monkeypatch):
         (Brief(mode="director", director_mode="i2v", duration=4.0), False, ""),
         (Brief(mode="base", variant="I2VA", duration=4.0), False, "I2VA"),
         (Brief(mode="director", director_mode="r2v", duration=4.0), False, ""),
+        # 非法组合回归（#464）：旧节点只看 is_director_mode(mode) 与精确 t2v；
+        # 非标准 variant 的导演台仍算 t2v，base 夹带 t2v 不算。
+        (Brief(mode="director", variant="FL2VA", director_mode="t2v",
+               duration=4.0), True, ""),
+        (Brief(mode="base", variant="T2VA", director_mode="t2v",
+               duration=4.0), False, "T2VA"),
     ):
         captured.clear()
         post_node({"brief": brief, "shot_table": _TABLE})
         assert captured["director_t2v"] is expected_t2v
         assert captured["frame_variant"] == expected_variant
 
-    # 来源面：把 t2v 描述符的产帧开关翻开，事实应随之变假；改帧变体字段，入参随变。
+    # 来源面：改写 t2v 描述符的 director_mode 字段，事实应随之变假；改帧变体字段，入参随变。
+    # （旧断言翻开产帧开关——那是首版「全字段凑数」公式的副作用，不是旧语义。）
     _perturb(
         nodes, monkeypatch,
         lambda brief, cap: (cap.mode, cap.director_mode) == ("director", "t2v"),
-        emits_frame_prompts=True,
+        director_mode="i2v",
     )
     captured.clear()
     post_node({"brief": Brief(mode="director", director_mode="t2v", duration=4.0),
                "shot_table": _TABLE})
     assert captured["director_t2v"] is False
+    monkeypatch.setattr(nodes, "route_capabilities", query_capability)
 
     _perturb(
         nodes, monkeypatch,
@@ -507,9 +515,16 @@ def test_role_reference_tools_follow_capability_descriptor(monkeypatch):
         ("base", "I2VA"),
         ("base", "FL2VA"),
         ("base", "L2VA"),
+        # #464 复审链路兜底：导演台占位变体照旧 `variant in FRAME_VARIANTS` 放行；
+        # 大小写拼错仍按旧元组成员口径拒装，不把 fallback 的宽松值带进来。
+        ("director", "I2VA"),
+        ("director", "FL2VA"),
     ):
         assert "list_reference_assets" in tool_names(mode, variant)
-    for mode, variant in (("base", "T2VA"), ("director", "T2VA")):
+    for mode, variant in (
+        ("base", "T2VA"), ("director", "T2VA"),
+        ("base", "i2va"), ("DIRECTOR", "T2VA"),
+    ):
         names = tool_names(mode, variant)
         assert "list_reference_assets" not in names
         assert "validate_h3_prompt" in names
