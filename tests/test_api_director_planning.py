@@ -532,6 +532,9 @@ def test_film_end_description_does_not_leak_across_sessions(workbench, monkeypat
                   "end_asset_id": end, "confirm_aspect_mismatch": True})
         assert accepted.status_code == 202, accepted.text
         assert _wait_job(client, a, accepted.json()["job_id"])["status"] == "succeeded"
+        # 交图后的规划/写段会再派生子任务（#430/#455 全量实测）：只等 advance 收尾就
+        # 往下走，后台子任务仍在跑并会在后面改写会话状态，故必须先等会话彻底停稳。
+        _wait_idle(client, a)
 
         # B：i2v 没有尾帧，跑到写段完成后**删掉段词**，制造「续写缺段」。
         b = _create(client, "i2v")
@@ -562,6 +565,9 @@ def test_film_end_description_does_not_leak_across_sessions(workbench, monkeypat
             json={"decision": "submit_start_image", "start_asset_id": start,
                   "confirm_aspect_mismatch": True})
         assert _wait_job(client, b, accepted.json()["job_id"])["status"] == "succeeded"
+        # 同上：不先等衍生子任务停稳就手动改盘上的 interrupted，后台任务收尾会把它
+        # 覆写成 awaiting_human，续跑 POST 便偶发 409 action_item_pending（#455）。
+        _wait_idle(client, b)
 
         directory = root / Path(b)
         segment_path(directory, 1).unlink()
