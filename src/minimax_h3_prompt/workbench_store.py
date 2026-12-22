@@ -29,11 +29,9 @@ from typing import Any, BinaryIO, Callable, Literal, Sequence, cast
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from . import step_machine
-from .brief_parser import (
-    Brief,
-    route_uses_asset_ledger,
-)
+from .brief_parser import Brief
 from .kinds import KIND_PICTURE, KINDS
+from .route_capabilities import route_capabilities
 from .image_config import image_model_label
 from .image_routing import ENTRY_KEY as IMAGE_MODEL_KEY
 from .ref_capacity import (
@@ -2301,15 +2299,19 @@ def _canvas_lines(canvases: Mapping[str, tuple[int, int]]) -> list[str]:
             for family, (width, height) in canvases.items()]
 
 
-def _film_size(brief: Brief, *, mode: str) -> FilmSizeOut | None:
+def _film_size(brief: Brief) -> FilmSizeOut | None:
     """详情里的成片尺寸声明值（#367）：按路线取**既有**推导函数，不新写算法。
 
-    - ``director``：成片画幅（``film_size_for``，向导唯一问一次的答案）；旧会话
-      没有这一问的答案时返回 ``None``——拿不出声明值就不编；
+    - 导演台（能力流 ``director_stage2_pack``）：成片画幅（``film_size_for``，
+      向导唯一问一次的答案）；旧会话没有这一问的答案时返回 ``None``——拿不出
+      声明值就不编；
     - ``base``／``ref``：注入卡那份「声明优先、画布推导」定案
       （``resolve_video_output``）——工作台与 CLI 写卡走的是同一份接线（#257），
       概览因此与卡上「最终 W×H」逐位一致。base 当前不产卡，但推导口径相同
       （票面：base／ref 都用注入卡口径），所以它也能看到这个声明值。
+
+    #459：路线来源只取 ``brief`` 的能力描述符，不再另传入参 ``mode``——同一份
+    路线事实不许有两个入口（调用方传 mode 与 brief.mode 分叉时就会各说各话）。
 
     纯派生、不落盘：旧会话与幂等缓存里都没有它，读详情时现算（同 ``director_notes``）。
 
@@ -2319,17 +2321,17 @@ def _film_size(brief: Brief, *, mode: str) -> FilmSizeOut | None:
     「拿不出声明值」，日志留痕。冒泡成 500 会让整页打不开，用户连待办都处理不了。
     """
     try:
-        return _derive_film_size(brief, mode=mode)
+        return _derive_film_size(brief)
     except (ValueError, OSError) as exc:
         logger.warning("成片尺寸声明值推导失败，详情按「没有」处理：%s（%s）", brief.plot, exc)
         return None
 
 
-def _derive_film_size(brief: Brief, *, mode: str) -> FilmSizeOut | None:
+def _derive_film_size(brief: Brief) -> FilmSizeOut | None:
     """``_film_size`` 的本体：两条既有推导函数各取一处，纯函数、无降级。"""
-    from .brief_parser import is_director_mode
-
-    if is_director_mode(mode):
+    # #459：导演台路线从能力描述符的分流字段识别（与创建口／假管线同一条口径）；
+    # base／ref 及未知组合的兜底行都不是导演台流，保持注入卡口径。
+    if route_capabilities(brief).post_stage1_flow == "director_stage2_pack":
         from .director.film_canvas import film_size_for
 
         film = film_size_for(brief)
@@ -2923,7 +2925,7 @@ class WorkbenchSessionStore:
         # 导演台 r2v 与 ref 同口径（2026-12-17 修正）：素材集合是阶段 1 的产出而不是
         # 预上传输入，零素材起跑后由这一处补落派生行。
         if (legacy or session.asset_manifest_derived
-                or not route_uses_asset_ledger(session.brief)):
+                or not route_capabilities(session.brief).uses_asset_ledger):
             return
         # 「阶段 1 已完成」看**审查待办存在**：这里只对走台账的路线跑（ref 与导演台
         # r2v）。ref 阶段 1 收尾落 ``stage1_review``（现行，阶段 1 审查）；导演台 r2v
@@ -2966,10 +2968,11 @@ class WorkbenchSessionStore:
                 total=session.progress_total,
                 nodes=[ProgressNodeOut.model_validate(entry)
                        for entry in session.progress_nodes]),
-            film_size=_film_size(session.brief, mode=session.brief.mode),
+            film_size=_film_size(session.brief),
             director_notes=(
                 _director_notes(directory, session.brief.duration)
-                if session.brief.is_director else []),
+                if route_capabilities(session.brief).post_stage1_flow
+                == "director_stage2_pack" else []),
         )
         detail._stage_state = dict(session.stage_state)
         detail._asset_ledger = [dict(entry) for entry in session.asset_ledger]
@@ -3276,7 +3279,8 @@ class WorkbenchSessionStore:
         删掉一行就与阶段 1 写下的清单对不上；而交图本来就是循环里的事，不该一起锁死。
         没有台账的会话（base 与导演台 t2v/i2v/fl2v）整条判据对它是空操作。
         """
-        if route_uses_asset_ledger(session.brief) and session.status != "created":
+        if (route_capabilities(session.brief).uses_asset_ledger
+                and session.status != "created"):
             raise AssetLocked(
                 "参考素材只能在起跑前撤销：会话已经开始，删掉一行就与阶段 1 写下的"
                 "素材清单对不上。")
@@ -3299,7 +3303,8 @@ class WorkbenchSessionStore:
         错误文案指向**待办卡**而不是只说「不许」：用户手里那张图该去哪儿交，是这条
         锁唯一需要回答的问题。
         """
-        if not route_uses_asset_ledger(session.brief) or session.status == "created":
+        if (not route_capabilities(session.brief).uses_asset_ledger
+                or session.status == "created"):
             return
         if ASSET_KIND_TO_REFERENCE.get(asset_kind) == KIND_PICTURE:
             raise AssetLocked(
@@ -3489,7 +3494,8 @@ class WorkbenchSessionStore:
         # 判据时，改判据的人只会改到一处。
         self.ensure_upload_target(session_id)
         directory, session, derived, _legacy = self._load(session_id)
-        uses_ledger = route_uses_asset_ledger(session.brief)
+        # #459：是否登记台账只从能力描述符取（ref 与导演台 r2v 为真，其余路线不登记）。
+        uses_ledger = route_capabilities(session.brief).uses_asset_ledger
         semantic_name = semantic_name.strip()
         # **带语义名 = 登记参考素材；不带 = 普通素材**（用户 2026-11-13 裁定）。
         # 同一个端点也收素材图与段视频回交（#256/#258），那时会话早已离开 created；
@@ -3688,7 +3694,7 @@ class WorkbenchSessionStore:
         directory, session, derived, legacy = self._load(session_id)
         if legacy:
             raise SessionLegacy("历史会话（legacy）只读，不能删除素材。")
-        if not route_uses_asset_ledger(session.brief):
+        if not route_capabilities(session.brief).uses_asset_ledger:
             raise RouteMismatch(
                 "这条路线没有参考素材台账：只有 ref 会话与导演台 r2v 的素材能删。")
         prefix, _, hash16 = asset_id.rpartition("/")
@@ -3697,7 +3703,7 @@ class WorkbenchSessionStore:
         with self._lock_for(session_id):
             # 锁内重读：起跑与另一次删除都可能刚好发生。
             directory, fresh, derived, _legacy = self._load(session_id)
-            if not route_uses_asset_ledger(fresh.brief):
+            if not route_capabilities(fresh.brief).uses_asset_ledger:
                 raise RouteMismatch(
                     "这条路线没有参考素材台账：只有 ref 会话与导演台 r2v 的素材能删。")
             ledger = [dict(entry) for entry in fresh.asset_ledger]

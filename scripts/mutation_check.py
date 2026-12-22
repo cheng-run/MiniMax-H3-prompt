@@ -2076,8 +2076,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "ref_asset_delete_lock_off",
         "src/minimax_h3_prompt/workbench_store.py",
-        '        if route_uses_asset_ledger(session.brief) and session.status != "created":',
-        "        if False and route_uses_asset_ledger(session.brief) and session.status != \"created\":",
+        '        if (route_capabilities(session.brief).uses_asset_ledger\n'
+        '                and session.status != "created"):',
+        '        if (False and route_capabilities(session.brief).uses_asset_ledger\n'
+        '                and session.status != "created"):',
         ("tests/test_api_ref_assets.py::test_delete_after_start_is_locked",),
         "撤销锁失效＝素材循环开始后还能删台账行，已写好的资产图词与图脱钩，"
         "派生清单也少一件（#255 / #282）",
@@ -2096,7 +2098,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "asset_position_lock_off",
         "src/minimax_h3_prompt/workbench_store.py",
-        "        if not route_uses_asset_ledger(session.brief) or session.status == \"created\":\n"
+        "        if (not route_capabilities(session.brief).uses_asset_ledger\n"
+        "                or session.status == \"created\"):\n"
         "            return",
         "        if True:\n"
         "            return",
@@ -2445,8 +2448,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "stub_director_plan_falls_back_to_single_segment",
         "src/minimax_h3_prompt/api/fake_pipeline.py",
-        "    if mode == \"fl2v\" and float(total_s) > 10:",
-        "    if mode == \"fl2v\" and float(total_s) > 100:",
+        "    if _is_fl2v and float(total_s) > 10:",
+        "    if _is_fl2v and float(total_s) > 100:",
         ("tests/test_api_director_delivery.py::"
          "test_default_stub_plan_reaches_the_delivery_todo",),
         "桩计划退回单段＝E2E 再走不到切镜段图槽与两种按需词，却仍然全绿"

@@ -19,6 +19,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from ...brief_parser import Brief
+from ...route_capabilities import RouteCapability, route_capabilities
 from ...injection_card import VideoOutputParams
 from ...user_revisions import (
     LAYER_ART,
@@ -167,6 +168,21 @@ def _director_field_is_set(payload: SessionCreate, name: str) -> bool:
     return bool(str(value or "").strip())
 
 
+def _route_capability(payload: SessionCreate) -> RouteCapability:
+    """把创建请求映射为路线能力描述符（#459）：分流判据只住能力表一处。
+
+    为什么不拿 ``payload`` 直接查表：``SessionCreate.director_mode`` 是可空字段
+    （``None`` 表示没给），而能力表身份键要求三字段都是精确字符串；这里按落库
+    口径把 ``None`` 归一成空串再查同一张表。构造 ``Brief`` 不跑任何校验或 IO，只是
+    给查询口一个三字段载体，未知/非法组合由表内兜底行给出保守默认（不抛错）。
+    """
+    return route_capabilities(Brief(
+        mode=payload.mode,
+        variant=payload.variant,
+        director_mode=str(payload.director_mode or ""),
+    ))
+
+
 def _validate_route_parameters(payload: SessionCreate) -> None:
     """三条路线的创建参数校验（D7 §4.1 / D8 §4.1–§4.2）。
 
@@ -176,6 +192,8 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
     - 其它路线带导演台参数 → ``director_param_missing``。
 
     错的是**请求体字段**，不是会话状态冲突，所以全部落 422 而不是 409。
+    路线分支读能力描述符的 ``post_stage1_flow``，不在这里再写一遍 ``mode == ...``
+    裸比较（#459：同一份路线事实只允许住在能力表）。
     """
     from ...brief_parser import (
         validate_director_mode,
@@ -191,13 +209,15 @@ def _validate_route_parameters(payload: SessionCreate) -> None:
         # 通用 422——前端要能靠 code 把「选错路线」与「剧情为空」分开。
         raise DirectorModeInvalid(str(exc)) from exc
 
-    if mode != "director":
+    capability = _route_capability(payload)
+    if capability.post_stage1_flow != "director_stage2_pack":
         extra = [name for name in _DIRECTOR_FIELDS
                  if _director_field_is_set(payload, name)]
         if extra:
             raise DirectorParamMissing(
                 f"{mode} 路线不接受导演台参数：{'、'.join(extra)}。")
-        if mode == "ref" and payload.variant != REF_VARIANT:
+        if (capability.post_stage1_flow == "ref_asset_segment"
+                and payload.variant != REF_VARIANT):
             raise HTTPException(
                 422,
                 f"ref 路线不走帧链（ADR 0011）：variant 只能是 {REF_VARIANT}，"
@@ -459,7 +479,6 @@ def _canvases_from_payload(payload: SessionCreate) -> dict[str, tuple[int, int]]
     低层 ``canvases`` 与高层 ``canvas`` 同时给**内容**回 422：两者都写同一个落库字段，
     系统不猜哪个优先（空表与省略同义，同 ``clarification_pairs`` 的口径）。
     """
-    from ...brief_parser import is_director_mode, is_ref_mode
     from ...generation import CANVAS_CHOICE_FAMILIES
 
     if payload.canvas is not None and payload.canvases:
@@ -471,11 +490,13 @@ def _canvases_from_payload(payload: SessionCreate) -> dict[str, tuple[int, int]]
     if payload.canvas is None:
         return {}
     size = (payload.canvas.width, payload.canvas.height)
-    # 路线判据取 ``brief_parser`` 的两枚**唯一真源**（未知路线已在
-    # ``_validate_route_parameters`` 里被拒，这里只剩三条合法分支）。
-    if is_ref_mode(payload.mode):
+    # 路线分流读能力描述符（#459）：ref 与导演台由表内路线能力给出，不在入口
+    # 再留一份 ``is_ref_mode``/``is_director_mode`` 调用；未知路线已在
+    # ``_validate_route_parameters`` 里被拒，兜底行回落 base 分支（返回空表）。
+    capability = _route_capability(payload)
+    if capability.post_stage1_flow == "ref_asset_segment":
         return {family: size for family in CANVAS_CHOICE_FAMILIES}
-    if is_director_mode(payload.mode):
+    if capability.post_stage1_flow == "director_stage2_pack":
         from ...director.film_canvas import film_frame_canvases, snap_film_size
         from ...image_config import load_frame_image_model
 
@@ -498,13 +519,18 @@ def _brief_from_payload(payload: SessionCreate) -> Brief:
             raise HTTPException(422, str(exc)) from exc
     from ...director.pack import CONTINUITY_DEFAULT
 
-    is_director = payload.mode == "director"
+    capability = _route_capability(payload)
+    # 导演台判据与 variant 固定口径同取能力描述符（#459）：flow 只有三条
+    # （base_complete / ref_asset_segment / director_stage2_pack），非 base 的两条
+    # 正是旧 ``mode in ("ref", "director")`` 覆盖的路线。非法组合由兜底行回落
+    # 保守默认，入口已先由 ``_validate_route_parameters`` 拦截。
+    is_director = capability.post_stage1_flow == "director_stage2_pack"
     return Brief(
         mode=payload.mode,
         # ref 与 director 的 variant 都由服务端固定（见 ``REF_VARIANT``）：ref 不走
         # 帧链（ADR 0011），导演台的 variant 是 T2VA 占位（ADR 0024）。校验已在
         # ``_validate_route_parameters`` 里做过，这里只负责落库口径。
-        variant=(REF_VARIANT if payload.mode in ("ref", "director")
+        variant=(REF_VARIANT if capability.post_stage1_flow != "base_complete"
                  else payload.variant),
         director_mode=payload.director_mode or "",
         director_node_id=str(payload.director_node_id or "").strip(),

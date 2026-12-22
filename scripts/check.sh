@@ -315,6 +315,9 @@ FAST_TESTS=(
   # 旧终端向导退役提示（#447）：无参向导 / --brief / 子命令三面启动 stdout 冒烟+
   # 退役提示变异专属用例所在文件——毫秒级，漏挂则提示被删只能在全量才露头（#370 同族）。
   tests/test_legacy_wizard_retirement_447.py
+  # 路线能力表迁移等价回归（#459）：AST 裸模式比较守卫与创建/假管线/台账/会话
+  # 读回等价均为秒级，漏挂则判据漂移只在全量才露头（#370 同族）。
+  tests/test_route_capability_migration_459.py
 )
 
 # 变更集＝「工作区 ∪ 本分支相对 main 的已提交改动」（retro 2026-11-14）。

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from ..segment_planner import SegmentPlan
 
 from ..kinds import ASSET_KIND_FIELDS, ASSET_MANIFEST_FIELDS
+from ..route_capabilities import route_capabilities
 
 # 开关名是启动日志里要被点名的那一个，调用方从常量取，不重抄字符串。
 FAKE_PIPELINE_ENV = "MINIMAX_FAKE_PIPELINE"
@@ -142,9 +143,10 @@ def _frame_bundle(brief: Any, round_no: int) -> dict[str, Any] | None:
     产根首/尾帧词，桩却一个根帧词都不产，重出入口也就无处可落）。判据与真实
     节点同取 ``director_frame_variant`` 一处，非导演台返回值与原来逐字相同。
     """
-    from ..brief_parser import director_frame_variant
-
-    roles = [role for _picture, role in _frame_roles(director_frame_variant(brief))]
+    # #459：路线判据统一读能力描述符，桩与真实节点共用一个来源；brief 缺省时
+    # 保守按无帧处理（与原委托对空入参返回空串一致）。
+    variant = "" if brief is None else route_capabilities(brief).frame_variant
+    roles = [role for _picture, role in _frame_roles(variant)]
     if not roles:
         return None
     anchor = f"{brief.plot}，雨夜老城街口，霓虹灯在积水里反光"
@@ -292,9 +294,8 @@ def _fake_assets(brief: Any) -> list[tuple[int, str]]:
     #279；r2v 于 2026-12-17 对齐零素材起跑）：件数取 ``MINIMAX_FAKE_ASSET_COUNT``，
     名字按编号起。不产资产图词的路线一件都不造。
     """
-    from ..brief_parser import route_emits_asset_prompts
-
-    if not route_emits_asset_prompts(brief):
+    # #459：只认能力表的资产提示词能力，ref 与导演台 r2v 为真、其余路线为假。
+    if brief is None or not route_capabilities(brief).emits_asset_prompts:
         return []
     return [(number, f"桩素材{number}")
             for number in range(1, fake_asset_count() + 1)]
@@ -334,10 +335,11 @@ def _mainstream_per_shot_prompts(brief: Any, round_no: int) -> list[dict[str, An
     I2VA 锚行走与真实节点同一份 ``apply_shot_frame_anchor``：桩不能自己抄一锚行，
     否则真实归一器改了、桩仍按旧形态过 QC，E2E 的绿就是假绿。
     """
-    from ..brief_parser import shot_prompt_frame_variant
     from ..shot_frame_anchor import apply_shot_frame_anchor
 
-    variant = shot_prompt_frame_variant(brief)
+    # #459：逐镜锚行变体从能力描述符取；空 brief 保持原委托空串兜底。
+    variant = (
+        "" if brief is None else route_capabilities(brief).shot_prompt_frame_variant)
     rows = [
         {"number": 1, "prompt": (
             "integrated_multimodal_description:\n"
@@ -479,7 +481,9 @@ def stage1_state(
         if isinstance(entry, dict) and str(entry.get("text", "")).strip()
     ]
     round_no = len(revisions) + 1
-    from ..brief_parser import route_emits_asset_prompts
+    # #459：阶段 1 各分支（资产词、逐镜首帧、主流面、逐镜变体、导演台 t2v 形状）
+    # 全部从同一个描述符派生；桩不另拼路线判据，才能与真实管线同源。
+    capability = route_capabilities(brief)
 
     assets = _fake_assets(brief)
     script_lines = [
@@ -512,12 +516,11 @@ def stage1_state(
             "crossing the rainy street.",
             "[Shot 2] At 00:02.000, a closer shot as she lowers the umbrella and looks up.",
         ]
-    # 新主干平行链（#406）/ 圆桌声音下线（#409）：判据走 ``is_mainstream_brief``
-    # 这一处。命中时同时给出镜头表独立键与逐镜条目；圆桌与独立声音的字段已随
-    # 节点下线（#409 全删裁定），桩不再为任何路线写它们——桩与真实图同源。
-    from ..brief_parser import is_mainstream_brief
-
-    _mainstream = is_mainstream_brief(brief)
+    # 新主干平行链（#406）/ 圆桌声音下线（#409）：判据走能力描述符的
+    # ``stage1_mainstream_surface``。命中时同时给出镜头表独立键与逐镜条目；圆桌与
+    # 独立声音的字段已随节点下线（#409 全删裁定），桩不再为任何路线写它们——桩与
+    # 真实图同源。
+    _mainstream = capability.stage1_mainstream_surface
     update: dict[str, Any] = {
         "production_plan": "制作计划：4 秒竖屏短视频，双场景呈现（桩管线）。",
         "director_brief": f"导演阐述：围绕「{brief.plot}」的写实电影感，低饱和冷调（桩管线）。",
@@ -532,7 +535,7 @@ def stage1_state(
     if str(shot_table_override or "").strip():
         # #450：镜头表审普通 revise 后的表要在批准写词时原样带过去（见 docstring）。
         update["shot_table"] = str(shot_table_override).strip()
-    if route_emits_asset_prompts(brief):
+    if capability.emits_asset_prompts:
         # 资产图词一件一份，语义名是台账与阶段 1 之间的唯一对号键（D7 §7）：出词
         # job 用真实的 ``asset_prompt_for`` 按名字取，取不到就硬失败而不是拿邻件顶替。
         # 三类提示词键都**显式**写：整键缺失在 ``image_prompt_variants`` 里是「旧会话」，
@@ -549,13 +552,8 @@ def stage1_state(
         update[ASSET_MANIFEST_FIELDS["character"]] = [name for _n, name in assets]
         update[ASSET_MANIFEST_FIELDS["prop"]] = []
         update[ASSET_MANIFEST_FIELDS["scene"]] = []
-    from ..brief_parser import (
-        route_emits_per_shot_first_frames,
-        shot_prompt_frame_variant,
-    )
-
     bundle = _frame_bundle(brief, round_no)
-    if _mainstream and route_emits_per_shot_first_frames(brief):
+    if _mainstream and capability.emits_per_shot_first_frames:
         from ..segment_prompts import shot_blocks
 
         shot_numbers = [n for n, _s, _t in shot_blocks(update["shot_table"])]
@@ -581,11 +579,15 @@ def stage1_state(
         card = FilmLockCard.from_dict((previous or {}).get("film_lock"))
         # 形状入参同真实图节点一条派生口（#420）：桩只替「谁写词」，接线面与
         # 真实路径同源——桩自写一份 mode 派生就是第二份口径。
-        # 文生事实同真实图节点一条派生口（#427）：桩会话的导演台 t2v 条目集与
-        # base 首帧同形，靠 is_mainstream_brief 判据派生的布尔分流，不另拼口径。
+        # 文生事实从能力描述符派生（#427 / #459）：只有表内可选的导演台 t2v 才是
+        # 无帧、无参考的导演台路线；未知/非法组合的兜底行 selectable=False，保守按
+        # 非 t2v，不因夹带的 director_mode 字符串误开 t2v 段形状。
         _director_t2v = bool(
-            brief is not None and is_mainstream_brief(brief)
-            and str(getattr(brief, "director_mode", "") or "") == "t2v")
+            capability.selectable
+            and capability.stage1_mainstream_surface
+            and capability.post_stage1_flow == "director_stage2_pack"
+            and not capability.emits_frame_prompts
+            and not capability.uses_refs)
         shape, duration_s = entry_shape_inputs(
             prompts, table_text, total_duration_s=float(brief.duration),
             director_t2v=_director_t2v)
@@ -594,7 +596,7 @@ def stage1_state(
             "post": evaluate_post(
                 table_text, prompts, lock_clauses=tuple(card.appearance),
                 entry_shape=shape, segment_duration_s=duration_s,
-                frame_variant=shot_prompt_frame_variant(brief)).to_dict(),
+                frame_variant=capability.shot_prompt_frame_variant).to_dict(),
             "sequence": evaluate_sequence(table_text, prompts).to_dict(),
         }
         update["qc_reports"] = reports
@@ -640,21 +642,37 @@ def director_plan(mode: str, total_s: float) -> Any:
     107 → 导出 119＝17×7），合计 333。目标总帧常不可达（96 帧不在网格上），单段分支
     仍按 ``align_frames`` 向上吸附。
     """
+    from types import SimpleNamespace
+
     from ..director.frames import (
         FPS, DirectorPlan, DirectorSegment, align_frames, give_images_for, is_guided)
 
+    # #459：导演台模式分支改由能力描述符派生，不再裸比 mode 字面量。
+    # 只按身份三元组查表：未知/非法模式命中兜底行（selectable=False），不崩，
+    # 保守落单段开场且给图槽归零，避免 give_images_for 对键外模式抛错。
+    capability = route_capabilities(SimpleNamespace(
+        mode="director", variant="T2VA", director_mode=mode))
+    _is_i2v = (
+        capability.requires_opening_still
+        and capability.root_frame_redo_frames == ("first",))
+    _is_fl2v = (
+        capability.requires_opening_still
+        and capability.root_frame_redo_frames == ("first", "last"))
+
     def _segment(index: int, segment_type: str, start: int,
                  declared: int, export: int) -> Any:
+        give_images = (
+            give_images_for(segment_type, mode) if capability.selectable else ())
         return DirectorSegment(
             index=index, type=segment_type, guided=is_guided(segment_type),
             start_frame=start, end_frame=start + export,
             declared_frames=declared, export_frames=export,
             summary=f"桩管线导演台第 {index} 段：雨夜街口",
             end_hook=f"桩管线：第 {index} 段结束时画面落定",
-            give_images=give_images_for(segment_type, mode),
+            give_images=give_images,
         )
 
-    if mode == "i2v" and float(total_s) > 24:
+    if _is_i2v and float(total_s) > 24:
         # 三段形态（#386 的 N≥3 分支）：只用来验证「一段交图后其余段的审批卡仍在」，
         # 不追求时长精确——段表校验在规划期已经通过，这里只造形状。
         i2v_triple = (
@@ -663,7 +681,7 @@ def director_plan(mode: str, total_s: float) -> Any:
             _segment(3, "hard_cut", 214, 107, 107),
         )
         return DirectorPlan(mode=mode, total_frames=321, segments=i2v_triple)
-    if mode == "i2v" and float(total_s) > 10:
+    if _is_i2v and float(total_s) > 10:
         # #386：i2v 多段必须先走「先图后词」——段 1 开场 + 段 2 硬切，两段各 107 帧
         # （17×6+5，无引导导出＝声明）。单段分支保持原样：短 i2v 用例（4 秒）走的是
         # 「阶段 2 直接进视频待办」的旧路径，多造段会让那些用例多等两轮审批。
@@ -672,7 +690,7 @@ def director_plan(mode: str, total_s: float) -> Any:
             _segment(2, "hard_cut", 107, 107, 107),
         )
         return DirectorPlan(mode=mode, total_frames=214, segments=i2v_pair)
-    if mode == "fl2v" and float(total_s) > 10:
+    if _is_fl2v and float(total_s) > 10:
         segments = (
             _segment(1, "opening", 0, 107, 107),
             _segment(2, "camera_cut", 107, 107, 107),

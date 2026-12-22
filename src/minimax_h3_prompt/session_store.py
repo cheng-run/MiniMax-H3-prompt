@@ -17,13 +17,12 @@ from typing import Any
 from .brief_parser import (
     Brief,
     RefItem,
-    is_director_mode,
-    route_emits_asset_prompts,
     validate_director_mode,
     validate_route_mode,
 )
 from .kinds import ASSET_MANIFEST_KEYS, ASSET_PROMPT_KEYS
 from .observability import COST_TABLE_KEY, token_meter
+from .route_capabilities import route_capabilities
 
 SESSION_FILENAME = "session-state.json"
 # Windows 上 ``os.replace`` 遇到「读者还开着目标文件」会短暂 WinError 5；重试窗口
@@ -243,8 +242,10 @@ def _route_filtered_state(raw_state: Any, brief: Brief) -> dict[str, Any]:
     `_video_output_from_dict`、以及本函数 `dict(...)` 的形状要求都不动），两者不许混为
     一谈：坏数据要响，错路线的数据要静默但确定地丢掉。
 
-    判据只认路线能力判据（``brief_parser.route_emits_asset_prompts``，issue #103 换成它）：
-    多参恒真，导演台按生成模式（r2v 真、t2v/i2v/fl2v 假），base 恒假。
+    判据只认路线能力描述符的 ``emits_asset_prompts`` 字段（issue #103 起走
+    ``brief_parser.route_emits_asset_prompts``，issue #459 迁到
+    ``route_capabilities(brief)``，两者同一真源）：多参恒真，导演台按生成模式
+    （r2v 真、t2v/i2v/fl2v 假），base 恒假。
     **禁止**改用「变体是不是 FL2VA」或「有没有首尾帧 bundle」——多参的变体是 T2VA、
     没有 bundle，这两条正是父 spec 逐字点名的错判据。也别写成「``is_ref`` 或
     ``is_director``」：导演台 t2v 没有资产图，留下三键就是给续跑喂错产物。
@@ -257,7 +258,8 @@ def _route_filtered_state(raw_state: Any, brief: Brief) -> dict[str, Any]:
     ``save``——过滤后的 state 落盘，三键自然不在了。
     """
     stage_state = dict(raw_state)
-    if route_emits_asset_prompts(brief):
+    # #459：路线级判定统一读能力描述符，避免与兼容委托各存一份路线口径。
+    if route_capabilities(brief).emits_asset_prompts:
         return stage_state
     for key in _ASSET_PROMPT_KEYS:
         stage_state.pop(key, None)
@@ -415,6 +417,20 @@ def _video_output_from_dict(raw: Any):
     )
 
 
+def _mode_is_director(mode: str) -> bool:
+    """只按路线值判是不是导演台；改读能力描述符，避免第二份路线分流口径（#459）。
+
+    为什么用 ``post_stage1_flow`` 而不再直接比 ``mode == "director"``：活跃路由判定
+    只许从 ``route_capabilities`` 派生，本文件由 AST 守卫盯着不许留裸路线比较；
+    导演台在表里（及未知组合兜底行）对应 ``director_stage2_pack``，base/ref 对应
+    另外两档，判出来的集合与旧 ``is_director_mode`` 完全相同。
+    """
+    return (
+        route_capabilities(Brief(mode=mode)).post_stage1_flow
+        == "director_stage2_pack"
+    )
+
+
 def _director_mode_from_dict(raw: dict[str, Any], mode: str) -> str:
     """读回导演台模式；缺值/脏值**大声报错**（issue #101）。
 
@@ -428,7 +444,8 @@ def _director_mode_from_dict(raw: dict[str, Any], mode: str) -> str:
     value = raw.get("director_mode", "")
     if not isinstance(value, str):
         raise ValueError(f"director_mode 必须是字符串：{value!r}")
-    if is_director_mode(mode):
+    # #459：导演台识别走能力描述符；入口仍先由 validate_route_mode 拦截非法路线。
+    if _mode_is_director(mode):
         return validate_director_mode(value)
     if value:
         raise ValueError(f"路线 {mode!r} 不该带 director_mode：{value!r}")
@@ -453,7 +470,7 @@ def _director_pack_settings_from_dict(raw: dict[str, Any], mode: str) -> tuple[s
     for key, value in values.items():
         if not isinstance(value, str):
             raise ValueError(f"{key} 必须是字符串：{value!r}")
-    if not is_director_mode(mode):
+    if not _mode_is_director(mode):
         for key, value in values.items():
             if value:
                 raise ValueError(f"路线 {mode!r} 不该带 {key}：{value!r}")
@@ -662,7 +679,7 @@ def load_session(directory: str | Path) -> SessionState | None:
     session_id = raw.get("session_id", "")
     if not isinstance(session_id, str):
         raise ValueError(f"会话文件的 session_id 必须是字符串：{session_id!r}")
-    # brief 先解出来：路线判据是 `Brief.mode`，stage_state 的过滤要按它走（issue #80）。
+    # brief 先解出来：路线判据走能力描述符（#459），stage_state 的过滤要按它走（issue #80）。
     brief = _brief_from_dict(raw.get("brief", {}))
     return SessionState(
         directory=Path(directory),
