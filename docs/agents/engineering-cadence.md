@@ -138,7 +138,12 @@ cd frontend && npx pnpm@11.7.0 install   # eslint / vue-tsc / 契约 TS 生成
   `rg` 是落到 `rtk` 的函数，真正调用报 not found（2026-11-17 实测）；`rtk` 会把多命中
   结果摘要化成「N matches + 剩余见某个 log 文件」（2026-11-19 实测，单文件
   `grep -n '^def '` 也被截断）；`grep -r` 另有中文路径或中文模式下静默 0 命中
-  （2026-11-15 实测）。**一律用 Grep 工具**——它不经过这层 shim。
+  （2026-11-15 实测）。查代码、读日志（check 输出、full 日志判据行）都**用 Grep／Read 工具**——它不经过这层 shim（2026-12-22 #465 收尾：Bash `grep` 对含转义与中文的模式读 full 日志两次
+  静默零命中，改 Grep 工具即命中）。
+- **裸 `python` / `python3` 落到 WindowsApps 商店存根**：报 `Python was not found`
+  （退出码 49），看着像没装 Python，其实只是 PATH 先命中了存根。所有探针、定向
+  pytest 与子代理脚本一律用主树 `.venv\Scripts\python.exe` 绝对路径（2026-12-22 #465
+  复审两轴各撞一次，靠改走该路径恢复）。
 - **`npx vitest` 在本机跑不起来**：本机的 `npx` 先落到一个包 `pnpm` 的 shim，而 pnpm
   不在 PATH 上，报 `Failed to run vitest: program not found`，看着像依赖没装
   （2026-11-27 实测）。带 `--no-install` 即跳过解析、直接执行 `node_modules` 那份；
